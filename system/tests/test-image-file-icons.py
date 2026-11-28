@@ -102,6 +102,7 @@ def main():
         "hdrv": "type_hdrv.icns",
         "DDim": "type_hdrv.icns",
         "dimg": "type_hdrv.icns",
+        "dImg": "type_dimg.icns",
         "PICT": "type_PICT.icns",
         "kfil": "type_kfil.icns",
         "FFIL": "type_ffil_1.icns",
