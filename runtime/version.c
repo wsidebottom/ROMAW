@@ -5,7 +5,7 @@
 
   Classes:   None.
 
-  Functions: ROMlib_set_system_version
+  Functions: ROMlib_set_system_version, ROMlib_update_system_vers
 
   Origin:    Existing repository source in executor/src/runtime; original attribution and provenance comments are
              preserved below.
@@ -21,6 +21,7 @@
 #include "rsys/version.h"
 #include "rsys/gestalt.h"
 #include "rsys/prefs.h"
+#include "rsys/resource.h"
 
 #include "ResourceMgr.h"
 #include "MemoryMgr.h"
@@ -50,8 +51,6 @@ static void update_version_resource(OSType type, INTEGER id, const char* bytes, 
     memcpy(STARH(h), bytes, length);
     if (type == TICK("STR "))
         *(char*)STARH(h) = length - 1;
-    else if (type == TICK("vers"))
-        ((char*)STARH(h))[12] = length - 13;
 }
 
 #define UPDATE_RES(typ, id, fmt, args...)               \
@@ -62,35 +61,58 @@ static void update_version_resource(OSType type, INTEGER id, const char* bytes, 
             update_version_resource(typ, id, str, len); \
     } while (0)
 
-#define UPDATE_VERS(major, minor, rev, vers, fmt, args...)                                                       \
-    ({                                                                                                           \
-        int _major;                                                                                              \
-        int _minor;                                                                                              \
-        int _rev;                                                                                                \
-                                                                                                                 \
-        _major = (major);                                                                                        \
-        _minor = (minor);                                                                                        \
-        _rev = (rev);                                                                                            \
-                                                                                                                 \
-        UPDATE_RES(TICK("vers"), vers, "%c%c\x80%c%c%c\x5%d.%d.%d" fmt, _major, ((_minor << 4) | _rev), 0, 0, 0, \
-                   _major, _minor, _rev, args);                                                                  \
-    })
+void ROMlib_update_system_vers(Handle h, INTEGER id)
+{
+    const unsigned major = system_version >> 8;
+    const unsigned minor = (system_version >> 4) & 15;
+    const unsigned revision = system_version & 15;
+    unsigned char version[128] = {
+        (major / 10 << 4) | (major % 10), (minor << 4) | revision, 0x80, 0, 0, 0,
+    };
+    const int short_length = snprintf((char*)version + 7, sizeof(version) - 7, "%u.%u.%u", major, minor, revision);
+    version[6] = short_length;
+    const size_t long_offset = 7 + short_length;
+    const int long_length = id == 1 ? snprintf((char*)version + long_offset + 1, sizeof(version) - long_offset - 1,
+                                               "%u.%u.%u \xa9 ARDI 1986-00", major, minor, revision)
+                                    : snprintf((char*)version + long_offset + 1, sizeof(version) - long_offset - 1,
+                                               "System %u.%u Version %u.%u.%u", major, minor, major, minor, revision);
+    version[long_offset] = long_length;
+
+    const SignedByte state = HGetState(h);
+    HUnlock(h);
+    SetHandleSize(h, long_offset + 1 + long_length);
+    if (MemErr == noErr)
+        memcpy(STARH(h), version, long_offset + 1 + long_length);
+    HSetState(h, state);
+}
+
+static void refresh_system_vers(INTEGER id)
+{
+    const INTEGER saved_map = CurMap;
+    CurMap = SysMap;
+    Handle h = C_Get1Resource(TICK("vers"), id);
+    CurMap = saved_map;
+    if (h) {
+        LoadResource(h);
+        if (STARH(h))
+            ROMlib_update_system_vers(h, id);
+    }
+}
 
 PUBLIC void ROMlib_set_system_version(uint32 version)
 {
     static uint32 old_version = -1;
 
     if (version != old_version) {
-        int major, minor, rev;
+        int major, minor;
 
-        enum { MINOR_MASK = 0xF, REV_MASK = 0xF };
+        enum { MINOR_MASK = 0xF };
 
         system_version = version;
         SysVersion = CW(version);
 
         major = version >> 8;
         minor = (version >> 4) & MINOR_MASK;
-        rev = (version)&REV_MASK;
         gestalt_set_system_version(version);
 
         UPDATE_RES(TICK("STR "), 0,
@@ -99,9 +121,8 @@ PUBLIC void ROMlib_set_system_version(uint32 version)
                    "All rights reserved.",
                    major, minor);
 
-        UPDATE_VERS(major, minor, rev, 1, "X%d.%d.%d \xa9 ARDI 1986-00", major, minor, rev);
-
-        UPDATE_VERS(major, minor, rev, 2, "XSystem %d.%d Version %d.%d.%d", major, minor, major, minor, rev);
+        refresh_system_vers(1);
+        refresh_system_vers(2);
 
         old_version = version;
     }

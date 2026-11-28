@@ -117,6 +117,7 @@ extern INTEGER ROMlib_setreserr(INTEGER reserr);
 extern void ROMlib_wr(resmaphand map, resref* rr);
 extern LONGINT ROMlib_SizeResource(Handle res, BOOLEAN usehandle);
 extern Handle ROMlib_mgetres2(resmaphand map, resref* rr);
+extern void ROMlib_update_system_vers(Handle h, INTEGER id);
 #endif /* __STDC__ */
 
 #define REF0 0 /* special refrence number signifying system file */
