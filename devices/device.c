@@ -39,6 +39,8 @@
 #include "rsys/hfs.h"
 #include "rsys/resource.h"
 #include "rsys/user_profile.h"
+#include "rsys/configprefs.h"
+#include "../finder-metadata/include/finder_metadata/icons.h"
 
 /* _DrvrInstall creates an empty DCE. A caller can then install a direct 68K
    driver pointer and clear dRAMBased, as Disk Copy does. Keep these separate
@@ -290,62 +292,34 @@ A4(PUBLIC, OSErr, ROMlib_dispatch, ParmBlkPtr, p, /* INTERNAL */
 
 /* PBOpen, PBClose, PBRead and PBWrite are part of the file manager */
 
-/* Classic driver controls return only ICN#. Remember the families actually
-   supplied by our host driver so Icon Utilities can recover their embedded
-   color companions when Finder copies that image into a temporary suite. */
+/* Driver controls return ICN# bytes. Retain each family in the system
+   heap so callers can keep the driver pointer and recover the color planes. */
 static struct {
-    INTEGER id;
-    unsigned char mono[256];
     Ptr driver_data;
-    boolean_t valid;
-} host_disk_icons[4];
+    Handle color[2];
+} host_disk_icons[FINDER_VOLUME_MAC_HOST + 1];
 
 Handle ROMlib_host_disk_color_icon(Handle mono, int* depth)
 {
     if (*depth < 4 || !mono || !STARH(mono) || GetHandleSize(mono) != 256)
         return NULL;
-    INTEGER id = 0;
-    for (unsigned i = 0; i < NELEM(host_disk_icons); ++i)
-        if (host_disk_icons[i].valid && !memcmp(STARH(mono), host_disk_icons[i].mono, 256)) {
-            id = host_disk_icons[i].id;
-            break;
-        }
-    if (!id)
-        return NULL;
-
-    INTEGER saved = C_CurResFile(), error = ResErr;
-    BOOLEAN loading = ResLoad;
-    THz zone = TheZone;
-    HIDDEN_RAW_SET(TheZone_H, SysZone);
-    C_SetResLoad(TRUE);
-    C_UseResFile(CW(SysMap));
-    Handle color = NULL;
-    int requested = *depth;
-    for (int bits = requested >= 8 ? 8 : 4; bits >= 4; bits /= 2) {
-        Handle candidate = C_Get1Resource(bits == 8 ? TICK("icl8") : TICK("icl4"), id);
-        if (candidate)
-            C_LoadResource(candidate);
-        if (candidate && STARH(candidate) && GetHandleSize(candidate) == 128 * bits) {
-            color = candidate;
-            *depth = bits;
-            break;
+    for (unsigned kind = FINDER_VOLUME_LOCAL; kind < NELEM(host_disk_icons); ++kind) {
+        if (!host_disk_icons[kind].driver_data || memcmp(STARH(mono), host_disk_icons[kind].driver_data, 256))
+            continue;
+        const unsigned plane = *depth >= 8 && host_disk_icons[kind].color[1] ? 1 : 0;
+        Handle color = host_disk_icons[kind].color[plane];
+        if (color) {
+            *depth = plane ? 8 : 4;
+            return color;
         }
     }
-    C_UseResFile(saved);
-    C_SetResLoad(loading);
-    HIDDEN_RAW_SET(TheZone_H, zone);
-    ResErr = error;
-    return color;
+    return NULL;
 }
 
 static boolean_t host_disk_icon_control(ParmBlkPtr pb, OSErr* error)
 {
     INTEGER selector = CW(pb->cntrlParam.csCode);
     HVCB* volume;
-    Handle icon;
-    INTEGER saved, id;
-    BOOLEAN loading;
-    THz zone;
 
     /* Host volumes have no guest disk driver. Implement the classic physical
      and logical icon controls: ioVRefNum is a drive number, and csParam
@@ -358,53 +332,54 @@ static boolean_t host_disk_icon_control(ParmBlkPtr pb, OSErr* error)
         return FALSE;
     /* AFP volumes have a zero catalog refnum but no host filesystem path.
        Resolve mounted volumes before querying the host drive type. */
-    int kind = ROMlib_image_volume_kind(volume);
-    if (!kind)
-        kind = romaw_host_volume_kind(((VCBExtra*)volume)->unixname);
+    unsigned kind = ROMlib_image_volume_kind(volume);
+    if (!kind) {
+        const char* path = ((VCBExtra*)volume)->unixname;
+        kind = romaw_host_volume_kind(path);
+        if (kind == FINDER_VOLUME_LOCAL && path && *path) {
+            const int format = config_drive_format(path);
+            if (format > CONFIG_DRIVE_WINDOWS || (format == CONFIG_DRIVE_UNDECLARED && config_drive_sidecars(path)))
+                kind = FINDER_VOLUME_MAC_HOST;
+        }
+    }
     if (volume->vcbVN[0] == 5 && !memcmp(volume->vcbVN + 1, "ROMAW", 5))
-        id = -16455; /* Classic custom-icon resource ID, embedded default here. */
-    else
-        id = kind == 2 ? -3972 : kind == 3 ? -3998 : -3995;
-    saved = C_CurResFile();
-    loading = ResLoad;
-    zone = TheZone;
-    HIDDEN_RAW_SET(TheZone_H, SysZone);
-    C_SetResLoad(TRUE);
-    C_UseResFile(CW(SysMap));
-    icon = C_Get1Resource(TICK("ICN#"), id);
-    if (icon)
-        C_LoadResource(icon);
+        kind = FINDER_VOLUME_ROMAW;
+
     *error = controlErr;
-    if (icon && STARH(icon) && GetHandleSize(icon) >= 256) {
-        SignedByte state = HGetState(icon);
-        HLock(icon);
-        unsigned slot = id == -16455 ? 0 : id == -3972 ? 1 : id == -3998 ? 2 : 3;
+    if (kind >= NELEM(host_disk_icons))
+        return TRUE;
+    if (!host_disk_icons[kind].driver_data) {
+        FinderIcon icon;
+        if (!finder_volume_icon(kind, &icon) || !(icon.present & 1))
+            return TRUE;
 #if defined(CYGWIN32) || defined(__MINGW32__)
         static const char location[] = "Windows host";
 #else
         static const char location[] = "Host filesystem";
 #endif
-        if (!host_disk_icons[slot].driver_data)
-            host_disk_icons[slot].driver_data = NewPtrSys(256 + sizeof location);
-        Ptr data = host_disk_icons[slot].driver_data;
-        if (!data)
+        Ptr data = NewPtrSys(sizeof icon.mono + sizeof location);
+        if (!data) {
             *error = memFullErr;
-        else {
-            host_disk_icons[slot].id = id;
-            memcpy(host_disk_icons[slot].mono, STARH(icon), 256);
-            memcpy(data, STARH(icon), 256);
-            data[256] = sizeof location - 1;
-            memcpy(data + 257, location, sizeof location - 1);
-            host_disk_icons[slot].valid = TRUE;
-            ULONGINT address = CL(US_TO_SYN68K(data));
-            memcpy(pb->cntrlParam.csParam, &address, sizeof address);
-            *error = noErr;
+            return TRUE;
         }
-        HSetState(icon, state);
+        memcpy(data, icon.mono, sizeof icon.mono);
+        data[sizeof icon.mono] = sizeof location - 1;
+        memcpy(data + sizeof icon.mono + 1, location, sizeof location - 1);
+        const unsigned char* planes[] = {icon.color4, icon.color8};
+        for (unsigned plane = 0; plane < NELEM(planes); ++plane) {
+            if (icon.present & (1u << (plane + 2))) {
+                const Size size = (Size)finder_icon_sizes[plane + 2];
+                Handle color = NewHandleSys(size);
+                if (color)
+                    memcpy(STARH(color), planes[plane], size);
+                host_disk_icons[kind].color[plane] = color;
+            }
+        }
+        host_disk_icons[kind].driver_data = data;
     }
-    C_UseResFile(saved);
-    C_SetResLoad(loading);
-    HIDDEN_RAW_SET(TheZone_H, zone);
+    ULONGINT address = CL(US_TO_SYN68K(host_disk_icons[kind].driver_data));
+    memcpy(pb->cntrlParam.csParam, &address, sizeof address);
+    *error = noErr;
     return TRUE;
 }
 
