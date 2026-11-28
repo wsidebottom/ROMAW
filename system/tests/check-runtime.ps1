@@ -540,9 +540,11 @@ function Invoke-Check-build-version {
     $workspace = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
     $stamp = Join-Path (Split-Path $ROMAW -Parent) 'build-version.txt'
     $expected = if (Test-Path -LiteralPath $stamp) { (Get-Content -Raw -LiteralPath $stamp).Trim() } else {
-        'ROMAW version ' + (& git -C $workspace rev-parse --short=12 HEAD)
+        $releaseSource = Get-Content -LiteralPath (Join-Path $workspace 'tools/build_version.py') -Raw
+        $release = [regex]::Match($releaseSource, '(?m)^RELEASE_VERSION = "([0-9]+\.[0-9]+)"$').Groups[1].Value
+        'ROMAW version ' + $release + ' (' + (& git -C $workspace rev-parse --short=12 HEAD) + ')'
     }
-    if ($expected -notmatch '^ROMAW version ([0-9a-f]{12,40})$') { throw 'Invalid build version stamp' }
+    if ($expected -notmatch '^ROMAW version [0-9]+\.[0-9]+ \(([0-9a-f]{12,40})\)$') { throw 'Invalid build version stamp' }
     $revision = $Matches[1]
     $kind = & git -C $workspace cat-file -t $revision
     if ($LASTEXITCODE -ne 0 -or $kind -ne 'commit') { throw 'Build version does not identify a Git commit' }
