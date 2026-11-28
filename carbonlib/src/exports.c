@@ -198,6 +198,22 @@ AE_BUILD_WRAPPER(vAEBuildAppleEvent, 2, 1)
 #undef AE_BUILD_WRAPPER
 
 #include "toolbox_vectors.h"
+#include "rsys/component.h"
+
+static int carbon_GetCompressionName(ROMlib_carbon_ppc_frame* call)
+{
+    Str255 name;
+    if (ROMlib_component_copy_name(TICK("sdec"), call->words[0], name))
+        return carbon_vector_GetCompressionName(call);
+
+    const size_t length = (size_t)name[0] + 1;
+    void* output = call->words[1] ? ROMlib_carbon_try_guest_memory(call->words[1], length, 1) : NULL;
+    if (output)
+        memcpy(output, name, length);
+    call->words[0] = output ? noErr : paramErr;
+    return 1;
+}
+
 #include "appearance_state.h"
 #include "locale_access.h"
 #include "unicode_breaks.h"
@@ -4058,7 +4074,7 @@ static const ROMlib_carbon_export exports[] = {
      ROMLIB_CARBON_PPC_ONLY},
     {"GetCompressionInfo", carbon_vector_GetCompressionInfo, ROMLIB_CARBON_PPC_FRAME, 0x93a, "SoundLib",
      ROMLIB_CARBON_PPC_ONLY},
-    {"GetCompressionName", carbon_vector_GetCompressionName, ROMLIB_CARBON_PPC_FRAME, 0x937, "SoundLib",
+    {"GetCompressionName", carbon_GetCompressionName, ROMLIB_CARBON_PPC_FRAME, 0x937, "SoundLib",
      ROMLIB_CARBON_PPC_ONLY},
     {"ParseAIFFHeader", carbon_vector_ParseAIFFHeader, ROMLIB_CARBON_PPC_FRAME, 0x93b, "SoundLib",
      ROMLIB_CARBON_PPC_ONLY},
