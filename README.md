@@ -107,6 +107,30 @@ remain read-only. The Windows image picker defaults to read-only access.
 See [direct disk image access](disk-images/README.md) for supported containers,
 compression formats and write limitations.
 
+## AFP network shares
+
+Open **Apple > Chooser** in ROMAW's Finder. Select a server that advertises
+AFP over TCP or enter its hostname or IPv4 address and click **Connect**.
+Select a volume and click **Mount**.
+
+![ROMAW Chooser with STORAGE-PROXY selected and the Macintosh volume mounted](docs/screenshots/afp-chooser.png)
+
+In the login dialog, choose **Registered User** and enter your AFP credentials,
+or choose **Guest** if the server allows it. Click **Log In**. The dialog shows
+the password protection method available for account sign-in.
+
+![AFP login for STORAGE-PROXY showing Guest and Registered User options and DHX2 password protection](docs/screenshots/afp-login.png)
+
+A mounted volume appears on the Finder desktop. Double-click it or select it
+in Chooser and click **Open** to browse its files. AFP mounts are read-only.
+When Finder opens a file from the share, it uses a local copy and preserves the
+Macintosh resource fork and Finder metadata. Guest mounts are visible to other
+ROMAW processes using the same profile. Account mounts stay in the process
+that signed in.
+
+See the [AFP Chooser guide](docs/afp-chooser.md) for supported versions,
+sign-in methods and troubleshooting.
+
 ## Macintosh sidecar files
 
 ROMAW supports Macintosh resource forks and Finder metadata stored in OS X,
@@ -163,5 +187,5 @@ Git operations belong at this workspace root. Build output, dependency prefixes,
 runtime apps and preserved repository histories under `build/git-history/` are
 local artifacts excluded from Git.
 
-ROMAW identifies builds as `ROMAW version <git-commit>` in command-line output,
+ROMAW 1.1 identifies builds as `ROMAW version 1.1 (<git-commit>)` in command-line output,
 About dialogs and Windows file properties. The commit is read from Git at build time.
