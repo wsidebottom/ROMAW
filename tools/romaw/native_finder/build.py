@@ -37,7 +37,7 @@ TESTS = ROOT / "system/tests/native-finder"
 UI_SOURCE = ROOT / "classic-ui/src/classic_ui.c"
 OUT = ROOT / "system/obj/native-finder/windows-x64"
 sys.path.insert(0, str(ROOT / "tools"))
-from build_version import version_string, write_header
+from build_version import RELEASE_VERSION, version_string, write_header
 from resource_catalog import load_label_menu, load_scope, native_path, read_rez, resource_path
 
 FINDER_RESOURCES = load_scope(ROOT / "finder/resources", "finder")[1]
@@ -531,9 +531,10 @@ def main():
     # ROMAW owns its executable icon. Embed only the DPI/common-controls
     # manifest here, avoiding duplicate RT_GROUP_ICON and RT_ICON IDs.
     manifest = OUT / "finder-integrated.rc"
+    fixed_version = RELEASE_VERSION.replace(".", ",") + ",0,0"
     manifest.write_text(
         f'1 24 "{(native_path("application_manifest")).as_posix()}"\n'
-        "1 VERSIONINFO\n FILEVERSION 0,0,0,0\n PRODUCTVERSION 0,0,0,0\n"
+        f"1 VERSIONINFO\n FILEVERSION {fixed_version}\n PRODUCTVERSION {fixed_version}\n"
         'BEGIN\n BLOCK "StringFileInfo"\n BEGIN\n BLOCK "040904b0"\n BEGIN\n'
         'VALUE "FileDescription", "ROMAW\\0"\n'
         f'VALUE "FileVersion", "{version_string()}\\0"\n'

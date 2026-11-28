@@ -24,6 +24,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+RELEASE_VERSION = "1.1"
 
 
 @lru_cache(maxsize=1)
@@ -40,7 +41,7 @@ def commit_id():
 
 
 def version_string():
-    return "ROMAW version " + commit_id()
+    return f"ROMAW version {RELEASE_VERSION} ({commit_id()})"
 
 
 def write_header(path):
