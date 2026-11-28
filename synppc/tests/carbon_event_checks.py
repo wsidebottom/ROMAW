@@ -424,6 +424,11 @@ def event_sections(probe):
             p.emit(0xA07E0000 | (scratch + 120))
             p.expect((expected << 8) | 0x5A, symbol + " only writes its Boolean output")
 
+        # ControlsLib treats an absent window setting as enabled when it
+        # registers a drag-enabled control. Pin the initial policy so the
+        # test can check the control and window settings independently.
+        require("SetAutomaticControlDragTrackingEnabledForWindow", [window, 1])
+        require("SetAutomaticControlDragTrackingEnabledForWindow", [window, 0])
         for side in (0, 1):
             require("IsControlDragTrackingEnabled", [control, 0], -50, side)
             require("HandleControlDragTracking", [control, 1, 0, output], -50, side)
