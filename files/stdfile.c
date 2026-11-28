@@ -982,22 +982,35 @@ A3(PRIVATE, int, typeinarray, OSType, ft, INTEGER, numt, OSType*, tl)
     return (FALSE);
 }
 
-/*
- * NOTE: stdfcmp is called from qsort, so we can't smash d2.
- */
-
-/* ip1 and ip2 would really be "void *" in ANSI C */
-
-A2(PRIVATE, LONGINT, stdfcmp, char*, ip1, char*, ip2)
+static int stdfcmp(const void* ip1, const void* ip2)
 {
-    struct flinfostr *fp1, *fp2;
-    LONGINT retval;
+    const struct flinfostr* fp1 = ip1;
+    const struct flinfostr* fp2 = ip2;
 
-    fp1 = (struct flinfostr*)ip1;
-    fp2 = (struct flinfostr*)ip2;
-    retval = ROMlib_strcmp((StringPtr)(((char*)STARH((Handle)holdstr)) + fp1->floffs),
-                           (StringPtr)(((char*)STARH((Handle)holdstr)) + fp2->floffs));
-    return retval;
+    /* Only mounted volumes on the Desktop have a volume reference. */
+    if ((fp1->volume != 0) != (fp2->volume != 0))
+        return fp1->volume ? -1 : 1;
+    return ROMlib_strcmp((StringPtr)STARH(holdstr) + fp1->floffs, (StringPtr)STARH(holdstr) + fp2->floffs);
+}
+
+static struct flinfostr* desktop_typeahead(fltype* state, StringPtr prefix)
+{
+    struct flinfostr* entries = (struct flinfostr*)STARH(state->flinfo);
+    StringPtr names = (StringPtr)STARH(state->flstrs);
+    struct flinfostr* match = NULL;
+    struct flinfostr* last = entries;
+
+    /* Find the alphabetical match across both Desktop groups. */
+    for (int i = 0; i < state->flnmfil; ++i) {
+        struct flinfostr* entry = &entries[i];
+        StringPtr name = names + entry->floffs;
+        if (RelString(name, names + last->floffs, FALSE, TRUE) > 0)
+            last = entry;
+        if (RelString(name, prefix, FALSE, TRUE) >= 0 &&
+            (!match || RelString(name, names + match->floffs, FALSE, TRUE) < 0))
+            match = entry;
+    }
+    return match ? match : last;
 }
 
 typedef pascal BOOLEAN (*filefiltp)(ParmBlkPtr pbp);
@@ -1127,7 +1140,7 @@ A1(PRIVATE, void, flfill, fltype*, f)
 
     if (f->flnmfil > 0) {
         holdstr = f->flstrs;
-        qsort(((struct flinfostr*)STARH((Handle)f->flinfo)), f->flnmfil, sizeof(struct flinfostr), (void*)stdfcmp);
+        qsort(STARH(f->flinfo), f->flnmfil, sizeof(struct flinfostr), stdfcmp);
         if (!(((struct flinfostr*)STARH((Handle)f->flinfo))[0].flicns & GRAYBIT) && !f->flgraynondirs) {
             f->flsel = 0;
             settype(f, 0);
@@ -1590,9 +1603,12 @@ P3(PUBLIC, pascal INTEGER, ROMlib_stdffilt, DialogPeek, dp, EventRecord*, evt, I
                     flp = ((struct flinfostr*)STARH((Handle)fl->flinfo)) + ((fl->flsel) == -1 ? 0 : fl->flsel);
                 lastkeydowntime = CL(evt->when);
                 prefix[++prefix[0]] = CL(evt->message) & 0xff;
-                while (flp < flep && RelString((StringPtr)(((char*)STARH((Handle)fl->flstrs)) + flp->floffs), prefix,
-                                               FALSE, TRUE) < 0)
-                    ++flp;
+                if (fl->desktop)
+                    flp = desktop_typeahead(fl, prefix);
+                else
+                    while (flp < flep && RelString((StringPtr)(((char*)STARH((Handle)fl->flstrs)) + flp->floffs),
+                                                   prefix, FALSE, TRUE) < 0)
+                        ++flp;
                 nsel = flp - ((struct flinfostr*)STARH((Handle)fl->flinfo));
                 if (nsel != fl->flsel) {
                     safeflflip(fl, fl->flsel);
