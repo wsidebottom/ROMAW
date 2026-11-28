@@ -44,6 +44,6 @@ typedef struct PACKED {
 extern launch_failure_t ROMlib_launch_failure;
 extern INTEGER ROMlib_exevrefnum;
 struct FSSpec;
-extern OSErr ROMlib_mount_image_spec(struct FSSpec* spec);
+extern INTEGER ROMlib_mount_image_spec(struct FSSpec* spec);
 
 #endif

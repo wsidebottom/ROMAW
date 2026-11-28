@@ -31,6 +31,7 @@
 #include "MemoryMgr.h"
 #include "StdFilePkg.h"
 #include "EventMgr.h"
+#include "EditionMgr.h"
 #include "VRetraceMgr.h"
 #include "OSUtil.h"
 #include "FontMgr.h"
