@@ -45,6 +45,7 @@ GENERIC_FILE_TYPES = (
     ("TEXT", "-4000_genericDocumentIconResource.icns"),
     ("text", "type_text.icns"),
     ("cdev", "type_cdev.icns"),
+    ("sbkt", "type_sbkt.icns"),
     ("PICT", "type_PICT.icns"),
     ("kfil", "type_kfil.icns"),
     ("FFIL", "type_ffil_1.icns"),
