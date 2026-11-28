@@ -264,10 +264,18 @@ static void unlink_control_hierarchy(ControlHandle control)
     }
 }
 
+static void unlink_control_from_window(WindowPtr window, ControlHandle control, uint32 next)
+{
+    HIDDEN_ControlHandle* link = (HIDDEN_ControlHandle*)&PP_RAW(((WindowPeek)window)->controlList);
+    while (HIDDEN_RAW(*link) && HIDDEN_NATIVE(*link) != control)
+        link = (HIDDEN_ControlHandle*)&PP_RAW(CTL_NEXT_CONTROL_X(HIDDEN_NATIVE(*link)));
+    if (HIDDEN_RAW(*link))
+        FIELD_ASSIGN_RAW(*link, next);
+}
+
 static void dispose_single_control(ControlHandle c, boolean_t notify)
 {
     MAKE_HIDDEN(ControlHandle);
-    HIDDEN_ControlHandle* t;
     MAKE_HIDDEN(AuxCtlHandle);
     HIDDEN_AuxCtlHandle* auxhp;
     AuxCtlHandle saveauxh;
@@ -278,11 +286,7 @@ static void dispose_single_control(ControlHandle c, boolean_t notify)
     if (notify)
         CTL_CALL_EXCURSION(c, { CTLCALL(c, dispCntl, 0); });
 
-    for (t = (HIDDEN_ControlHandle*)&(PP_RAW(((WindowPeek)(HxP(c, contrlOwner)))->controlList));
-         HIDDEN_RAW((*t)) && STARH(t) != c; t = (HIDDEN_ControlHandle*)&(PP_RAW((STARH(STARH(t)))->nextControl)))
-        ;
-    if (HIDDEN_RAW((*t)))
-        FIELD_ASSIGN_RAW(*t, PP_RAW(HxX(c, nextControl)));
+    unlink_control_from_window(CTL_OWNER(c), c, PP_RAW(CTL_NEXT_CONTROL_X(c)));
     for (auxhp = (HIDDEN_AuxCtlHandle*)&AuxCtlHead_H;
          HIDDEN_RAW((*auxhp)) && PP_RAW((STARH(STARH(auxhp)))->acOwner) != c;
          auxhp = (HIDDEN_AuxCtlHandle*)&PP_RAW((STARH(STARH(auxhp)))->acNext))
@@ -314,8 +318,14 @@ static int dispose_control(ControlHandle control, boolean_t notify,
         const boolean_t saved = extra && extra->saved_range;
         unlink_control_hierarchy(current);
         if (saved && dispose_saved) {
+            WindowPtr window = CTL_OWNER(current);
+            const uint32 next = PP_RAW(CTL_NEXT_CONTROL_X(current));
             if (!dispose_saved(current, opaque))
                 return 0;
+            /* The saved manager can free the control without unlinking it
+               from a ROMAW-created predecessor in the classic window list. */
+            if (ROMlib_valid_window(window) && !HIDDEN_NATIVE(*lookup_aux_ctl(current)))
+                unlink_control_from_window(window, current, next);
         }
         else
             dispose_single_control(current, !finished || notify);
