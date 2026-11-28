@@ -230,7 +230,9 @@ static int carbon_IsWindowPathSelectEvent(ROMlib_carbon_ppc_frame* call)
     const uint32_t window = call->words[0], event = call->words[1];
     _Alignas(16) EventRecord record;
     const uint32_t address = US_TO_SYN68K(&record);
-    ROMlib_carbon_ppc_frame convert = {.words = {event, address}};
+    ROMlib_carbon_ppc_frame convert = *call;
+    convert.words[0] = event;
+    convert.words[1] = address;
     if (event && !carbon_event_ConvertEventRefToEventRecord(&convert))
         return 0;
     if (!event || !convert.words[0]) {
