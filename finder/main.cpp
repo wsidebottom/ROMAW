@@ -2715,7 +2715,7 @@ void open_item(HWND owner, Item item)
         open_item(owner, std::move(item));
         return;
     }
-    if (archive_kind(item)) {
+    if ((item.image_volume || item.folder || item.mac.type != 0x64496d67) && archive_kind(item)) {
         extract_items(owner, {item}, {item.path.parent_path(), item.image_volume, item.image_parent}, false);
         return;
     }
@@ -2776,7 +2776,7 @@ void open_item(HWND owner, Item item)
     }
     if (item.special == 3)
         open_recycle_bin(owner);
-    else if (archive_kind(item))
+    else if (item.mac.type != 0x64496d67 && archive_kind(item))
         extract_items(owner, {item}, {item.path.parent_path()}, false);
     else if (item.folder)
         open_folder(item.path);
@@ -2786,7 +2786,7 @@ void open_item(HWND owner, Item item)
         preview_font_file(item);
     else if (is_sound_file(item))
         preview_sound_file(item);
-    else if (FinderIsDiskImage(item.path.c_str())) {
+    else if (item.mac.type == 0x64496d67 || FinderIsDiskImage(item.path.c_str())) { // 'dImg'
         wchar_t details[1024]{};
         classic::WaitingCursor waiting;
         int32_t error = FinderMountImage(item.path.c_str(), details, std::size(details));

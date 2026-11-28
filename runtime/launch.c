@@ -5,7 +5,8 @@
 
   Classes:   None.
 
-  Functions: NewLaunch, ROMlib_filename_from_fsspec, ROMlib_find_cfrg, ROMlib_launch_path_from_fsspec, ROMlib_set_ppc,
+  Functions: NewLaunch, ROMlib_filename_from_fsspec, ROMlib_find_cfrg, ROMlib_launch_path_from_fsspec,
+             ROMlib_mount_image_spec, ROMlib_set_ppc,
              SFSaveDisk_Update, empty_timer_queues, remalloc, reset_string
 
   Origin:    Existing repository source in executor/src/runtime; original attribution and provenance comments are
@@ -545,6 +546,16 @@ PUBLIC int ROMlib_uaf;
 PUBLIC launch_failure_t ROMlib_launch_failure = launch_no_failure;
 PUBLIC INTEGER ROMlib_exevrefnum;
 
+OSErr ROMlib_mount_image_spec(FSSpec* spec)
+{
+    char* path = NULL;
+    OSErr error = ROMlib_filename_from_fsspec(&path, spec);
+    if (!error)
+        error = ROMlib_mount_image(path);
+    free(path);
+    return error;
+}
+
 PRIVATE void launchchain(StringPtr fName, INTEGER vRefNum, BOOLEAN resetmemory, LaunchParamBlockRec* lpbp)
 {
     ROMlib_ppc_begin_launch();
@@ -616,10 +627,18 @@ PRIVATE void launchchain(StringPtr fName, INTEGER vRefNum, BOOLEAN resetmemory, 
     ROMlib_exevrefnum = CW(wdpb.ioVRefNum);
     ROMlib_exefname = CurApName;
     SetVol((StringPtr)0, ROMlib_exevrefnum);
-    /* Route SMI files to the image reader even if their resource fork is
-     missing. The mount path validates the image and reports any error. */
+    fprintf(stderr, "trace: launchchain GetFInfo begin\n");
+    fflush(stderr);
+    err = GetFInfo(ROMlib_exefname, ROMlib_exevrefnum, &finfo);
+    fprintf(stderr, "trace: launchchain GetFInfo complete err=%d type=0x%08lx creator=0x%08lx\n", err,
+            (unsigned long)CL(finfo.fdType), (unsigned long)CL(finfo.fdCreator));
+    fflush(stderr);
+    const OSErr info_error = err;
+    /* Finder metadata identifies extensionless images. SMI files can also be
+     recognized by name when their resource fork is missing. */
     size_t app_length = ROMlib_exefname[0];
-    if (app_length >= 4 && !strncasecmp((char*)ROMlib_exefname + app_length - 3, ".smi", 4)) {
+    if ((!err && finfo.fdType == TICKX("dImg")) ||
+        (app_length >= 4 && !strncasecmp((char*)ROMlib_exefname + app_length - 3, ".smi", 4))) {
         FSSpec spec;
         char* path = NULL;
         err = C_FSMakeFSSpec(ROMlib_exevrefnum, 0, ROMlib_exefname, &spec);
@@ -629,7 +648,7 @@ PRIVATE void launchchain(StringPtr fName, INTEGER vRefNum, BOOLEAN resetmemory, 
             err = ROMlib_mount_image(path);
         if (err) {
             char message[1200];
-            snprintf(message, sizeof message, "Unable to mount self-mounting image (error %d): %s", err,
+            snprintf(message, sizeof message, "Unable to mount disk image (error %d): %s", err,
                      path ? ROMlib_image_error() : "Cannot locate the host file.");
             host_dialog_error(message);
         }
@@ -660,12 +679,7 @@ PRIVATE void launchchain(StringPtr fName, INTEGER vRefNum, BOOLEAN resetmemory, 
     fprintf(stderr, "trace: launchchain OpenResFile complete ref=%d\n", CurApRefNum);
     fflush(stderr);
 
-    fprintf(stderr, "trace: launchchain GetFInfo begin\n");
-    fflush(stderr);
-    err = GetFInfo(ROMlib_exefname, ROMlib_exevrefnum, &finfo);
-    fprintf(stderr, "trace: launchchain GetFInfo complete err=%d type=0x%08lx creator=0x%08lx\n", err,
-            (unsigned long)CL(finfo.fdType), (unsigned long)CL(finfo.fdCreator));
-    fflush(stderr);
+    err = info_error;
 
     process_create(FALSE, CL(finfo.fdType), CL(finfo.fdCreator));
 
@@ -1583,6 +1597,10 @@ PUBLIC OSErr NewLaunch(StringPtr fName_arg, INTEGER vRefNum_arg, LaunchParamBloc
 
     retval = noErr;
     if (lpbp && lpbp->launchBlockID == CWC(extendedBlock)) {
+        FSSpec* target = PPR(lpbp->launchAppSpec);
+        FInfo info;
+        if (target && !FSpGetFInfo(target, &info) && info.fdType == TICKX("dImg"))
+            return ROMlib_mount_image_spec(target);
         OSErr desk_result;
         /* Finder's Open uses LaunchApplication, while the Apple menu already
          uses the separate accessory launcher. Keep both entry points alike,
@@ -1595,11 +1613,15 @@ PUBLIC OSErr NewLaunch(StringPtr fName_arg, INTEGER vRefNum_arg, LaunchParamBloc
     }
     else {
         lpb.launchBlockID = 0;
+        FSSpec target;
+        FInfo info;
+        if (fName_arg && !C_FSMakeFSSpec(vRefNum_arg, 0, fName_arg, &target) && !FSpGetFInfo(&target, &info) &&
+            info.fdType == TICKX("dImg"))
+            return ROMlib_mount_image_spec(&target);
         if (fName_arg && memchr(fName_arg + 1, ':', fName_arg[0])) {
             // Resolve a qualified target before resetting the caller's heap.
             // The new working directory must belong to the target volume,
             // even when legacy Launch supplies vRefNum zero.
-            FSSpec target;
             retval = C_FSMakeFSSpec(vRefNum_arg, 0, fName_arg, &target);
             if (retval)
                 return retval;
