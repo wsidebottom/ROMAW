@@ -219,6 +219,10 @@ static int carbon_saved_control_range(ROMlib_carbon_ppc_frame* call, ControlHand
     if (!controls_reference_layout(&ref, entry))
         return ROMlib_carbon_invoke_frame(ref.function, call);
 
+    AuxCtlHandle aux = ROMlib_live_control_aux(control);
+    if (set && aux)
+        ROMlib_extend_control_aux_storage(aux);
+
     const uint32_t address = call->words[0];
     const uint32_t lookup[] = {address, 0};
     uint32_t record;
@@ -246,6 +250,9 @@ static int carbon_saved_control_range(ROMlib_carbon_ppc_frame* call, ControlHand
                 return 0;
         }
     }
+    ROMlib_aux_control_data* extra = ROMlib_control_hierarchy_storage(control);
+    if (extra)
+        memcpy(extra->range, range, sizeof range);
     if (!set)
         return carbon_control_result(call, (int32)range[field]);
 
@@ -254,6 +261,8 @@ static int carbon_saved_control_range(ROMlib_carbon_ppc_frame* call, ControlHand
         return carbon_control_result(call, 0);
     if (!cfp_write(record + 0x18 + field * 4, value))
         return 0;
+    if (extra)
+        extra->range[field] = (int32_t)value;
     const int16_t encoded = CW(ROMlib_control_legacy_value((int32)value));
     switch (field) {
     case control_value:

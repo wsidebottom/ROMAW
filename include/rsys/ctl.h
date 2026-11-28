@@ -178,7 +178,7 @@ static inline int16 ROMlib_control_legacy_value(int32 value)
 static inline void ROMlib_control_read_range(ControlHandle control, AuxCtlHandle aux, int32 range[4])
 {
     const int16 legacy[] = {CTL_VALUE(control), CTL_MIN(control), CTL_MAX(control)};
-    ROMlib_aux_control_data* extra = aux ? ROMlib_aux_control_extra(aux) : NULL;
+    ROMlib_aux_control_data* extra = aux ? ROMlib_control_hierarchy_storage(control) : NULL;
     for (unsigned i = 0; i < NELEM(legacy); ++i) {
         if (extra && legacy[i] != ROMlib_control_legacy_value(extra->range[i]))
             extra->range[i] = legacy[i];
@@ -189,8 +189,9 @@ static inline void ROMlib_control_read_range(ControlHandle control, AuxCtlHandle
 
 static inline void ROMlib_control_store_value(ControlHandle control, AuxCtlHandle aux, int32 value)
 {
-    if (aux)
-        ROMlib_aux_control_extra(aux)->range[control_value] = value;
+    ROMlib_aux_control_data* extra = aux ? ROMlib_control_hierarchy_storage(control) : NULL;
+    if (extra)
+        extra->range[control_value] = value;
     CTL_VALUE_X(control) = CW(ROMlib_control_legacy_value(value));
 }
 
