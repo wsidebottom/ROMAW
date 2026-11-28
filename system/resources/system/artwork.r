@@ -55,7 +55,7 @@ data 'ics8' (-16482, purgeable) {
 };
 
 data 'ICN#' (-4000, purgeable) {
-    $$read("-4000_genericDocumentIconResource.icns")
+    $$read("type_generic.icns")
 };
 
 data 'ICN#' (-3999, purgeable) {
@@ -155,7 +155,7 @@ data 'ICON' (2, purgeable) {
 };
 
 data 'SICN' (-15744) {
-    $$read("-4000_genericDocumentIconResource.icns")
+    $$read("type_generic.icns")
     $$read("fold_generic.icns")
     $$read("apple.icns")
     $$read("fold_open.icns")
@@ -164,7 +164,7 @@ data 'SICN' (-15744) {
 };
 
 data 'icl4' (-4000, purgeable) {
-    $$read("-4000_genericDocumentIconResource.icns")
+    $$read("type_generic.icns")
 };
 
 data 'icl4' (-3999, purgeable) {
@@ -252,7 +252,7 @@ data 'icl4' (-3971, purgeable) {
 };
 
 data 'icl8' (-4000, purgeable) {
-    $$read("-4000_genericDocumentIconResource.icns")
+    $$read("type_generic.icns")
 };
 
 data 'icl8' (-3999, purgeable) {
@@ -340,7 +340,7 @@ data 'icl8' (-3971, purgeable) {
 };
 
 data 'ics#' (-4000, purgeable) {
-    $$read("-4000_genericDocumentIconResource.icns")
+    $$read("type_generic.icns")
 };
 
 data 'ics#' (-3999, purgeable) {
@@ -432,7 +432,7 @@ data 'ics#' (-3971, purgeable) {
 };
 
 data 'ics4' (-4000, purgeable) {
-    $$read("-4000_genericDocumentIconResource.icns")
+    $$read("type_generic.icns")
 };
 
 data 'ics4' (-3999, purgeable) {
@@ -520,7 +520,7 @@ data 'ics4' (-3971, purgeable) {
 };
 
 data 'ics8' (-4000, purgeable) {
-    $$read("-4000_genericDocumentIconResource.icns")
+    $$read("type_generic.icns")
 };
 
 data 'ics8' (-3999, purgeable) {

@@ -95,7 +95,7 @@ def main():
         "FNDR": "type_macs.icns",
         "ZSYS": "type_macs.icns",
         "APPL": "type_APPL.icns",
-        "TEXT": "-4000_genericDocumentIconResource.icns",
+        "TEXT": "type_generic.icns",
         "text": "type_text.icns",
         "cdev": "type_cdev.icns",
         "sbkt": "type_sbkt.icns",
@@ -187,7 +187,7 @@ def main():
         from romaw.system_resources import build_fork
 
         bundle = b"TEST\0\0\0\1FREF\0\0\0\0\0\x80ICN#\0\0\0\7\1\x2c"
-        art = (ROOT / "bitmaps/-4000_genericDocumentIconResource.icns").read_bytes()
+        art = (ROOT / "bitmaps/type_generic.icns").read_bytes()
         planes = [
             (kind, builder.family_resource(art, kind))
             for kind in (b"ICN#", b"ics#", b"icl4", b"icl8", b"ics4", b"ics8")

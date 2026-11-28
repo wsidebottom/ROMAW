@@ -132,7 +132,7 @@ def main():
     # Asset order is consumed by main.cpp: base icons, labels, then notice/menu
     # artwork. Change both the generator and consumers when adding a new slot.
     names = [
-        "-4000_genericDocumentIconResource.icns",
+        "type_generic.icns",
         "fold_generic.icns",
         "type_APPL.icns",
         "-3993_trashIconResource.icns",

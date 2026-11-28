@@ -43,7 +43,7 @@ GENERIC_FILE_TYPES = (
     ("FNDR", "type_macs.icns"),
     ("ZSYS", "type_macs.icns"),
     ("APPL", "type_APPL.icns"),
-    ("TEXT", "-4000_genericDocumentIconResource.icns"),
+    ("TEXT", "type_generic.icns"),
     ("text", "type_text.icns"),
     ("cdev", "type_cdev.icns"),
     ("sbkt", "type_sbkt.icns"),
