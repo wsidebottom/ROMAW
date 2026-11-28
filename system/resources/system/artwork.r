@@ -608,27 +608,27 @@ data 'ics8' (-3971, purgeable) {
 };
 
 data 'ICN#' (-3995, purgeable) {
-    $$read("-3995_genericHardDiskIconResource.icns")
+    $$read("mount_drive_mac.icns")
 };
 
 data 'icl4' (-3995, purgeable) {
-    $$read("-3995_genericHardDiskIconResource.icns")
+    $$read("mount_drive_mac.icns")
 };
 
 data 'icl8' (-3995, purgeable) {
-    $$read("-3995_genericHardDiskIconResource.icns")
+    $$read("mount_drive_mac.icns")
 };
 
 data 'ics#' (-3995, purgeable) {
-    $$read("-3995_genericHardDiskIconResource.icns")
+    $$read("mount_drive_mac.icns")
 };
 
 data 'ics4' (-3995, purgeable) {
-    $$read("-3995_genericHardDiskIconResource.icns")
+    $$read("mount_drive_mac.icns")
 };
 
 data 'ics8' (-3995, purgeable) {
-    $$read("-3995_genericHardDiskIconResource.icns")
+    $$read("mount_drive_mac.icns")
 };
 
 data 'ICN#' (-3972, purgeable) {

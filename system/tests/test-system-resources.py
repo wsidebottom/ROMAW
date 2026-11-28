@@ -113,7 +113,7 @@ class SystemResourcesTest(unittest.TestCase):
     def test_default_drive_icon_family(self):
         fork = ResourceFork(builder.build_fork(builder.read_resources(SOURCE)))
         for icon_id, filename in (
-            (-3995, "-3995_genericHardDiskIconResource.icns"),
+            (-3995, "mount_drive_mac.icns"),
             (-3972, "-3972_FileServerIconResource.icns"),
             (-16455, "ROMAW_volume.icns"),
             (-16482, "mac.icns"),

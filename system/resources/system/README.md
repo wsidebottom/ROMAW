@@ -67,7 +67,7 @@ the hotspot to Macintosh vertical/horizontal order. Compressed icon resources we
 with rsrcfork 1.8.0 before conversion. The builder clears the compression bit
 for the rebuilt resources.
 
-The generic hard-disk icon family (`-3995`) comes from `bitmaps/-3995_genericHardDiskIconResource.icns`, and
+The generic hard-disk icon family (`-3995`) comes from `bitmaps/mount_drive_mac.icns`, and
 the generic file-server family (`-3972`) comes from `bitmaps/-3972_FileServerIconResource.icns`, in
 large/small monochrome, 4-bit and 8-bit forms. Classic Finder can load these
 defaults directly from the embedded System. The ROMAW volume uses the
