@@ -31,6 +31,8 @@ const char ROMlib_romaw_version[] = ROMAW_VERSION;
 
 char* ROMlib_romaw_full_name = ROMAW_VERSION;
 
+static boolean_t system_vers_active;
+
 static void update_version_resource(OSType type, INTEGER id, const char* bytes, int length)
 {
     INTEGER saved_map = CurMap;
@@ -63,6 +65,10 @@ static void update_version_resource(OSType type, INTEGER id, const char* bytes, 
 
 void ROMlib_update_system_vers(Handle h, INTEGER id)
 {
+    /* InitResources reads the original build stamp before setting the emulated version. */
+    if (!system_vers_active)
+        return;
+
     const unsigned major = system_version >> 8;
     const unsigned minor = (system_version >> 4) & 15;
     const unsigned revision = system_version & 15;
@@ -110,6 +116,7 @@ PUBLIC void ROMlib_set_system_version(uint32 version)
 
         system_version = version;
         SysVersion = CW(version);
+        system_vers_active = TRUE;
 
         major = version >> 8;
         minor = (version >> 4) & MINOR_MASK;
