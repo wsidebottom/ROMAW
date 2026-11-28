@@ -331,22 +331,58 @@ static void list_volumes(HWND dialog, struct chooser* state, int choose_row)
     show_volumes(dialog, state);
 }
 
-static void control(HWND dialog, const wchar_t* type, const wchar_t* title, DWORD style, DWORD edge, int id, int x,
+static HWND control(HWND dialog, const wchar_t* type, const wchar_t* title, DWORD style, DWORD edge, int id, int x,
                     int y, int width, int height)
 {
     HWND window = CreateWindowExW(edge, type, title, WS_CHILD | WS_VISIBLE | style, x, y, width, height, dialog,
                                   (HMENU)(INT_PTR)id, GetModuleHandleW(NULL), NULL);
     SendMessageW(window, WM_SETFONT, SendMessageW(dialog, WM_GETFONT, 0, 0), TRUE);
+    return window;
 }
 
-enum { username_id = 300, password_id, guest_id };
+enum { username_id = 300, password_id, guest_id, registered_id, guest_note_id };
 
 struct login {
     HWND anchor;
     uint32_t address;
     uint16_t port;
     romaw_afp_session* session;
+    HICON icon;
 };
+
+static void update_login_mode(HWND dialog)
+{
+    BOOL registered = IsDlgButtonChecked(dialog, registered_id) == BST_CHECKED;
+    EnableWindow(GetDlgItem(dialog, username_id), registered);
+    EnableWindow(GetDlgItem(dialog, password_id), registered);
+    if (!registered)
+        SetDlgItemTextW(dialog, password_id, L"");
+    SetDlgItemTextW(dialog, status_id, L"");
+}
+
+static void paint_login_border(HDC dc, RECT bounds)
+{
+    HBRUSH brush = GetStockObject(DC_BRUSH);
+    COLORREF previous = GetDCBrushColor(dc);
+    static const COLORREF edges[][2] = {
+        {RGB(0, 0, 0), RGB(0, 0, 0)},
+        {RGB(204, 204, 255), RGB(122, 122, 153)},
+        {RGB(187, 187, 187), RGB(187, 187, 187)},
+        {RGB(122, 122, 153), RGB(204, 204, 255)},
+        {RGB(0, 0, 0), RGB(0, 0, 0)},
+    };
+    for (unsigned i = 0; i < NELEM(edges); ++i) {
+        SetDCBrushColor(dc, edges[i][1]);
+        FrameRect(dc, &bounds, brush);
+        SetDCBrushColor(dc, edges[i][0]);
+        RECT top = {bounds.left, bounds.top, bounds.right - 1, bounds.top + 1};
+        RECT left = {bounds.left, bounds.top + 1, bounds.left + 1, bounds.bottom - 1};
+        FillRect(dc, &top, brush);
+        FillRect(dc, &left, brush);
+        InflateRect(&bounds, -1, -1);
+    }
+    SetDCBrushColor(dc, previous);
+}
 
 static INT_PTR CALLBACK login_dialog(HWND dialog, UINT message, WPARAM wparam, LPARAM lparam)
 {
@@ -356,31 +392,48 @@ static INT_PTR CALLBACK login_dialog(HWND dialog, UINT message, WPARAM wparam, L
         SetWindowLongPtrW(dialog, DWLP_USER, lparam);
         SetPropW(dialog, L"FinderWhite", (HANDLE)1);
         char server[256];
-        wchar_t name[256], heading[280];
+        wchar_t name[256], heading[280], encryption[96];
+        const char* method;
         uint32_t ip = prompt->address;
-        if (!romaw_afp_server_name(ip, prompt->port, server) ||
-            !MultiByteToWideChar(10000, 0, server, -1, name, NELEM(name)))
+        int known = romaw_afp_server_login_info(ip, prompt->port, server, &method);
+        if (!server[0] || !MultiByteToWideChar(10000, 0, server, -1, name, NELEM(name)))
             swprintf(name, NELEM(name), L"%u.%u.%u.%u", ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255);
-        swprintf(heading, NELEM(heading), L"AFP Login to %ls", name);
-        control(dialog, L"STATIC", heading, SS_NOPREFIX | SS_ENDELLIPSIS, 0, -1, 15, 13, 290, 20);
-        control(dialog, L"STATIC", L"User name", 0, 0, -1, 12, 45, 82, 20);
-        control(dialog, L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP, 0, username_id, 94, 42, 209, 21);
-        control(dialog, L"STATIC", L"Password", 0, 0, -1, 12, 74, 82, 20);
-        control(dialog, L"EDIT", L"", WS_BORDER | ES_PASSWORD | ES_AUTOHSCROLL | WS_TABSTOP, 0, password_id, 94, 71,
-                209, 21);
+        swprintf(heading, NELEM(heading), L"AFP Login to “%ls” as:", name);
+        prompt->icon = ROMlib_finder_afp_mount_icon();
+        HWND title = control(dialog, L"STATIC", heading, SS_NOPREFIX | SS_ENDELLIPSIS, 0, -1, 57, 47, 311, 20);
+        HWND guest = control(dialog, L"BUTTON", L"Guest", BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, 0, guest_id, 71,
+                             85, 59, 18);
+        control(dialog, L"STATIC", L"(No encryption)", SS_NOTIFY, 0, guest_note_id, 130, 87, 130, 16);
+        HWND registered =
+            control(dialog, L"BUTTON", L"Registered User", BS_AUTORADIOBUTTON, 0, registered_id, 71, 103, 290, 18);
+        HWND user_name = control(dialog, L"STATIC", L"User name:", WS_GROUP, 0, -1, 72, 135, 77, 20);
+        control(dialog, L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP, 0, username_id, 149, 131, 218, 22);
+        HWND password = control(dialog, L"STATIC", L"Password:", 0, 0, -1, 72, 161, 77, 20);
+        control(dialog, L"EDIT", L"", WS_BORDER | ES_PASSWORD | ES_AUTOHSCROLL | WS_TABSTOP, 0, password_id, 149, 157,
+                218, 22);
         SendDlgItemMessageW(dialog, username_id, EM_LIMITTEXT, 255, 0);
         SendDlgItemMessageW(dialog, password_id, EM_LIMITTEXT, 255, 0);
-        control(dialog, L"STATIC", L"", 0, 0, status_id, 12, 97, 294, 24);
-        control(dialog, L"BUTTON", L"Continue as Guest", WS_TABSTOP, 0, guest_id, 12, 129, 140, 24);
-        control(dialog, L"BUTTON", L"Cancel", WS_TABSTOP, 0, IDCANCEL, 160, 129, 68, 24);
-        control(dialog, L"BUTTON", L"Log In", WS_TABSTOP | BS_DEFPUSHBUTTON, 0, IDOK, 236, 129, 72, 24);
+        if (method)
+            swprintf(encryption, NELEM(encryption), L"Password protection: %hs", method);
+        else
+            wcscpy(encryption, known ? L"Encrypted account login unavailable" : L"Account encryption unknown");
+        control(dialog, L"STATIC", encryption, 0, 0, -1, 72, 188, 295, 18);
+        control(dialog, L"STATIC", L"", 0, 0, status_id, 72, 237, 295, 16);
+        control(dialog, L"BUTTON", L"Cancel", WS_TABSTOP, 0, IDCANCEL, 63, 213, 70, 20);
+        control(dialog, L"BUTTON", L"Log In", WS_TABSTOP | BS_DEFPUSHBUTTON, 0, IDOK, 289, 209, 78, 28);
         SendMessageW(dialog, DM_SETDEFID, IDOK, 0);
         ROMlib_finder_style_afp_chooser(dialog);
+        HFONT chicago = ROMlib_finder_afp_system_font();
+        HWND labels[] = {title, guest, registered, user_name, password};
+        for (unsigned i = 0; i < NELEM(labels); ++i)
+            SendMessageW(labels[i], WM_SETFONT, (WPARAM)chicago, TRUE);
+        CheckRadioButton(dialog, guest_id, registered_id, known && !method ? guest_id : registered_id);
+        update_login_mode(dialog);
         RECT parent, window, client;
         GetWindowRect(dialog, &window);
         GetClientRect(dialog, &client);
-        int width = window.right - window.left - client.right + 320;
-        int height = window.bottom - window.top - client.bottom + 165;
+        int width = window.right - window.left - client.right + 388;
+        int height = window.bottom - window.top - client.bottom + 262;
         if (!GetWindowRect(prompt->anchor, &parent))
             SystemParametersInfoW(SPI_GETWORKAREA, 0, &parent, 0);
         SetWindowPos(dialog, NULL, (parent.left + parent.right - width) / 2, (parent.top + parent.bottom - height) / 2,
@@ -392,17 +445,17 @@ static INT_PTR CALLBACK login_dialog(HWND dialog, UINT message, WPARAM wparam, L
         HDC dc = BeginPaint(dialog, &paint);
         RECT bounds;
         GetClientRect(dialog, &bounds);
-        HBRUSH ink = GetStockObject(BLACK_BRUSH);
-        FrameRect(dc, &bounds, ink);
-        InflateRect(&bounds, -1, -1);
-        FrameRect(dc, &bounds, ink);
-        InflateRect(&bounds, -3, -3);
-        FrameRect(dc, &bounds, ink);
+        paint_login_border(dc, bounds);
+        if (prompt && prompt->icon)
+            DrawIconEx(dc, 14, 14, prompt->icon, 32, 32, 0, NULL, DI_NORMAL);
         EndPaint(dialog, &paint);
         return TRUE;
     }
-    if (message == WM_NCDESTROY)
+    if (message == WM_NCDESTROY) {
+        if (prompt && prompt->icon)
+            DestroyIcon(prompt->icon);
         RemovePropW(dialog, L"FinderWhite");
+    }
     if (message == WM_CLOSE || (message == WM_COMMAND && LOWORD(wparam) == IDCANCEL)) {
         SetDlgItemTextW(dialog, password_id, L"");
         EndDialog(dialog, 0);
@@ -410,13 +463,22 @@ static INT_PTR CALLBACK login_dialog(HWND dialog, UINT message, WPARAM wparam, L
     }
     if (message != WM_COMMAND)
         return FALSE;
-    if (LOWORD(wparam) == guest_id) {
-        SetDlgItemTextW(dialog, password_id, L"");
-        EndDialog(dialog, guest_id);
+    if (LOWORD(wparam) == guest_note_id && HIWORD(wparam) == STN_CLICKED) {
+        CheckRadioButton(dialog, guest_id, registered_id, guest_id);
+        SetFocus(GetDlgItem(dialog, guest_id));
+        update_login_mode(dialog);
+        return TRUE;
+    }
+    if (HIWORD(wparam) == BN_CLICKED && (LOWORD(wparam) == guest_id || LOWORD(wparam) == registered_id)) {
+        update_login_mode(dialog);
         return TRUE;
     }
     if (LOWORD(wparam) != IDOK || !prompt)
         return FALSE;
+    if (IsDlgButtonChecked(dialog, guest_id) == BST_CHECKED) {
+        EndDialog(dialog, guest_id);
+        return TRUE;
+    }
     wchar_t user_text[256], password_text[256];
     char user[256], password[256];
     GetDlgItemTextW(dialog, username_id, user_text, NELEM(user_text));
@@ -446,7 +508,7 @@ int ROMlib_afp_chooser_login(void* owner, uint32_t address, uint16_t port, romaw
     *account = NULL;
     HWND anchor = owner ? owner : GetActiveWindow();
     HWND modal_owner = GetAncestor(anchor, GA_ROOT);
-    struct login login = {anchor, address, port, NULL};
+    struct login login = {anchor, address, port, NULL, NULL};
 
     enum { style = WS_POPUP | WS_CLIPCHILDREN | DS_CENTER | DS_SETFONT };
 

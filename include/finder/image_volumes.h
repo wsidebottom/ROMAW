@@ -55,6 +55,8 @@ int ROMlib_finder_image_volume(uint32_t index, FinderImageVolume* result);
 void* ROMlib_finder_afp_chooser(void* owner);
 int ROMlib_finder_afp_message(void* message);
 void ROMlib_finder_style_afp_chooser(void* dialog);
+void* ROMlib_finder_afp_mount_icon(void);
+void* ROMlib_finder_afp_system_font(void);
 int16_t ROMlib_finder_afp_reference(uint32_t address, uint16_t port, const char* name);
 int ROMlib_finder_open_afp(int16_t reference);
 int ROMlib_finder_is_afp(int16_t reference);
