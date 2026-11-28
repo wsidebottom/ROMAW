@@ -95,6 +95,8 @@ def main():
         "ZSYS": "mac.icns",
         "APPL": "type_APPL.icns",
         "TEXT": "-4000_genericDocumentIconResource.icns",
+        "text": "type_text.icns",
+        "cdev": "type_cdev.icns",
         "PICT": "type_PICT.icns",
         "kfil": "type_kfil.icns",
         "FFIL": "type_ffil_1.icns",
@@ -172,7 +174,7 @@ def main():
             assert type_lookup(code, ctypes.byref(icon)) == 1
             assert icon.present == 63 and bytes(icon.planes) == expected, file_type
             assert type_lookup(code, None) == 0
-        for unknown in (0, 0x4466696C, 0x74657874, 0x42494E41):
+        for unknown in (0, 0x4466696C, 0x54657874, 0x42494E41):
             icon = Icon()
             ctypes.memset(ctypes.byref(icon), 0xA5, ctypes.sizeof(icon))
             before = bytes(icon)
