@@ -356,7 +356,11 @@ static boolean_t host_disk_icon_control(ParmBlkPtr pb, OSErr* error)
     volume = ROMlib_vcbbydrive(CW(pb->cntrlParam.ioVRefNum));
     if (!volume || volume->vcbCTRef)
         return FALSE;
-    int kind = romaw_host_volume_kind(((VCBExtra*)volume)->unixname);
+    /* AFP volumes have a zero catalog refnum but no host filesystem path.
+       Resolve mounted volumes before querying the host drive type. */
+    int kind = ROMlib_image_volume_kind(volume);
+    if (!kind)
+        kind = romaw_host_volume_kind(((VCBExtra*)volume)->unixname);
     if (volume->vcbVN[0] == 5 && !memcmp(volume->vcbVN + 1, "ROMAW", 5))
         id = -16455; /* Classic custom-icon resource ID, embedded default here. */
     else

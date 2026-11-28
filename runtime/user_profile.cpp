@@ -239,6 +239,8 @@ extern "C" int romaw_profile_migrate(const char* installation, char* error, size
 
 extern "C" int romaw_host_volume_kind(const char* path)
 {
+    if (!path || !*path)
+        return 1;
     try {
 #ifdef _WIN32
         auto native = fs::u8path(path).wstring();
