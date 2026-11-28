@@ -265,6 +265,8 @@ PUBLIC void ROMlib_menu_validate_bar(void)
     MENU_BAR_GLOBAL_INVALID |= validating;
     const boolean_t redraw = ((*menu_list_flags | MENU_BAR_GLOBAL_INVALID) & MENU_BAR_GLOBAL_INVALID_MASK) != 0;
     *menu_list_flags &= ~MENU_BAR_GLOBAL_INVALID_MASK;
+    /* Consume the pending redraw even when the installed DrawMenuBar leaves this byte alone. */
+    MENU_BAR_GLOBAL_INVALID &= ~MENU_BAR_GLOBAL_INVALID_MASK;
     if (redraw)
         DrawMenuBar();
     MENU_BAR_GLOBAL_INVALID &= ~validating;
