@@ -133,7 +133,7 @@ def main():
     # artwork. Change both the generator and consumers when adding a new slot.
     names = [
         "-4000_genericDocumentIconResource.icns",
-        "-3999_genericFolderIconResource.icns",
+        "fold_generic.icns",
         "type_APPL.icns",
         "-3993_trashIconResource.icns",
         "ROMAW_finder.icns",

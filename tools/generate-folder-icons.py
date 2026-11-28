@@ -75,12 +75,12 @@ def generate(output):
     folders = ["/* Generated from shared bitmaps/; do not edit. */"]
     folders.append("static const FinderIcon finder_special_icons[] = {")
     filenames = (
-        "-3983_systemFolderIconResource.icns",
-        "-3982_appleMenuFolderIconResource.icns",
-        "-3976_controlPanelFolderIconResource.icns",
-        "-3974_preferencesFolderIconResource.icns",
-        "-3968_fontsFolderIconResource.icns",
-        "-3973_extensionsFolderIconResource.icns",
+        "fold_system.icns",
+        "fold_apple.icns",
+        "fold_cdev.icns",
+        "fold_prefs.icns",
+        "fold_fonts.icns",
+        "fold_init.icns",
         "mount_drive_win.icns",
         "-3972_FileServerIconResource.icns",
         "-3998_floppyIconResource.icns",
@@ -90,7 +90,7 @@ def generate(output):
         "dmg_volume.icns",
         "file_hfs.icns",
         "file_dmg.icns",
-        "-3997_openFolderIconResource.icns",
+        "fold_open.icns",
         "-3992_desktopIconResource.icns",
         "file_iso.icns",
         "file_img.icns",

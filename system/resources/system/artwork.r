@@ -59,7 +59,7 @@ data 'ICN#' (-4000, purgeable) {
 };
 
 data 'ICN#' (-3999, purgeable) {
-    $$read("-3999_genericFolderIconResource.icns")
+    $$read("fold_generic.icns")
 };
 
 data 'ICN#' (-3998, purgeable) {
@@ -71,7 +71,7 @@ data 'ICN#' (-3996, purgeable) {
 };
 
 data 'ICN#' (-3994, purgeable) {
-    $$read("-3994_privateFolderIconResource.icns")
+    $$read("fold_private.icns")
 };
 
 data 'ICN#' (-3993, purgeable) {
@@ -95,47 +95,47 @@ data 'ICN#' (-3984, purgeable) {
 };
 
 data 'ICN#' (-3983, purgeable) {
-    $$read("-3983_systemFolderIconResource.icns")
+    $$read("fold_system.icns")
 };
 
 data 'ICN#' (-3982, purgeable) {
-    $$read("-3982_appleMenuFolderIconResource.icns")
+    $$read("fold_apple.icns")
 };
 
 data 'ICN#' (-3981, purgeable) {
-    $$read("-3981_startupFolderIconResource.icns")
+    $$read("fold_startup.icns")
 };
 
 data 'ICN#' (-3980, purgeable) {
-    $$read("-3999_genericFolderIconResource.icns")
+    $$read("fold_generic.icns")
 };
 
 data 'ICN#' (-3979, purgeable) {
-    $$read("-3979_dropFolderIconResource.icns")
+    $$read("fold_drop.icns")
 };
 
 data 'ICN#' (-3978, purgeable) {
-    $$read("-3978_sharedFolderIconResource.icns")
+    $$read("fold_shared.icns")
 };
 
 data 'ICN#' (-3977, purgeable) {
-    $$read("-3977_mountedFolderIconResource.icns")
+    $$read("fold_mounted.icns")
 };
 
 data 'ICN#' (-3976, purgeable) {
-    $$read("-3976_controlPanelFolderIconResource.icns")
+    $$read("fold_cdev.icns")
 };
 
 data 'ICN#' (-3975, purgeable) {
-    $$read("-3975_printMonitorFolderIconResource.icns")
+    $$read("fold_print.icns")
 };
 
 data 'ICN#' (-3974, purgeable) {
-    $$read("-3974_preferencesFolderIconResource.icns")
+    $$read("fold_prefs.icns")
 };
 
 data 'ICN#' (-3973, purgeable) {
-    $$read("-3973_extensionsFolderIconResource.icns")
+    $$read("fold_init.icns")
 };
 
 data 'ICN#' (-3971, purgeable) {
@@ -156,9 +156,9 @@ data 'ICON' (2, purgeable) {
 
 data 'SICN' (-15744) {
     $$read("-4000_genericDocumentIconResource.icns")
-    $$read("-3999_genericFolderIconResource.icns")
+    $$read("fold_generic.icns")
     $$read("apple.icns")
-    $$read("-3997_openFolderIconResource.icns")
+    $$read("fold_open.icns")
     $$read("type_APPL.icns")
     $$read("SICN--15744-5.icns")
 };
@@ -168,7 +168,7 @@ data 'icl4' (-4000, purgeable) {
 };
 
 data 'icl4' (-3999, purgeable) {
-    $$read("-3999_genericFolderIconResource.icns")
+    $$read("fold_generic.icns")
 };
 
 data 'icl4' (-3998, purgeable) {
@@ -180,7 +180,7 @@ data 'icl4' (-3996, purgeable) {
 };
 
 data 'icl4' (-3994, purgeable) {
-    $$read("-3994_privateFolderIconResource.icns")
+    $$read("fold_private.icns")
 };
 
 data 'icl4' (-3993, purgeable) {
@@ -204,47 +204,47 @@ data 'icl4' (-3984, purgeable) {
 };
 
 data 'icl4' (-3983, purgeable) {
-    $$read("-3983_systemFolderIconResource.icns")
+    $$read("fold_system.icns")
 };
 
 data 'icl4' (-3982, purgeable) {
-    $$read("-3982_appleMenuFolderIconResource.icns")
+    $$read("fold_apple.icns")
 };
 
 data 'icl4' (-3981, purgeable) {
-    $$read("-3981_startupFolderIconResource.icns")
+    $$read("fold_startup.icns")
 };
 
 data 'icl4' (-3980, purgeable) {
-    $$read("-3999_genericFolderIconResource.icns")
+    $$read("fold_generic.icns")
 };
 
 data 'icl4' (-3979, purgeable) {
-    $$read("-3979_dropFolderIconResource.icns")
+    $$read("fold_drop.icns")
 };
 
 data 'icl4' (-3978, purgeable) {
-    $$read("-3978_sharedFolderIconResource.icns")
+    $$read("fold_shared.icns")
 };
 
 data 'icl4' (-3977, purgeable) {
-    $$read("-3977_mountedFolderIconResource.icns")
+    $$read("fold_mounted.icns")
 };
 
 data 'icl4' (-3976, purgeable) {
-    $$read("-3976_controlPanelFolderIconResource.icns")
+    $$read("fold_cdev.icns")
 };
 
 data 'icl4' (-3975, purgeable) {
-    $$read("-3975_printMonitorFolderIconResource.icns")
+    $$read("fold_print.icns")
 };
 
 data 'icl4' (-3974, purgeable) {
-    $$read("-3974_preferencesFolderIconResource.icns")
+    $$read("fold_prefs.icns")
 };
 
 data 'icl4' (-3973, purgeable) {
-    $$read("-3973_extensionsFolderIconResource.icns")
+    $$read("fold_init.icns")
 };
 
 data 'icl4' (-3971, purgeable) {
@@ -256,7 +256,7 @@ data 'icl8' (-4000, purgeable) {
 };
 
 data 'icl8' (-3999, purgeable) {
-    $$read("-3999_genericFolderIconResource.icns")
+    $$read("fold_generic.icns")
 };
 
 data 'icl8' (-3998, purgeable) {
@@ -268,7 +268,7 @@ data 'icl8' (-3996, purgeable) {
 };
 
 data 'icl8' (-3994, purgeable) {
-    $$read("-3994_privateFolderIconResource.icns")
+    $$read("fold_private.icns")
 };
 
 data 'icl8' (-3993, purgeable) {
@@ -292,47 +292,47 @@ data 'icl8' (-3984, purgeable) {
 };
 
 data 'icl8' (-3983, purgeable) {
-    $$read("-3983_systemFolderIconResource.icns")
+    $$read("fold_system.icns")
 };
 
 data 'icl8' (-3982, purgeable) {
-    $$read("-3982_appleMenuFolderIconResource.icns")
+    $$read("fold_apple.icns")
 };
 
 data 'icl8' (-3981, purgeable) {
-    $$read("-3981_startupFolderIconResource.icns")
+    $$read("fold_startup.icns")
 };
 
 data 'icl8' (-3980, purgeable) {
-    $$read("-3999_genericFolderIconResource.icns")
+    $$read("fold_generic.icns")
 };
 
 data 'icl8' (-3979, purgeable) {
-    $$read("-3979_dropFolderIconResource.icns")
+    $$read("fold_drop.icns")
 };
 
 data 'icl8' (-3978, purgeable) {
-    $$read("-3978_sharedFolderIconResource.icns")
+    $$read("fold_shared.icns")
 };
 
 data 'icl8' (-3977, purgeable) {
-    $$read("-3977_mountedFolderIconResource.icns")
+    $$read("fold_mounted.icns")
 };
 
 data 'icl8' (-3976, purgeable) {
-    $$read("-3976_controlPanelFolderIconResource.icns")
+    $$read("fold_cdev.icns")
 };
 
 data 'icl8' (-3975, purgeable) {
-    $$read("-3975_printMonitorFolderIconResource.icns")
+    $$read("fold_print.icns")
 };
 
 data 'icl8' (-3974, purgeable) {
-    $$read("-3974_preferencesFolderIconResource.icns")
+    $$read("fold_prefs.icns")
 };
 
 data 'icl8' (-3973, purgeable) {
-    $$read("-3973_extensionsFolderIconResource.icns")
+    $$read("fold_init.icns")
 };
 
 data 'icl8' (-3971, purgeable) {
@@ -344,7 +344,7 @@ data 'ics#' (-4000, purgeable) {
 };
 
 data 'ics#' (-3999, purgeable) {
-    $$read("-3999_genericFolderIconResource.icns")
+    $$read("fold_generic.icns")
 };
 
 data 'ics#' (-3998, purgeable) {
@@ -356,7 +356,7 @@ data 'ics#' (-3996, purgeable) {
 };
 
 data 'ics#' (-3994, purgeable) {
-    $$read("-3994_privateFolderIconResource.icns")
+    $$read("fold_private.icns")
 };
 
 data 'ics#' (-3993, purgeable) {
@@ -384,47 +384,47 @@ data 'ics#' (-3984, purgeable) {
 };
 
 data 'ics#' (-3983, purgeable) {
-    $$read("-3983_systemFolderIconResource.icns")
+    $$read("fold_system.icns")
 };
 
 data 'ics#' (-3982, purgeable) {
-    $$read("-3982_appleMenuFolderIconResource.icns")
+    $$read("fold_apple.icns")
 };
 
 data 'ics#' (-3981, purgeable) {
-    $$read("-3981_startupFolderIconResource.icns")
+    $$read("fold_startup.icns")
 };
 
 data 'ics#' (-3980, purgeable) {
-    $$read("-3999_genericFolderIconResource.icns")
+    $$read("fold_generic.icns")
 };
 
 data 'ics#' (-3979, purgeable) {
-    $$read("-3979_dropFolderIconResource.icns")
+    $$read("fold_drop.icns")
 };
 
 data 'ics#' (-3978, purgeable) {
-    $$read("-3978_sharedFolderIconResource.icns")
+    $$read("fold_shared.icns")
 };
 
 data 'ics#' (-3977, purgeable) {
-    $$read("-3977_mountedFolderIconResource.icns")
+    $$read("fold_mounted.icns")
 };
 
 data 'ics#' (-3976, purgeable) {
-    $$read("-3976_controlPanelFolderIconResource.icns")
+    $$read("fold_cdev.icns")
 };
 
 data 'ics#' (-3975, purgeable) {
-    $$read("-3975_printMonitorFolderIconResource.icns")
+    $$read("fold_print.icns")
 };
 
 data 'ics#' (-3974, purgeable) {
-    $$read("-3974_preferencesFolderIconResource.icns")
+    $$read("fold_prefs.icns")
 };
 
 data 'ics#' (-3973, purgeable) {
-    $$read("-3973_extensionsFolderIconResource.icns")
+    $$read("fold_init.icns")
 };
 
 data 'ics#' (-3971, purgeable) {
@@ -436,7 +436,7 @@ data 'ics4' (-4000, purgeable) {
 };
 
 data 'ics4' (-3999, purgeable) {
-    $$read("-3999_genericFolderIconResource.icns")
+    $$read("fold_generic.icns")
 };
 
 data 'ics4' (-3998, purgeable) {
@@ -448,7 +448,7 @@ data 'ics4' (-3996, purgeable) {
 };
 
 data 'ics4' (-3994, purgeable) {
-    $$read("-3994_privateFolderIconResource.icns")
+    $$read("fold_private.icns")
 };
 
 data 'ics4' (-3993, purgeable) {
@@ -472,47 +472,47 @@ data 'ics4' (-3984, purgeable) {
 };
 
 data 'ics4' (-3983, purgeable) {
-    $$read("-3983_systemFolderIconResource.icns")
+    $$read("fold_system.icns")
 };
 
 data 'ics4' (-3982, purgeable) {
-    $$read("-3982_appleMenuFolderIconResource.icns")
+    $$read("fold_apple.icns")
 };
 
 data 'ics4' (-3981, purgeable) {
-    $$read("-3981_startupFolderIconResource.icns")
+    $$read("fold_startup.icns")
 };
 
 data 'ics4' (-3980, purgeable) {
-    $$read("-3999_genericFolderIconResource.icns")
+    $$read("fold_generic.icns")
 };
 
 data 'ics4' (-3979, purgeable) {
-    $$read("-3979_dropFolderIconResource.icns")
+    $$read("fold_drop.icns")
 };
 
 data 'ics4' (-3978, purgeable) {
-    $$read("-3978_sharedFolderIconResource.icns")
+    $$read("fold_shared.icns")
 };
 
 data 'ics4' (-3977, purgeable) {
-    $$read("-3977_mountedFolderIconResource.icns")
+    $$read("fold_mounted.icns")
 };
 
 data 'ics4' (-3976, purgeable) {
-    $$read("-3976_controlPanelFolderIconResource.icns")
+    $$read("fold_cdev.icns")
 };
 
 data 'ics4' (-3975, purgeable) {
-    $$read("-3975_printMonitorFolderIconResource.icns")
+    $$read("fold_print.icns")
 };
 
 data 'ics4' (-3974, purgeable) {
-    $$read("-3974_preferencesFolderIconResource.icns")
+    $$read("fold_prefs.icns")
 };
 
 data 'ics4' (-3973, purgeable) {
-    $$read("-3973_extensionsFolderIconResource.icns")
+    $$read("fold_init.icns")
 };
 
 data 'ics4' (-3971, purgeable) {
@@ -524,7 +524,7 @@ data 'ics8' (-4000, purgeable) {
 };
 
 data 'ics8' (-3999, purgeable) {
-    $$read("-3999_genericFolderIconResource.icns")
+    $$read("fold_generic.icns")
 };
 
 data 'ics8' (-3998, purgeable) {
@@ -536,7 +536,7 @@ data 'ics8' (-3996, purgeable) {
 };
 
 data 'ics8' (-3994, purgeable) {
-    $$read("-3994_privateFolderIconResource.icns")
+    $$read("fold_private.icns")
 };
 
 data 'ics8' (-3993, purgeable) {
@@ -560,47 +560,47 @@ data 'ics8' (-3984, purgeable) {
 };
 
 data 'ics8' (-3983, purgeable) {
-    $$read("-3983_systemFolderIconResource.icns")
+    $$read("fold_system.icns")
 };
 
 data 'ics8' (-3982, purgeable) {
-    $$read("-3982_appleMenuFolderIconResource.icns")
+    $$read("fold_apple.icns")
 };
 
 data 'ics8' (-3981, purgeable) {
-    $$read("-3981_startupFolderIconResource.icns")
+    $$read("fold_startup.icns")
 };
 
 data 'ics8' (-3980, purgeable) {
-    $$read("-3999_genericFolderIconResource.icns")
+    $$read("fold_generic.icns")
 };
 
 data 'ics8' (-3979, purgeable) {
-    $$read("-3979_dropFolderIconResource.icns")
+    $$read("fold_drop.icns")
 };
 
 data 'ics8' (-3978, purgeable) {
-    $$read("-3978_sharedFolderIconResource.icns")
+    $$read("fold_shared.icns")
 };
 
 data 'ics8' (-3977, purgeable) {
-    $$read("-3977_mountedFolderIconResource.icns")
+    $$read("fold_mounted.icns")
 };
 
 data 'ics8' (-3976, purgeable) {
-    $$read("-3976_controlPanelFolderIconResource.icns")
+    $$read("fold_cdev.icns")
 };
 
 data 'ics8' (-3975, purgeable) {
-    $$read("-3975_printMonitorFolderIconResource.icns")
+    $$read("fold_print.icns")
 };
 
 data 'ics8' (-3974, purgeable) {
-    $$read("-3974_preferencesFolderIconResource.icns")
+    $$read("fold_prefs.icns")
 };
 
 data 'ics8' (-3973, purgeable) {
-    $$read("-3973_extensionsFolderIconResource.icns")
+    $$read("fold_init.icns")
 };
 
 data 'ics8' (-3971, purgeable) {
