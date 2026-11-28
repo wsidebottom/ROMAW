@@ -86,7 +86,7 @@ def main():
         ".img": "file_img.icns",
         ".image": "file_img.icns",
         ".toast": "file_toast.icns",
-        ".dsk": "file_dsk.icns",
+        ".dsk": "type_hdrv.icns",
     }
     wanted_types = {
         "dfil": "type_dfil_2.icns",
@@ -99,6 +99,9 @@ def main():
         "text": "type_text.icns",
         "cdev": "type_cdev.icns",
         "sbkt": "type_sbkt.icns",
+        "hdrv": "type_hdrv.icns",
+        "DDim": "type_hdrv.icns",
+        "dimg": "type_hdrv.icns",
         "PICT": "type_PICT.icns",
         "kfil": "type_kfil.icns",
         "FFIL": "type_ffil_1.icns",
