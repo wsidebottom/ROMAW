@@ -167,7 +167,7 @@ static int carbon_component_invoke(ROMlib_carbon_ppc_frame* call, const char* na
 
     if (!explicit_info) {
         const RoutineDescriptor* descriptor = ROMlib_carbon_try_guest_memory(procedure, sizeof *descriptor, 0);
-        if (!descriptor || descriptor->goMixedModeTrap != CWC(MIXED_MODE_TRAP) ||
+        if (!descriptor || descriptor->goMixedModeTrap != (uint16_t)CWC(MIXED_MODE_TRAP) ||
             descriptor->version != kRoutineDescriptorVersion || descriptor->routineCount ||
             descriptor->selectorInfo || descriptor->routineDescriptorFlags)
             goto fallback;
