@@ -4,7 +4,11 @@ Open **Apple → Chooser** in ROMAW Finder or in a classic ROMAW app. Chooser li
 local servers that advertise AFP over TCP using DNS-SD. Select a server to see its
 volumes, or enter a hostname or IPv4 address in **Server address** and click
 **Connect**. You can append a port to use a port other than 548. Select a volume
-and click **Mount**. Sign in with your AFP account or choose **Continue as Guest**.
+and click **Mount**. In the login dialog, choose **Registered User** and enter
+your credentials or select **Guest**. Click **Log In** to continue. The dialog
+shows the advertised password protection method for account sign-in. Guest
+login uses no encryption, and AFP file traffic is unencrypted.
+
 Account mounts stay in the current ROMAW process. The shared mount profile
 contains guest mounts only.
 
