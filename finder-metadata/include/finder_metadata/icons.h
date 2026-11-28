@@ -30,7 +30,8 @@ enum FinderVolumeKind {
     FINDER_VOLUME_OPTICAL,
     FINDER_VOLUME_ROMAW,
     FINDER_VOLUME_IMAGE,
-    FINDER_VOLUME_DMG
+    FINDER_VOLUME_DMG,
+    FINDER_VOLUME_MAC_HOST
 };
 
 typedef struct FinderIcon {

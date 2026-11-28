@@ -80,6 +80,7 @@
 #include "rsys/menu.h"
 #include "rsys/diskimage.h"
 #include "rsys/user_profile.h"
+#include "rsys/configprefs.h"
 #include "rsys/hostdialog.h"
 #include "rsys/filetypemap.h"
 #include "rsys/ecf.h"
@@ -270,8 +271,16 @@ static Handle volume_icon_suite(INTEGER volume)
         return NULL;
     if (!custom_volume_icon(volume, &icon)) {
         unsigned kind = ROMlib_image_volume_kind(vcb);
-        if (!kind)
+        if (!kind) {
             kind = vcb->vcbCTRef ? FINDER_VOLUME_IMAGE : romaw_host_volume_kind(((VCBExtra*)vcb)->unixname);
+            if (kind == FINDER_VOLUME_LOCAL) {
+                const char* path = ((VCBExtra*)vcb)->unixname;
+                const int format = config_drive_format(path);
+                if (format > CONFIG_DRIVE_WINDOWS ||
+                    (format == CONFIG_DRIVE_UNDECLARED && config_drive_sidecars(path)))
+                    kind = FINDER_VOLUME_MAC_HOST;
+            }
+        }
         if (vcb->vcbVN[0] == 5 && !memcmp(vcb->vcbVN + 1, "ROMAW", 5))
             kind = FINDER_VOLUME_ROMAW;
         if (!finder_volume_icon(kind, &icon))

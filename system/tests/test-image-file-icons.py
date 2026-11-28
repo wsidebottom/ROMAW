@@ -132,12 +132,13 @@ def main():
         volume_lookup = shared.finder_volume_icon
         volume_lookup.argtypes = [ctypes.c_uint, ctypes.POINTER(Icon)]
         volume_lookup.restype = ctypes.c_int
-        local = Icon()
-        assert volume_lookup(1, ctypes.byref(local)) == 1  # FINDER_VOLUME_LOCAL
-        drive = (ROOT / "bitmaps/mount_drive_win.icns").read_bytes()
-        assert local.present == 63 and bytes(local.planes) == b"".join(
-            builder.family_resource(drive, kind) for kind in (b"ICN#", b"ics#", b"icl4", b"icl8", b"ics4", b"ics8")
-        )
+        for volume_kind, name in ((1, "mount_drive_win.icns"), (8, "mount_drive_mac.icns")):
+            icon = Icon()
+            assert volume_lookup(volume_kind, ctypes.byref(icon)) == 1
+            drive = (ROOT / "bitmaps" / name).read_bytes()
+            assert icon.present == 63 and bytes(icon.planes) == b"".join(
+                builder.family_resource(drive, kind) for kind in (b"ICN#", b"ics#", b"icl4", b"icl8", b"ics4", b"ics8")
+            )
         lookup = shared.finder_image_extension_icon
         lookup.argtypes = [ctypes.c_char_p, ctypes.POINTER(Icon)]
         lookup.restype = ctypes.c_int

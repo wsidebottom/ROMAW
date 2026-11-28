@@ -95,6 +95,8 @@ def generate(output):
         "file_toast.icns",
         "file_dsk.icns",
     )
+    mac_host_index = len(filenames)
+    filenames += ("mount_drive_mac.icns",)
     for filename in filenames + tuple(filename for _, filename in GENERIC_FILE_TYPES):
         data = (ROOT / "bitmaps" / filename).read_bytes()
         folders.append("  {")
@@ -104,6 +106,7 @@ def generate(output):
         folders.append("    63,")
         folders.append("  },")
     folders.append("};")
+    folders.append(f"enum {{ finder_mac_host_icon = {mac_host_index} }};")
     folders.append("static const struct { const char *extension; unsigned icon; } finder_image_extensions[] = {")
     for _, _, index, extensions in IMAGE_FILE_TYPES:
         for extension in extensions:

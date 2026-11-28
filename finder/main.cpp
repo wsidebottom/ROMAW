@@ -694,6 +694,13 @@ item_icon(Item& item)
                 type = FINDER_VOLUME_OPTICAL;
                 break;
             }
+        if (item.special == 1 && type == FINDER_VOLUME_LOCAL) {
+            const auto path = item.path.generic_u8string();
+            const int format = config_drive_format(path.c_str());
+            if (format > CONFIG_DRIVE_WINDOWS ||
+                (format == CONFIG_DRIVE_UNDECLARED && config_drive_sidecars(path.c_str())))
+                type = FINDER_VOLUME_MAC_HOST;
+        }
         if (finder_volume_icon(type, &data))
             result = icon(data, label);
     }
