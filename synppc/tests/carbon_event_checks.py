@@ -852,7 +852,7 @@ def event_sections(probe):
         probe.call("SetPort", [probe.slot(state + 44)])
         probe.call("GetBackColor", [probe.ptr(state + 64)])
         probe.call("RGBBackColor", [white])
-        probe.call("EraseRect", [screen_patch])
+        probe.call("FillRect", [screen_patch, empty_clip_bounds])  # An all-zero white pattern.
         probe.call("GetCPixel", [70, 50, result])
         check_word(state + 40, 0xFFFFFFFF, "the drag backdrop starts white")
         probe.call("NewRgn")
