@@ -160,15 +160,16 @@ PUBLIC void ROMlib_menu_set_bar_height(INTEGER height)
 
     menu_bar_strip(strip, MIN(height, previous), MAX(height, previous));
     MBarHeight = CW(height);
-    if (height > previous)
-        DiffRgn(MR(GrayRgn), strip, MR(GrayRgn));
-    else
-        UnionRgn(MR(GrayRgn), strip, MR(GrayRgn));
 
     HIDDEN_GrafPtr port;
     GetPort(&port);
     if (height)
         DrawMenuBar();
+    /* A patched DrawMenuBar can rebuild GrayRgn before returning. */
+    if (height > previous)
+        DiffRgn(MR(GrayRgn), strip, MR(GrayRgn));
+    else
+        UnionRgn(MR(GrayRgn), strip, MR(GrayRgn));
     CopyRgn(MR(GrayRgn), PORT_CLIP_REGION(MR(wmgr_port)));
     C_CalcVisBehind(ROMlib_window_first_all(), strip);
     if (height < previous)
