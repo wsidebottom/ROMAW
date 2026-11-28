@@ -71,9 +71,8 @@ static int drag_window_at(Point point, uint32_t* window, bool* present)
     ROMlib_carbon_reference saved;
     uint32_t part;
     if (ROMlib_carbon_probe_reference("WindowsLib", "GlobalFindWindow", &saved)) {
-        if (!ROMlib_carbon_invoke_frame(saved.function, &args))
+        if (!ROMlib_carbon_invoke_callback(saved.function, args.words, 2, &part))
             return 0;
-        part = args.words[0];
     }
     else if (!drag_trap(0x12b0, 0x3e0, &args, &part))
         return 0;
