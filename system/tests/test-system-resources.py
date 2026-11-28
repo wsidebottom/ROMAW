@@ -68,7 +68,7 @@ class SystemResourcesTest(unittest.TestCase):
     def test_all_resources(self):
         records = builder.read_resources(SOURCE)
         fork = ResourceFork(builder.build_fork(records))
-        self.assertEqual(len(records), 259)
+        self.assertEqual(len(records), 261)
         self.assertEqual(len(fork.records), len(records))
         catalog = builder.load_scope(SOURCE)[0]
         self.assertEqual(len(catalog["resources"]), len(records))
@@ -114,7 +114,7 @@ class SystemResourcesTest(unittest.TestCase):
         fork = ResourceFork(builder.build_fork(builder.read_resources(SOURCE)))
         for icon_id, filename in (
             (-3995, "mount_drive_mac.icns"),
-            (-3972, "-3972_FileServerIconResource.icns"),
+            (-3972, "mount_afp.icns"),
             (-16455, "ROMAW_volume.icns"),
             (-16482, "mac.icns"),
         ):
@@ -163,7 +163,7 @@ class SystemResourcesTest(unittest.TestCase):
             dispatch = output.with_name("system_code.inc").read_text()
             for slot, target in builder.CODE_HANDLERS.values():
                 self.assertIn(f"({slot}, {target})", dispatch)
-            self.assertEqual(dispatch.count("ROMLIB_SYSTEM_DEFINITION"), 16)
+            self.assertEqual(dispatch.count("ROMLIB_SYSTEM_DEFINITION"), 18)
 
     def test_executable_change_requires_review(self):
         with tempfile.TemporaryDirectory() as temporary:

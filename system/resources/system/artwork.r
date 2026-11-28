@@ -632,27 +632,27 @@ data 'ics8' (-3995, purgeable) {
 };
 
 data 'ICN#' (-3972, purgeable) {
-    $$read("-3972_FileServerIconResource.icns")
+    $$read("mount_afp.icns")
 };
 
 data 'icl4' (-3972, purgeable) {
-    $$read("-3972_FileServerIconResource.icns")
+    $$read("mount_afp.icns")
 };
 
 data 'icl8' (-3972, purgeable) {
-    $$read("-3972_FileServerIconResource.icns")
+    $$read("mount_afp.icns")
 };
 
 data 'ics#' (-3972, purgeable) {
-    $$read("-3972_FileServerIconResource.icns")
+    $$read("mount_afp.icns")
 };
 
 data 'ics4' (-3972, purgeable) {
-    $$read("-3972_FileServerIconResource.icns")
+    $$read("mount_afp.icns")
 };
 
 data 'ics8' (-3972, purgeable) {
-    $$read("-3972_FileServerIconResource.icns")
+    $$read("mount_afp.icns")
 };
 
 data 'ICN#' (-16455, purgeable) {

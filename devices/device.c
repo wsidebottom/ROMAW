@@ -40,6 +40,7 @@
 #include "rsys/resource.h"
 #include "rsys/user_profile.h"
 #include "rsys/configprefs.h"
+#include "rsys/afp_catalog.h"
 #include "../finder-metadata/include/finder_metadata/icons.h"
 
 /* _DrvrInstall creates an empty DCE. A caller can then install a direct 68K
@@ -297,7 +298,7 @@ A4(PUBLIC, OSErr, ROMlib_dispatch, ParmBlkPtr, p, /* INTERNAL */
 static struct {
     Ptr driver_data;
     Handle color[2];
-} host_disk_icons[FINDER_VOLUME_MAC_HOST + 1];
+} host_disk_icons[FINDER_VOLUME_AFP + 1];
 
 Handle ROMlib_host_disk_color_icon(Handle mono, int* depth)
 {
@@ -332,7 +333,7 @@ static boolean_t host_disk_icon_control(ParmBlkPtr pb, OSErr* error)
         return FALSE;
     /* AFP volumes have a zero catalog refnum but no host filesystem path.
        Resolve mounted volumes before querying the host drive type. */
-    unsigned kind = ROMlib_image_volume_kind(volume);
+    unsigned kind = ROMlib_afp_is_volume((const VCB*)volume) ? FINDER_VOLUME_AFP : ROMlib_image_volume_kind(volume);
     if (!kind) {
         const char* path = ((VCBExtra*)volume)->unixname;
         kind = romaw_host_volume_kind(path);
@@ -342,7 +343,7 @@ static boolean_t host_disk_icon_control(ParmBlkPtr pb, OSErr* error)
                 kind = FINDER_VOLUME_MAC_HOST;
         }
     }
-    if (volume->vcbVN[0] == 5 && !memcmp(volume->vcbVN + 1, "ROMAW", 5))
+    if (kind != FINDER_VOLUME_AFP && volume->vcbVN[0] == 5 && !memcmp(volume->vcbVN + 1, "ROMAW", 5))
         kind = FINDER_VOLUME_ROMAW;
 
     *error = controlErr;

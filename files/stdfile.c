@@ -81,6 +81,7 @@
 #include "rsys/diskimage.h"
 #include "rsys/user_profile.h"
 #include "rsys/configprefs.h"
+#include "rsys/afp_catalog.h"
 #include "rsys/hostdialog.h"
 #include "rsys/filetypemap.h"
 #include "rsys/ecf.h"
@@ -128,7 +129,7 @@ struct flinfostr {
     INTEGER flicns;
     INTEGER volume;
     uint32 type, creator;
-    LONGINT resource_size;
+    LONGINT resource_size, directory;
     INTEGER flags;
     boolean_t icon_loaded;
     Handle icon_suite;
@@ -165,6 +166,8 @@ typedef struct {
     Handle volume_suite;
     INTEGER icon_volume;
     Handle folder_suite, desktop_suite;
+    INTEGER folder_icon_volume;
+    LONGINT folder_icon_directory;
 } fltype;
 
 static void select_file_desktop(fltype* state);
@@ -270,18 +273,17 @@ static Handle volume_icon_suite(INTEGER volume)
     if (!vcb)
         return NULL;
     if (!custom_volume_icon(volume, &icon)) {
-        unsigned kind = ROMlib_image_volume_kind(vcb);
+        unsigned kind = ROMlib_afp_is_volume((const VCB*)vcb) ? FINDER_VOLUME_AFP : ROMlib_image_volume_kind(vcb);
         if (!kind) {
             kind = vcb->vcbCTRef ? FINDER_VOLUME_IMAGE : romaw_host_volume_kind(((VCBExtra*)vcb)->unixname);
             if (kind == FINDER_VOLUME_LOCAL) {
                 const char* path = ((VCBExtra*)vcb)->unixname;
                 const int format = config_drive_format(path);
-                if (format > CONFIG_DRIVE_WINDOWS ||
-                    (format == CONFIG_DRIVE_UNDECLARED && config_drive_sidecars(path)))
+                if (format > CONFIG_DRIVE_WINDOWS || (format == CONFIG_DRIVE_UNDECLARED && config_drive_sidecars(path)))
                     kind = FINDER_VOLUME_MAC_HOST;
             }
         }
-        if (vcb->vcbVN[0] == 5 && !memcmp(vcb->vcbVN + 1, "ROMAW", 5))
+        if (kind != FINDER_VOLUME_AFP && vcb->vcbVN[0] == 5 && !memcmp(vcb->vcbVN + 1, "ROMAW", 5))
             kind = FINDER_VOLUME_ROMAW;
         if (!finder_volume_icon(kind, &icon))
             return NULL;
@@ -307,11 +309,74 @@ static boolean_t draw_volume_icon(fltype* state, INTEGER volume)
     return C_PlotIconSuite(&bounds, atNone, ttNone, state->volume_suite) == noErr;
 }
 
+/* Select by the catalog identity returned by the Folder Manager. A folder
+   with the same name elsewhere should keep its ordinary folder artwork. */
+static Handle directory_icon_suite(INTEGER volume, LONGINT directory, LONGINT parent, INTEGER flags)
+{
+    FinderIcon artwork;
+    if (flags & 0x0400) {
+        FSSpec carrier = {.vRefNum = CW(volume), .parID = directory, .name = "\005Icon\r"};
+        if (ROMlib_read_file_icon(&carrier, TICK("MACS"), TICK("icon"), TRUE, &artwork))
+            return suite_from_finder_icon(&artwork);
+    }
+
+    INTEGER system_volume;
+    LONGINT system_directory;
+    if (FindFolder(kOnSystemDisk, kSystemFolderType, FALSE, &system_volume, &system_directory) != noErr ||
+        system_volume != CW(volume))
+        return NULL;
+    if (directory == system_directory && finder_special_folder_icon(0, &artwork))
+        return suite_from_finder_icon(&artwork);
+    if (parent != system_directory)
+        return NULL;
+
+    static const OSType kinds[] = {
+        kAppleMenuFolderType, kControlPanelFolderType, kPreferencesFolderType, kFontFolderType, kExtensionFolderType,
+    };
+    for (unsigned i = 0; i < NELEM(kinds); ++i) {
+        INTEGER found_volume;
+        LONGINT found_directory;
+        if (FindFolder(kOnSystemDisk, kinds[i], FALSE, &found_volume, &found_directory) == noErr &&
+            found_volume == system_volume && found_directory == directory && finder_special_folder_icon(i + 1, &artwork))
+            return suite_from_finder_icon(&artwork);
+    }
+    return NULL;
+}
+
+static Handle current_directory_icon(fltype* state, INTEGER volume)
+{
+    if (state->folder_icon_volume == volume && state->folder_icon_directory == CurDirStore)
+        return state->folder_suite;
+    if (state->folder_suite)
+        C_DisposeIconSuite(state->folder_suite, TRUE);
+    state->folder_icon_volume = volume;
+    state->folder_icon_directory = CurDirStore;
+
+    CInfoPBRec catalog = {0};
+    catalog.dirInfo.ioVRefNum = CW(volume);
+    catalog.dirInfo.ioFDirIndex = CWC(-1);
+    catalog.dirInfo.ioDrDirID = CurDirStore;
+    state->folder_suite = PBGetCatInfo(&catalog, FALSE) == noErr
+                              ? directory_icon_suite(volume, CurDirStore, catalog.dirInfo.ioDrParID,
+                                                     CW(catalog.dirInfo.ioDrUsrWds.frFlags))
+                              : NULL;
+    if (!state->folder_suite) {
+        FinderIcon artwork;
+        finder_location_icon(FALSE, &artwork);
+        state->folder_suite = suite_from_finder_icon(&artwork);
+    }
+    return state->folder_suite;
+}
+
 static Handle file_row_icon(struct flinfostr* entry, StringPtr name)
 {
     if (entry->icon_loaded)
         return entry->icon_suite;
     entry->icon_loaded = TRUE;
+    if (entry->flicns == MICONCFOLDER) {
+        entry->icon_suite = directory_icon_suite(-CW(SFSaveDisk), entry->directory, CurDirStore, entry->flags);
+        return entry->icon_suite;
+    }
     FSSpec spec = {0}, application;
     if (name[0] >= sizeof spec.name)
         return NULL;
@@ -411,15 +476,14 @@ static void drawinboxwithicon(StringPtr str, Rect* rp, INTEGER icon, fltype* vol
         /* The suite's mask preserves the existing background. */
     }
     else if (volume_state && (icon == -1 || icon == -2)) {
-        Handle* suite = icon == -2 ? &volume_state->desktop_suite : &volume_state->folder_suite;
-        if (!*suite) {
+        if (icon == -2 && !volume_state->desktop_suite) {
             FinderIcon artwork;
-            finder_location_icon(icon == -2, &artwork);
-            *suite = suite_from_finder_icon(&artwork);
+            finder_location_icon(TRUE, &artwork);
+            volume_state->desktop_suite = suite_from_finder_icon(&artwork);
         }
-        Rect bounds = file_icon_bounds(rp);
-        if (*suite)
-            C_PlotIconSuite(&bounds, atNone, ttNone, *suite);
+        Handle suite = icon == -2 ? volume_state->desktop_suite : current_directory_icon(volume_state, volume);
+        if (suite)
+            C_PlotIconSuite(&icon_bounds, atNone, ttNone, suite);
     }
     else if (!volume_state || !draw_volume_icon(volume_state, volume))
         drawminiicon(icon);
@@ -500,7 +564,7 @@ A3(PRIVATE, void, flupdate, fltype*, f, INTEGER, st, INTEGER, n)
     ip = ((struct flinfostr*)STARH((Handle)f->flinfo)) + st;
     for (i = st; i < st + n && i < fltop + f->flnmlin && i < f->flnmfil; i++) {
         Handle suite = NULL;
-        if (!ip->volume && (ip->flicns & ICONMASK) != MICONCFOLDER) {
+        if (!ip->volume) {
             StringPtr name = (StringPtr)STARH(f->flstrs) + ip->floffs;
             suite = file_row_icon(ip, name);
         }
@@ -1044,8 +1108,12 @@ A1(PRIVATE, void, flfill, fltype*, f)
                     else
                         micon = MICONLETTER | f->flgraynondirs;
                     flinsert(f, PPR(pb.hFileInfo.ioNamePtr), micon);
-                    if (!(pb.hFileInfo.ioFlAttrib & ATTRIB_ISADIR)) {
-                        struct flinfostr* entry = (struct flinfostr*)STARH(f->flinfo) + f->flnmfil - 1;
+                    struct flinfostr* entry = (struct flinfostr*)STARH(f->flinfo) + f->flnmfil - 1;
+                    if (pb.hFileInfo.ioFlAttrib & ATTRIB_ISADIR) {
+                        entry->directory = pb.dirInfo.ioDrDirID;
+                        entry->flags = CW(pb.dirInfo.ioDrUsrWds.frFlags);
+                    }
+                    else {
                         entry->type = CL(pb.hFileInfo.ioFlFndrInfo.fdType);
                         entry->creator = CL(pb.hFileInfo.ioFlFndrInfo.fdCreator);
                         entry->flags = CW(pb.hFileInfo.ioFlFndrInfo.fdFlags);

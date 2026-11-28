@@ -132,7 +132,7 @@ def main():
         volume_lookup = shared.finder_volume_icon
         volume_lookup.argtypes = [ctypes.c_uint, ctypes.POINTER(Icon)]
         volume_lookup.restype = ctypes.c_int
-        for volume_kind, name in ((1, "mount_drive_win.icns"), (8, "mount_drive_mac.icns")):
+        for volume_kind, name in ((1, "mount_drive_win.icns"), (8, "mount_drive_mac.icns"), (9, "mount_afp.icns")):
             icon = Icon()
             assert volume_lookup(volume_kind, ctypes.byref(icon)) == 1
             drive = (ROOT / "bitmaps" / name).read_bytes()

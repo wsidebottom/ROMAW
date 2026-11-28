@@ -68,7 +68,7 @@ with rsrcfork 1.8.0 before conversion. The builder clears the compression bit
 for the rebuilt resources.
 
 The generic hard-disk icon family (`-3995`) comes from `bitmaps/mount_drive_mac.icns`, and
-the generic file-server family (`-3972`) comes from `bitmaps/-3972_FileServerIconResource.icns`, in
+the generic file-server family (`-3972`) comes from `bitmaps/mount_afp.icns`, the same artwork as native Finder’s AFP mount icon, in
 large/small monochrome, 4-bit and 8-bit forms. Classic Finder can load these
 defaults directly from the embedded System. The ROMAW volume uses the
 classic custom-icon ID (`-16455`) with `bitmaps/ROMAW_volume.icns`; its root

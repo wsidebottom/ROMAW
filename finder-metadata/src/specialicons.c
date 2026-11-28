@@ -57,6 +57,10 @@ int finder_image_extension_icon(const char* extension, FinderIcon* icon)
 
 int finder_volume_icon(unsigned kind, FinderIcon* icon)
 {
+    if (kind == FINDER_VOLUME_AFP) {
+        *icon = finder_special_icons[finder_afp_icon];
+        return 1;
+    }
     if (kind == FINDER_VOLUME_MAC_HOST) {
         *icon = finder_special_icons[finder_mac_host_icon];
         return 1;
