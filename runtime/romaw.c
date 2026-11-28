@@ -61,6 +61,8 @@
 #include "rsys/cooperative.h"
 #include "rsys/desktop.h"
 #include "rsys/hfs.h"
+#include "rsys/hostdialog.h"
+#include "rsys/launch.h"
 #include "rsys/float.h"
 #include "rsys/vdriver.h"
 #include "rsys/trapname.h"
@@ -595,6 +597,20 @@ PUBLIC void romaw_main(void)
         fprintf(stderr,
                 "No Macintosh application was supplied. Start ROMAW without arguments for the native Finder.\n");
         ROMlib_exit = 2;
+        return;
+    }
+    if (thefile.fType == TICKX("dImg")) {
+        FSSpec image;
+        OSErr error = C_FSMakeFSSpec(CW(thefile.vRefNum), 0, thefile.fName, &image);
+        if (!error)
+            error = ROMlib_mount_image_spec(&image);
+        if (error && error != userCanceledErr) {
+            char message[1200];
+            snprintf(message, sizeof message, "Unable to mount disk image (error %d): %s", error,
+                     ROMlib_image_error());
+            host_dialog_error(message);
+            ROMlib_exit = 2;
+        }
         return;
     }
     ROMlib_ecf_application_operand(thefile.fType == TICKX("APPL") || thefile.fType == TICKX("FNDR") ||
