@@ -5,7 +5,7 @@
 
   Classes:   None.
 
-  Functions: PRNTOFPERR, ROMlib_addtodq, ROMlib_automount, ROMlib_fileinit, ROMlib_mount_compatible_directories,
+  Functions: PRNTOFPERR, ROMlib_addtodq, ROMlib_allocate_drive_number, ROMlib_automount, ROMlib_fileinit, ROMlib_mount_compatible_directories,
              ROMlib_volume_alias, convert_slashs_to_backslashs, copystr, ufsPBGetFCBInfo
 
   Origin:    Existing repository source in executor/src/files; original attribution and provenance comments are
@@ -159,6 +159,12 @@ PRIVATE int slashstrcmp(const char* p1, const char* p2)
 }
 
 PRIVATE INTEGER ROMlib_driveno = 3;
+
+INTEGER ROMlib_allocate_drive_number(void)
+{
+    return ROMlib_driveno++;
+}
+
 PRIVATE INTEGER ROMlib_ejdriveno = 2;
 
 /*
@@ -201,7 +207,7 @@ PUBLIC DrvQExtra* ROMlib_addtodq(ULONGINT drvsize, const char* devicename, INTEG
         }
         else {
             if ((flags & DRIVE_FLAGS_FIXED) || ROMlib_ejdriveno == 3)
-                dno = ROMlib_driveno++;
+                dno = ROMlib_allocate_drive_number();
             else
                 dno = ROMlib_ejdriveno++;
         }

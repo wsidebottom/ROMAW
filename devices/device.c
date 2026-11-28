@@ -378,7 +378,15 @@ static boolean_t host_disk_icon_control(ParmBlkPtr pb, OSErr* error)
         }
         host_disk_icons[kind].driver_data = data;
     }
-    ULONGINT address = CL(US_TO_SYN68K(host_disk_icons[kind].driver_data));
+    Ptr data = host_disk_icons[kind].driver_data;
+    if (kind == FINDER_VOLUME_AFP) {
+        data = ROMlib_afp_drive_icon((const VCB*)volume, data);
+        if (!data) {
+            *error = memFullErr;
+            return TRUE;
+        }
+    }
+    ULONGINT address = CL(US_TO_SYN68K(data));
     memcpy(pb->cntrlParam.csParam, &address, sizeof address);
     *error = noErr;
     return TRUE;

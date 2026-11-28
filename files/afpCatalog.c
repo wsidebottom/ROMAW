@@ -8,7 +8,8 @@
   Functions: ROMlib_afp_catalog_index, ROMlib_afp_file_error, ROMlib_afp_is_volume,
              ROMlib_afp_register_volume, ROMlib_afp_mounted_catalog, ROMlib_afp_is_fork, ROMlib_afp_open,
              ROMlib_afp_read, ROMlib_afp_close_fork, ROMlib_afp_set_position, ROMlib_afp_unmount,
-             ROMlib_afp_volume_mount, ROMlib_afp_open_wd, ROMlib_afp_publish_mount,
+             ROMlib_afp_volume_mount, ROMlib_afp_mount_info, ROMlib_afp_server_address, ROMlib_afp_drive_icon,
+             ROMlib_afp_open_wd, ROMlib_afp_publish_mount,
              ROMlib_afp_sync_mount, ROMlib_afp_volume_source, ROMlib_finder_is_afp, ROMlib_finder_afp_reference, ROMlib_finder_mount_afp, ROMlib_finder_mount_afp_session.
 
   Origin:    ROMAW bridge between AFP catalog records and classic parameter blocks.
@@ -152,6 +153,8 @@ static struct {
     uint32 address;
     uint16 port;
     char name[256];
+    char server[256];
+    Ptr drive_icon;
 } afp_mounts[afp_mount_limit];
 
 static int mount_index(const VCB* volume)
@@ -166,6 +169,37 @@ static int mount_index(const VCB* volume)
 BOOLEAN ROMlib_afp_is_volume(const VCB* volume)
 {
     return mount_index(volume) >= 0;
+}
+
+uint32 ROMlib_afp_server_address(const VCB* volume)
+{
+    int slot = mount_index(volume);
+    return slot < 0 ? 0 : afp_mounts[slot].address;
+}
+
+Ptr ROMlib_afp_drive_icon(const VCB* volume, const void* mono)
+{
+    int slot = mount_index(volume);
+    if (slot < 0)
+        return NULL;
+    if (!afp_mounts[slot].drive_icon) {
+        enum { icon_size = 256 };
+
+        Ptr data = NewPtrSys(icon_size + 256);
+        if (!data)
+            return NULL;
+        memcpy(data, mono, icon_size);
+        char* where = (char*)data + icon_size;
+        unsigned length = volume->vcbVN[0];
+        memcpy(where + 1, volume->vcbVN + 1, length);
+        where[++length] = ',';
+        where[++length] = ' ';
+        unsigned server_length = MIN(strlen(afp_mounts[slot].server), 255 - length);
+        memcpy(where + length + 1, afp_mounts[slot].server, server_length);
+        where[0] = length + server_length;
+        afp_mounts[slot].drive_icon = data;
+    }
+    return afp_mounts[slot].drive_icon;
 }
 
 static struct {
@@ -248,6 +282,7 @@ static OSErr register_volume(uint32 address, uint16 port, const char* name, INTE
     memcpy(mounted->vcb.vcbVN + 1, mac_name, length);
     mounted->vcb.vcbVRefNum = CW(--ROMlib_nextvrn);
     mounted->vcb.vcbSigWord = CWC(0x4244);
+    mounted->vcb.vcbDrvNum = CW(ROMlib_allocate_drive_number());
     mounted->vcb.vcbAtrb = CWC(VHARDLOCKBIT);
     mounted->vcb.vcbAlBlkSiz = CLC(512);
     afp_mounts[slot].volume = mounted;
@@ -256,6 +291,12 @@ static OSErr register_volume(uint32 address, uint16 port, const char* name, INTE
     afp_mounts[slot].address = address;
     afp_mounts[slot].port = port;
     memcpy(afp_mounts[slot].name, name, bytes + 1);
+    const char* method;
+    char* server = afp_mounts[slot].server;
+    romaw_afp_server_login_info(address, port, server, &method);
+    if (!server[0])
+        snprintf(server, sizeof afp_mounts[slot].server, "%u.%u.%u.%u", address >> 24, (address >> 16) & 255,
+                 (address >> 8) & 255, address & 255);
     Enqueue((QElemPtr)mounted, &VCBQHdr);
     if (supplied)
         *supplied = NULL;
@@ -539,6 +580,8 @@ static OSErr unmount(VCB* volume, BOOLEAN publish)
         DefVRefNum = first ? first->vcbVRefNum : 0;
         DefDirID = CLC(2);
     }
+    if (afp_mounts[mount].drive_icon)
+        DisposPtr(afp_mounts[mount].drive_icon);
     memset(&afp_mounts[mount], 0, sizeof afp_mounts[mount]);
     DisposPtr((Ptr)volume);
     return ROMlib_afp_file_error(result);
@@ -562,6 +605,72 @@ static const unsigned char* mount_string(const unsigned char* record, unsigned s
     return record + offset;
 }
 
+static void mount_set_word(unsigned char* data, uint16 value)
+{
+    data[0] = value >> 8;
+    data[1] = value;
+}
+
+OSErr ROMlib_afp_mount_info(ParmBlkPtr pb, BOOLEAN size_only)
+{
+    ROMlib_afp_sync_mount();
+    const VCB* volume = (const VCB*)ROMlib_findvcb(CW(pb->ioParam.ioVRefNum), PPR(pb->ioParam.ioNamePtr), NULL, FALSE);
+    int slot = mount_index(volume);
+    OSErr error = paramErr;
+    if (slot >= 0) {
+        unsigned char record[512] = {0};
+        unsigned length = 30;
+        memcpy(record + 2, "afpm", 4);
+        mount_set_word(record + 6, 0x80);
+        int guest = romaw_afp_guest_session(afp_mounts[slot].session);
+        mount_set_word(record + 10, guest ? 1 : 3);
+        mount_set_word(record + 12, length);
+        record[length++] = 0; /* AFP over TCP has no AppleTalk zone. */
+        mount_set_word(record + 14, length);
+        unsigned server_length = strlen(afp_mounts[slot].server);
+        record[length++] = server_length;
+        memcpy(record + length, afp_mounts[slot].server, server_length);
+        length += server_length;
+        mount_set_word(record + 16, length);
+        memcpy(record + length, volume->vcbVN, volume->vcbVN[0] + 1);
+        length += volume->vcbVN[0] + 1;
+        for (unsigned field = 18; field <= 22; field += 2)
+            mount_set_word(record + field, length);
+        record[length++] = 0; /* No account name or passwords are published. */
+        if (guest) {
+            static const char guest_method[] = "No User Authent";
+            mount_set_word(record + 26, length);
+            record[length++] = sizeof guest_method - 1;
+            memcpy(record + length, guest_method, sizeof guest_method - 1);
+            length += sizeof guest_method - 1;
+        }
+        mount_set_word(record + 24, 1);
+        mount_set_word(record + 28, length);
+        record[length++] = 0;
+        record[length++] = 1;
+        record[length++] = 8;
+        record[length++] = 2;
+        uint32 address = afp_mounts[slot].address;
+        mount_set_word(record + length, address >> 16);
+        mount_set_word(record + length + 2, address);
+        mount_set_word(record + length + 4, afp_mounts[slot].port);
+        length += 6;
+        uint32 pointer = CL((uint32)PP_RAW(pb->ioParam.ioBuffer));
+        unsigned char* target = ROMlib_mactcp_memory(pointer, size_only ? 2 : length, TRUE);
+        if (target) {
+            if (size_only)
+                mount_set_word(target, length);
+            else {
+                mount_set_word(record, length);
+                memcpy(target, record, length);
+            }
+            error = noErr;
+        }
+    }
+    pb->ioParam.ioResult = CW(error);
+    return error;
+}
+
 OSErr ROMlib_afp_volume_mount(ParmBlkPtr pb, BOOLEAN async)
 {
     /* AFPXVolMountInfo uses even 68K alignment, including its OSType. */
@@ -581,7 +690,8 @@ OSErr ROMlib_afp_volume_mount(ParmBlkPtr pb, BOOLEAN async)
     if (!name || !name[0])
         goto done;
     if ((user && user[0]) || (password && password[0]) || (volume_password && volume_password[0]) ||
-        (method && (method[0] != 14 || memcmp(method + 1, "No User Authent", 14)))) {
+        (method && !((method[0] == 15 && !memcmp(method + 1, "No User Authent", 15)) ||
+                     (method[0] == 14 && !memcmp(method + 1, "No User Authent", 14))))) {
         error = permErr;
         goto done;
     }
