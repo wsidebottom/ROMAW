@@ -704,8 +704,8 @@ PUBLIC OSErr ROMlib_control_focus(WindowPtr window, ControlHandle control, INTEG
 
     ControlHandle previous = NULL;
     for (ControlHandle candidate = WINDOW_CONTROL_LIST(window); candidate; candidate = CTL_NEXT_CONTROL(candidate)) {
-        AuxCtlHandle aux = ROMlib_live_control_aux(candidate);
-        if (aux && ROMlib_aux_control_extra(aux)->focus_part) {
+        const ROMlib_aux_control_data* extra = ROMlib_control_hierarchy_storage(candidate);
+        if (extra && extra->focus_part) {
             previous = candidate;
             break;
         }
@@ -734,15 +734,21 @@ PUBLIC OSErr ROMlib_control_focus(WindowPtr window, ControlHandle control, INTEG
         if (!CTL_VIS(control) || CTL_HILITE(control) == INACTIVE ||
             (!system_user_pane_upp(CTL_DEFPROC(control), TICK("foci")) && !control_has_feature(control, 1U << 2)))
             return -30582;
+        target = ROMlib_live_control_aux(control);
+        if (!target)
+            return -30584;
+        const OSErr storage_error = ROMlib_extend_control_aux_storage(target);
+        if (storage_error)
+            return storage_error;
         chosen = send_focus(control, part);
         target = ROMlib_live_control_aux(control);
         if (!target || !chosen)
             return -30582;
     }
     if (previous && (!chosen || previous != control)) {
-        AuxCtlHandle aux = ROMlib_live_control_aux(previous);
-        if (aux) {
-            ROMlib_aux_control_extra(aux)->focus_part = 0;
+        ROMlib_aux_control_data* extra = ROMlib_control_hierarchy_storage(previous);
+        if (extra) {
+            extra->focus_part = 0;
             send_focus(previous, 0);
         }
     }
@@ -754,8 +760,11 @@ PUBLIC OSErr ROMlib_control_focus(WindowPtr window, ControlHandle control, INTEG
     if (edit_item && edit_item != active_item) {
         THEPORT_SAVE_EXCURSION((GrafPtr)window, { SelIText((DialogPtr)window, edit_item, 0, INT16_MAX); });
     }
-    if (chosen && (target = ROMlib_live_control_aux(control)))
-        ROMlib_aux_control_extra(target)->focus_part = CW(chosen);
+    if (chosen && ROMlib_live_control_aux(control)) {
+        ROMlib_aux_control_data* extra = ROMlib_control_hierarchy_storage(control);
+        if (extra)
+            extra->focus_part = CW(chosen);
+    }
     return noErr;
 }
 
