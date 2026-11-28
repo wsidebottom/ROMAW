@@ -6,7 +6,7 @@
   Classes:   Declared: DriveMetadata, Item, FolderWindow, FolderCallback, Operation, InfoData, ClipboardView, SuitcaseView;
              Used: Copies, History, DesktopIcons, DragImage, Search, HostClipboard.
 
-  Functions: romaw_finder_main, ROMlib_finder_style_afp_chooser, ROMlib_finder_open_afp. UI command handlers and window procedures have internal linkage.
+  Functions: romaw_finder_main, ROMlib_finder_style_afp_chooser, ROMlib_finder_afp_mount_icon, ROMlib_finder_afp_system_font, ROMlib_finder_open_afp. UI command handlers and window procedures have internal linkage.
 
   Origin:    Existing Executor native Finder frontend; reference artwork and behavior originate in finder7.
 
@@ -88,6 +88,9 @@ extern "C" void ROMlib_finder_style_afp_chooser(void* dialog)
     classic::style_dialog(window);
     for (HWND edit = nullptr; (edit = FindWindowExW(window, edit, L"Edit", nullptr));)
         classic::style_text_control(edit, true);
+    for (HWND button = nullptr; (button = FindWindowExW(window, button, L"Button", nullptr));)
+        if ((GetWindowLongPtrW(button, GWL_STYLE) & BS_TYPEMASK) == BS_AUTORADIOBUTTON)
+            classic::style_checkbox(button);
     for (HWND list = nullptr; (list = FindWindowExW(window, list, L"ListBox", nullptr));)
         classic::style_listbox(list);
 }
@@ -7087,6 +7090,16 @@ void open_folder(const fs::path& input, std::shared_ptr<Search> search, int16_t 
     classic::activate(w);
     SetFocus(w);
 }
+}
+
+extern "C" void* ROMlib_finder_afp_mount_icon(void)
+{
+    return asset_icon(afp_mount_asset);
+}
+
+extern "C" void* ROMlib_finder_afp_system_font(void)
+{
+    return classic::system_font();
 }
 
 extern "C" int ROMlib_finder_open_afp(int16_t reference)

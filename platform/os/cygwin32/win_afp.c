@@ -5,7 +5,7 @@
 
   Classes:   None.
 
-  Functions: romaw_afp_server_name, romaw_afp_connect, romaw_afp_connect_account, romaw_afp_guest_session, romaw_afp_connected, romaw_afp_close, romaw_afp_command,
+  Functions: romaw_afp_server_login_info, romaw_afp_connect, romaw_afp_connect_account, romaw_afp_guest_session, romaw_afp_connected, romaw_afp_close, romaw_afp_command,
              romaw_afp_open_volume, romaw_afp_close_volume, romaw_afp_list_volumes,
              romaw_afp_enumerate, romaw_afp_lookup, romaw_afp_open_read_fork, romaw_afp_read_fork, romaw_afp_close_fork.
 
@@ -635,26 +635,9 @@ static int32_t server_status(uint32_t address, uint16_t port, unsigned char repl
     return result;
 }
 
-int romaw_afp_server_name(uint32_t address, uint16_t port, char name[256])
-{
-    unsigned char reply[4096];
-    unsigned received;
-    if (host_mactcp_resolver_open() || server_status(address, port, reply, &received) || received < 11 || !reply[10] ||
-        reply[10] > received - 11)
-        return 0;
-    memcpy(name, reply + 11, reply[10]);
-    name[reply[10]] = 0;
-    return 1;
-}
-
-static int32_t advertised_methods(uint32_t address, uint16_t port, unsigned* methods)
+static int32_t parse_methods(const unsigned char* reply, unsigned received, unsigned* methods)
 {
     *methods = 0;
-    unsigned char reply[4096];
-    unsigned received;
-    int32_t result = server_status(address, port, reply, &received);
-    if (result)
-        return result;
     if (received < 6)
         return ROMAW_AFP_TRANSPORT_ERROR;
     unsigned offset = get16(reply + 4);
@@ -674,6 +657,38 @@ static int32_t advertised_methods(uint32_t address, uint16_t port, unsigned* met
         offset += length;
     }
     return 0;
+}
+
+int romaw_afp_server_login_info(uint32_t address, uint16_t port, char name[256], const char** method)
+{
+    unsigned char reply[4096];
+    unsigned received, methods;
+    *method = NULL;
+    name[0] = 0;
+    if (host_mactcp_resolver_open() || server_status(address, port, reply, &received))
+        return 0;
+    if (received >= 11 && reply[10] <= received - 11) {
+        memcpy(name, reply + 11, reply[10]);
+        name[reply[10]] = 0;
+    }
+    if (parse_methods(reply, received, &methods))
+        return 0;
+    if (methods && load_crypto()) {
+        for (unsigned i = 0; i < sizeof account_methods / sizeof account_methods[0]; ++i)
+            if (methods & (1u << i)) {
+                *method = account_methods[i];
+                break;
+            }
+    }
+    return 1;
+}
+
+static int32_t advertised_methods(uint32_t address, uint16_t port, unsigned* methods)
+{
+    unsigned char reply[4096];
+    unsigned received;
+    int32_t result = server_status(address, port, reply, &received);
+    return result ? result : parse_methods(reply, received, methods);
 }
 
 static romaw_afp_session* connect_session(uint32_t address, uint16_t port, const char* user, const char* password,

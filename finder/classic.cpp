@@ -869,8 +869,8 @@ void paint_checkbox(HWND window, HDC dc)
     ROMAWGraphicsRequest request{};
     request.size = sizeof request;
     auto type = GetWindowLongPtrW(window, GWL_STYLE) & BS_TYPEMASK;
-    request.kind =
-        type == BS_RADIOBUTTON || type == BS_AUTORADIOBUTTON ? ROMAW_GRAPHICS_RADIO : ROMAW_GRAPHICS_CHECKBOX;
+    bool radio = type == BS_RADIOBUTTON || type == BS_AUTORADIOBUTTON;
+    request.kind = radio ? ROMAW_GRAPHICS_RADIO : ROMAW_GRAPHICS_CHECKBOX;
     request.key = reinterpret_cast<uintptr_t>(window);
     request.width = 16;
     request.height = 12;
@@ -885,6 +885,22 @@ void paint_checkbox(HWND window, HDC dc)
         bitmap.bmiHeader.biPlanes = 1;
         bitmap.bmiHeader.biBitCount = 32;
         SetDIBitsToDevice(dc, 0, top, 16, 12, 0, 0, 0, 12, pixels.data(), &bitmap, DIB_RGB_COLORS);
+    }
+    else if (radio) {
+        COLORREF color = enabled ? RGB(0, 0, 0) : RGB(128, 128, 128);
+        HPEN pen = CreatePen(PS_SOLID, 1, color);
+        HBRUSH brush = CreateSolidBrush(color);
+        auto old_pen = SelectObject(dc, pen);
+        auto old_brush = SelectObject(dc, GetStockObject(HOLLOW_BRUSH));
+        Ellipse(dc, 2, top, 14, top + 12);
+        if (state & BST_CHECKED) {
+            SelectObject(dc, brush);
+            Ellipse(dc, 5, top + 3, 11, top + 9);
+        }
+        SelectObject(dc, old_brush);
+        SelectObject(dc, old_pen);
+        DeleteObject(brush);
+        DeleteObject(pen);
     }
     else {
         // Isolated native tools can use classic controls before Toolbox startup.
