@@ -267,7 +267,7 @@ static int track_drag(ROMlib_carbon_ppc_frame* call, carbon_drag* drag)
     int ok = drag_window_at(drag->origin, &sender, &sender_present) && drag_update_mouse(drag, &event, &cancelled);
     /* Enter-handler callbacks already query whether this is their own drag.
        Publish the origin before dispatching any tracking message. */
-    if (ok && sender_present)
+    if (ok && !cancelled && sender_present)
         drag->attributes = drag_inside_application | drag_inside_sender;
     if (ok && !cancelled)
         ok = drag_feedback_begin(drag, &feedback);
