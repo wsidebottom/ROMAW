@@ -9,7 +9,7 @@ These are the installed ROMAW support resources, not a complete bootable
 Apple operating system.
 
 The Macintosh hierarchy/root icon at ID `-16482`, used by MATM 1.5, shares
-ROMAW's `bitmaps/mac.icns` computer artwork. Its large and small monochrome
+ROMAW's `bitmaps/type_macs.icns` computer artwork. Its large and small monochrome
 masks and four- and eight-bit color planes come from that editable input.
 
 All `*.r` files in this directory are free of literal hex blocks. `interface.r`

@@ -88,7 +88,7 @@ file-type associations and generated icon-table positions remain separate:
 | Shared source | Consumers formerly using separate identical files |
 | --- | --- |
 | `-4000_genericDocumentIconResource.icns` | Generic documents and `TEXT` files |
-| `mac.icns` | `FNDR` and `ZSYS` files |
+| `type_macs.icns` | `macs`, `FNDR` and `ZSYS` files |
 | `type_INIT.icns` | `INIT` and `shlb` files |
 | `system-patterns/PAT-16.png` | `PAT ` 16, `PAT#` 0 entry 4, `ppat` 16 fallback |
 | `system-patterns/PAT-17.png` | `PAT ` 17 and `PAT#` 0 entry 23 |

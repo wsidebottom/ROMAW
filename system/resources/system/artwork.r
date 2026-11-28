@@ -31,27 +31,27 @@ data 'CURS' (4) {
 
 /* Macintosh hierarchy/root icon, using ROMAW's shared computer artwork. */
 data 'ICN#' (-16482, purgeable) {
-    $$read("mac.icns")
+    $$read("type_macs.icns")
 };
 
 data 'ics#' (-16482, purgeable) {
-    $$read("mac.icns")
+    $$read("type_macs.icns")
 };
 
 data 'icl4' (-16482, purgeable) {
-    $$read("mac.icns")
+    $$read("type_macs.icns")
 };
 
 data 'icl8' (-16482, purgeable) {
-    $$read("mac.icns")
+    $$read("type_macs.icns")
 };
 
 data 'ics4' (-16482, purgeable) {
-    $$read("mac.icns")
+    $$read("type_macs.icns")
 };
 
 data 'ics8' (-16482, purgeable) {
-    $$read("mac.icns")
+    $$read("type_macs.icns")
 };
 
 data 'ICN#' (-4000, purgeable) {

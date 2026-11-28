@@ -116,7 +116,7 @@ class SystemResourcesTest(unittest.TestCase):
             (-3995, "mount_drive_mac.icns"),
             (-3972, "mount_afp.icns"),
             (-16455, "ROMAW_volume.icns"),
-            (-16482, "mac.icns"),
+            (-16482, "type_macs.icns"),
         ):
             artwork = (ROOT / "bitmaps" / filename).read_bytes()
             for kind in (b"ICN#", b"icl4", b"icl8", b"ics#", b"ics4", b"ics8"):

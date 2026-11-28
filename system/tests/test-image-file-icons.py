@@ -91,8 +91,9 @@ def main():
     wanted_types = {
         "dfil": "type_dfil_2.icns",
         "DFIL": "type_dfil_1.icns",
-        "FNDR": "mac.icns",
-        "ZSYS": "mac.icns",
+        "macs": "type_macs.icns",
+        "FNDR": "type_macs.icns",
+        "ZSYS": "type_macs.icns",
         "APPL": "type_APPL.icns",
         "TEXT": "-4000_genericDocumentIconResource.icns",
         "text": "type_text.icns",
