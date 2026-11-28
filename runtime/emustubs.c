@@ -2539,7 +2539,13 @@ STUB(HFSDispatch)
 {
     fsprocp_t vp;
 
-    if ((EM_D0 & 0xFFFF) == 0x41) {
+    unsigned selector = EM_D0 & 0xFFFF;
+    if (selector == 0x3f || selector == 0x40) {
+        ParmBlkPtr pb = ROMlib_mactcp_memory(EM_A0, sizeof(ioParam), TRUE);
+        EM_D0 = pb ? ROMlib_afp_mount_info(pb, selector == 0x3f) : paramErr;
+        RTS();
+    }
+    if (selector == 0x41) {
         ParmBlkPtr pb = ROMlib_mactcp_memory(EM_A0, sizeof(ioParam), TRUE);
         EM_D0 = pb ? ROMlib_afp_volume_mount(pb, !!(EM_D1 & ASYNCBIT)) : paramErr;
         RTS();

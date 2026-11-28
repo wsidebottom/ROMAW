@@ -59,6 +59,8 @@ typedef struct PACKED {
     hfs_access_t hfs;  /* currently only for floppies -- ick */
 } DrvQExtra;
 
+extern INTEGER ROMlib_allocate_drive_number(void);
+
 #define OURUFSDREF (-102)
 
 extern int ROMlib_nosync;

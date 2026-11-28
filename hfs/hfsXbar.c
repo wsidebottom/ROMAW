@@ -1089,7 +1089,9 @@ A2(PUBLIC trap, OSErrRET, PBHGetVolParms, HParmBlkPtr, pb, BOOLEAN, async)
         info.vMAttrib = CLC(VOL_BITS | (1UL << bHasOpenDeny) | (1UL << bHasMoveRename) | (1UL << bHasCopyFile));
         /* Host volumes implement the classic Desktop DB/DF traps. Image
          volumes retain their existing resource-based Desktop path. */
-        if (!vcbp->vcbCTRef) {
+        if (ROMlib_afp_is_volume((const VCB*)vcbp))
+            info.vMServerAdr = CL(ROMlib_afp_server_address((const VCB*)vcbp));
+        else if (!vcbp->vcbCTRef) {
             info.vMAttrib &= ~CL(1UL << bNoVNEdit);
             if (config_drive_sidecars(((VCBExtra*)vcbp)->unixname))
                 info.vMAttrib |= CL(1UL << bHasDesktopMgr);
