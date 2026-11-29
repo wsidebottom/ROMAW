@@ -303,8 +303,7 @@ CARBON_SOUND_INFO(SetSoundOutputInfo, true)
 #include "rsys/tesave.h"
 #include <string.h>
 
-#define CARBON_SOUND_INPUT(name, operation)                 \
-    #define CARBON_EVENT_TRACE(name, offset)                                                    \
+#define CARBON_EVENT_TRACE(name, offset)                                                   \
     static int carbon_trace_##name(ROMlib_carbon_ppc_frame* call)                           \
     {                                                                                     \
         return ROMlib_carbon_event_trace(#name, offset, call);                             \
@@ -328,7 +327,8 @@ static int carbon_HideSheetWindow(ROMlib_carbon_ppc_frame* call)
     return ROMlib_carbon_show_hide_sheet_window(call, false);
 }
 
-static int carbon_##name(ROMlib_carbon_ppc_frame* call) \
+#define CARBON_SOUND_INPUT(name, operation)                 \
+    static int carbon_##name(ROMlib_carbon_ppc_frame* call)  \
     {                                                       \
         return ROMlib_carbon_sound_input(call, operation);  \
     }
