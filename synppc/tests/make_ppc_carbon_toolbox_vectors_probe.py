@@ -2156,6 +2156,27 @@ def launch_services_operations(probe):
     p.nonzero("Launch Services returns an owned application URL")
     probe.call("_CFGetFSSpecFromURL", [0, slot(url), spec])
     p.expect(1, "the application URL resolves to a file specification")
+    if not probe.original_only:
+        probe.call("FSExchangeObjects", [0, reference])
+        p.expect(-50, "FSExchangeObjects rejects a missing reference before dispatch")
+        other_volume = probe.far_raw(struct.pack(">hI64s", -300, 2, b"\x01Y"))
+        first_volume = probe.far_raw(struct.pack(">hI64s", -301, 2, b"\x01X"))
+        probe.call("FSpExchangeFiles", [first_volume, other_volume])
+        p.expect(-1303, "the legacy exchange rejects files on distinct volumes")
+        request = probe.far_raw(bytes(64))
+        probe.call("PBExchangeFilesSync", [request])
+        p.expect(-50, "the sync exchange requires names in both parameter block fields")
+        for operation in ("PBExchangeFilesSync", "PBExchangeFilesAsync"):
+            probe.call(operation, [request])
+            probe.arguments([request], 0)
+            p.emit(0xA0630010)
+            p.expect(0xFFCE, operation + " records the error in ioResult")
+        objects_request = probe.far_raw(bytes(72))
+        for operation in ("PBExchangeObjectsSync", "PBExchangeObjectsAsync"):
+            probe.call(operation, [objects_request])
+            probe.arguments([objects_request], 0)
+            p.emit(0xA0630010)
+            p.expect(0xFA87, operation + " records the missing-reference error")
     probe.call("FSpMakeFSRef", [spec, round_trip])
     p.expect(0, "the resulting specification resolves to an FSRef")
     probe.call("FSCompareFSRefs", [reference, round_trip])
@@ -4941,8 +4962,10 @@ def region_rectangle_operations(probe, base):
     check_parse(5, 0, [], -50, complete=False)
     p.emit(0x809E0000 | base, 0x80840000, 0x807E0000 | (base + 24), 0xB0640000)
 
-    probe.call("SetEmptyRgn", [region])
     for side in (0, 1):
+        probe.call("SetRectRgn", [region, 3, 2, 9, 6])
+        probe.call("QDGetDirtyRegion", [0, region], side)
+        p.expect(-4, "unbuffered QuickDraw ports report no dirty region")
         check_parse(5, side, [])
     probe.call("SetRectRgn", [region, 3, 2, 9, 6])
     for side in (0, 1):
@@ -6448,12 +6471,82 @@ def power_activity_operations(probe):
         probe.call(name, arguments)
         p.expect(expected, name + " reports the fixed-clock desktop hardware")
 
+    probe.call("GetSCSIDiskModeAddress")
+    p.emit(0x907E0000 | saved)
+    probe.call("SetSCSIDiskModeAddress", [5])
+    probe.call("SetSCSIDiskModeAddress", [0xFFFF])
+    probe.call("GetSCSIDiskModeAddress")
+    p.expect(5, "SCSI Disk Mode keeps the configured target after an invalid write")
+    probe.call("SetSCSIDiskModeAddress", [probe.slot(saved)])
+
+    mixer = probe.far_raw(b"\xf5")
+    previous_mixer = probe.far_raw(b"\x00")
+    mixer_out = probe.far_raw(b"\x00\xbe")
+    check_status("GetSoundMixerState", [previous_mixer])
+    check_status("SetSoundMixerState", [mixer])
+    check_status("GetSoundMixerState", [mixer_out])
+    probe.arguments([mixer_out], 0)
+    p.emit(0xA0630000)
+    p.expect(0x05BE, "Sound Mixer stores the four routing bits and writes one byte")
+    check_status("GetSoundMixerState", [0], -50)
+    check_status("SetSoundMixerState", [previous_mixer])
+
+    for install, remove, tag, extent in (
+        ("HardDiskQInstall", "HardDiskQRemove", 0x4844, 16),
+        ("PMgrStateQInstall", "PMgrStateQRemove", 0x504D, 20),
+    ):
+        record = struct.pack(">IH", 0, tag) + bytes(extent - 6)
+        first, second = probe.far_raw(record), probe.far_raw(record)
+        check_status(install, [0], -50)
+        check_status(install, [first])
+        check_status(install, [second])
+        check_status(install, [first])
+        probe.arguments([first, second], 0)
+        p.emit(0x80630000)
+        p.equal("power queue keeps insertion order when the first record is installed twice")
+        check_status(remove, [first])
+        probe.arguments([first], 0)
+        p.emit(0x80630000)
+        p.expect(0, "removing a power queue record clears its link")
+        check_status(remove, [first], -1)
+        check_status(remove, [second])
+
+    callback = probe.far_raw(bytes(8))
+    p.routines.append((callback[1], [0x90830010, 0x4E800020]))  # Store stateBits in pmUser.
+    record = probe.far_raw(struct.pack(">IHHIII", 0, 0x504D, 0, 0x640, 0, 0))
+    probe.call("NewPMgrStateChangeUPP", [callback])
+    p.nonzero("create the Power Manager state-change callback")
+    p.emit(0x907E0000 | (saved + 4), 0x7C641B78)
+    probe.arguments([record], 0)
+    p.emit(0x9083000C)
+    check_status("PMgrStateQInstall", [record])
+    probe.call("SetSCSIDiskModeAddress", [5])
+    probe.arguments([record], 0)
+    p.emit(0x80630010)
+    p.expect(0x40, "an installed state callback receives the SCSI Disk Mode selector bit")
+    probe.call("SetSCSIDiskModeAddress", [probe.slot(saved)])
+
     wakeup = probe.far_raw(struct.pack(">IBBH", 0xE3456789, 2, 0xCC, 0xFACE))
     startup = probe.far_raw(struct.pack(">IBBH", 0xF1234567, 0, 0xDD, 0xFACE))
     timer_out = probe.far_raw(struct.pack(">IBBH", 0xA5A5A5A5, 0xA5, 0xA5, 0xBEEF))
+    timer_flag = probe.ptr(len(p.data) - 4)
 
     probe.call("SetWakeupTimer", [wakeup])
+    probe.arguments([record], 0)
+    p.emit(0x80630010)
+    p.expect(0x200, "wakeup timer changes notify the registered client")
     check_status("SetStartupTimer", [startup])
+    probe.arguments([record], 0)
+    p.emit(0x80630010)
+    p.expect(0x400, "startup timer changes use their own notification bit")
+    probe.arguments([record], 0)
+    p.emit(0x38000000, 0x90030010)
+    check_status("SetStartupTimer", [startup])
+    probe.arguments([record], 0)
+    p.emit(0x80630010)
+    p.expect(0, "rewriting the same timer does not deliver another notification")
+    check_status("PMgrStateQRemove", [record])
+    probe.call("DisposePMgrStateChangeUPP", [probe.slot(saved + 4)])
     for getter, expected_time, expected_flags in (
         ("GetStartupTimer", 0xF1234567, 0x00A5),
         ("GetWakeupTimer", 0xE3456789, 0x01A5),
@@ -6470,9 +6563,28 @@ def power_activity_operations(probe):
         probe.arguments([timer_out], 0)
         p.emit(0xA0630006)
         p.expect(0xBEEF, getter + " preserves the output guard")
+    for setter, args, expected_time, expected_byte in (
+        ("SetWUTime", [0xF2345678], 0xF2345678, 0x01A5),
+        ("DisableWUTime", [], 0xF2345678, 0x00A5),
+        ("SetWUTime", [0], 0, 0x00A5),
+    ):
+        check_status(setter, args)
+        check_status("GetWUTime", [timer_out, timer_flag])
+        probe.arguments([timer_out], 0)
+        p.emit(0x80630000)
+        p.expect(expected_time, setter + " updates classic wakeup timestamp")
+        probe.arguments([timer_out], 0)
+        p.emit(0xA0630004)
+        p.expect(expected_byte, setter + " updates only the one-byte classic wakeup flag")
+        probe.arguments([timer_out], 0)
+        p.emit(0xA0630006)
+        p.expect(0xBEEF, setter + " preserves the output guard")
 
     check_status("SetStartupTimer", [0], -50)
     check_status("GetStartupTimer", [0], -50)
+
+    probe.call("PMSelectorCount", [])
+    p.expect(5, "PMSelectorCount stops at the first unsupported dispatch selector")
 
     timeouts = (
         ("SetSleepTimeout", "GetSleepTimeout", 0xC1),
@@ -10226,6 +10338,136 @@ def control_manager_operations(probe):
     word(40, 0x001E0014, "removing a middle item shifts the next item into its place")
     call("RemoveDialogItems", [window, 3, 20, 1])
     call("CountDITL", [window], 2)
+    probe.call("DisposeDialog", [window])
+
+    call("CreateNewWindow", [6, 0, bounds, 0], -50)
+    call("CreateNewWindow", [0, 0, bounds, out], -5605)
+    word(8, 0, "an invalid window class clears the output")
+    call("CreateNewWindow", [6, 1, bounds, out])
+    p.emit(0x807E0000 | (base + 8))
+    p.nonzero("CreateNewWindow publishes the new document window")
+    save(0)
+    call("GetWindowClass", [window, out])
+    word(8, 6, "the new window reports its requested document class")
+    call("StoreWindowIntoCollection", [0, 0], -5600)
+    call("StoreWindowIntoCollection", [window, 0], -50)
+    probe.call("NewCollection", [])
+    p.nonzero("allocate the window settings collection")
+    save(28)
+    call("StoreWindowIntoCollection", [window, slot(base + 28)])
+    probe.call("CountCollectionItems", [slot(base + 28)])
+    p.nonzero("serializing the document stores items in the collection")
+    call("GetCollectionItem", [slot(base + 28), int.from_bytes(b"appl", "big"),
+                              int.from_bytes(b"asrb", "big"), ptr(base + 32), 0])
+    word(32, 44, "the basic window collection record has the expected size")
+    call("CreateWindowFromCollection", [0, out], -50)
+    call("CreateWindowFromCollection", [slot(base + 28), out])
+    p.emit(0x807E0000 | (base + 8))
+    p.nonzero("a legacy document record still restores through its existing path")
+    probe.call("DisposeWindow", [result])
+    probe.call("DisposeCollection", [slot(base + 28)])
+    call("ShowSheetWindow", [0, window], -5600)
+    call("ShowSheetWindow", [window, 0], -5600)
+    call("ShowSheetWindow", [window, window], -50)
+    call("HideSheetWindow", [0], -5600)
+    call("HideSheetWindow", [window], -50)
+    probe.call("NewCollection", [])
+    p.nonzero("allocate a version 2 window settings collection")
+    save(28)
+    basic = struct.pack(">I8h6I", 0, 42, 45, 110, 170, 42, 45, 110, 170, 0x12345678, 0, 0, 2, 11, 0)
+    tag = int.from_bytes(b"appl", "big")
+    call("AddCollectionItem", [slot(base + 28), tag, int.from_bytes(b"asrb", "big"), len(basic), probe.far_raw(basic)])
+    legacy_unicode_id = int.from_bytes(b"ustr", "big")
+    legacy_title = "Legacy".encode("utf-16-be")
+    call("AddCollectionItem", [slot(base + 28), tag, legacy_unicode_id, len(legacy_title), probe.far_raw(legacy_title)])
+    call("CreateWindowFromCollection", [slot(base + 28), ptr(base + 12)])
+    call("CopyWindowTitleAsCFString", [value, out])
+    probe.call("CFStringGetLength", [result])
+    p.expect(6, "the legacy Unicode title restores without a Pascal title")
+    probe.call("CFRelease", [result])
+    probe.call("DisposeWindow", [value])
+    unicode_id = int.from_bytes(b"cfst", "big")
+    call("AddCollectionItem", [slot(base + 28), tag, unicode_id, 1, probe.far_raw(b"\x00")])
+    call("CreateWindowFromCollection", [slot(base + 28), ptr(base + 12)], -5606)
+    word(12, 0, "an incomplete UTF-16 unit leaves the output window clear")
+    unicode_title = "A\u6f22".encode("utf-16-be")
+    call("AddCollectionItem", [slot(base + 28), tag, unicode_id, len(unicode_title), probe.far_raw(unicode_title)])
+    call("CreateWindowFromCollection", [slot(base + 28), ptr(base + 12)])
+    probe.call("GetWRefCon", [value])
+    p.expect(0x12345678, "the version 2 record restores the saved refCon")
+    call("GetWindowClass", [value, out])
+    word(8, 11, "the version 2 record restores the saved sheet class")
+    call("CopyWindowTitleAsCFString", [value, out])
+    probe.call("CFStringGetLength", [result])
+    p.expect(2, "the copied window title uses the UTF-16 overlay")
+    probe.call("CFStringGetCharacterAtIndex", [result, 1])
+    p.expect(0x6F22, "the Unicode title preserves a character outside MacRoman")
+    probe.call("CFRelease", [result])
+    probe.call("DisposeCollection", [slot(base + 28)])
+    call("HideSheetWindow", [value], -50)
+    probe.call("ShowWindow", [window])
+    call("ShowSheetWindow", [value, window])
+    call("GetSheetWindowParent", [value, out])
+    p.emit(0x807E0000 | (base + 8), 0x809E0000 | base)
+    p.equal("showing the sheet associates it with its document window")
+    call("HideSheetWindow", [value])
+    probe.call("DisposeWindow", [value])
+    probe.call("DisposeWindow", [window])
+
+    wdef = probe.far_raw(struct.pack(">II", 0, 0))
+    bad_wdef = probe.far_raw(struct.pack(">II", 2, 0))
+    call("RegisterWindowDefinition", [127, wdef], -50)
+    call("RegisterWindowDefinition", [30000, bad_wdef], -50)
+    call("RegisterWindowDefinition", [30000, wdef])
+    call("RegisterWindowDefinition", [30000, 0])
+    call("CreateCustomWindow", [0, 6, 0, bounds, out], -50)
+    word(8, 0, "invalid custom window parameters clear the output")
+    call("CreateCustomWindow", [wdef, 6, 0, bounds, out], -50)
+    classic_wdef = probe.far_raw(struct.pack(">Ihh", 2, 0, 0))
+    call("CreateCustomWindow", [classic_wdef, 6, 0, bounds, out])
+    p.emit(0x807E0000 | (base + 8))
+    p.nonzero("custom creation installs the supplied classic window definition")
+    probe.call("DisposeWindow", [result])
+
+    call("NewColorDialog", [out, bounds, title, 0, 0, -1, 1, 0, 0], 0)
+    call("AutoSizeDialog", [0], -50)
+    text = b"Long static text that wraps across multiple lines."
+    static = struct.pack(">I4hBB", 0, 8, 8, 10, 55, 8, len(text)) + text
+    static += bytes(len(static) & 1)
+    button = struct.pack(">I4hBB2s", 0, 30, 8, 48, 70, 4, 2, b"OK")
+    template = struct.pack(">H", 1) + static + button
+    probe.call("NewHandle", [len(template)])
+    p.nonzero("allocate the dialog autosize fixture")
+    save(12)
+    p.emit(0x80630000)
+    save(28)
+    probe.call("BlockMoveData", [probe.far_raw(template), slot(base + 28), len(template)])
+    probe.call("NewDialog", [0, bounds, title, 0, 0, -1, 1, 0, value])
+    p.nonzero("create a hidden dialog containing a short static text rectangle")
+    save(0)
+    probe.arguments([ptr(base + 40), 0x12345678], 0)
+    p.emit(0x90830000)
+    call("ProcessHICommand", [0], -9874)
+    call("CreateStandardWindowMenu", [1, out], -50)
+    call("CreateStandardWindowMenu", [0, 0], -50)
+    call("WindowPathSelect", [0, 0, out], -5600)
+    call("ResizeWindow", [0, 0, 0, ptr(base + 40)], 0)
+    word(40, 0x12345678, "a rejected resize leaves the result rectangle untouched")
+    call("ReshapeCustomWindow", [0], -5600)
+    call("ReshapeCustomWindow", [window])
+    call("AutoSizeDialog", [window])
+    probe.call("GetDialogItem", [window, 1, ptr(base + 32), ptr(base + 36), ptr(base + 40)])
+    word(40, 0x00080008, "the static text field keeps its original origin")
+    p.emit(0xA07E0000 | (base + 44), 0x3863FFF6)
+    p.nonzero("autosizing grows the static text field")
+    save(28)
+    probe.call("GetDialogItem", [window, 2, ptr(base + 32), ptr(base + 36), ptr(base + 40)])
+    p.emit(0xA07E0000 | (base + 40), 0x3863FFE2, 0x809E0000 | (base + 28))
+    p.equal("the button moves down by the static text field's growth")
+    call("AutoSizeDialog", [window])
+    probe.call("GetDialogItem", [window, 1, ptr(base + 32), ptr(base + 36), ptr(base + 40)])
+    p.emit(0xA07E0000 | (base + 44), 0x3863FFF6, 0x809E0000 | (base + 28))
+    p.equal("a second autosize leaves the fitted field unchanged")
     probe.call("DisposeDialog", [window])
 
     _, saved_params = probe.far_raw(bytes(4 * 256))
@@ -15311,6 +15553,17 @@ def appearance_geometry_operations(probe):
     probe.call("NewRgn")
     p.nonzero("allocate a caller-owned slider thumb region")
     p.emit(0x3C9E0000 | ((thumb_slot + 0x8000) >> 16), 0x90640000 | (thumb_slot & 0xFFFF))
+    if not probe.original_only:
+        for name, count in (
+            ("DrawThemeButton", 7),
+            ("DrawThemeTab", 5),
+            ("DrawThemeTrack", 4),
+            ("DrawThemeTrackTickMarks", 4),
+            ("DrawThemeScrollBarArrows", 5),
+        ):
+            probe.call(name, [0] * count)
+            p.expect(-50, name + " rejects a missing drawing record")
+
     for side in (0, 1):
         probe.call("GetThemeButtonRegion", [button, 1, indicator, thumb], side=side)
         p.expect(0, "construct the right-to-left checkbox indicator region")
@@ -15905,7 +16158,11 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
     if file_entries and not original_only:
         native_names.update(windows_metadata_names(ROOT))
         native_names.update(("CopyThemeIdentifier", "GetThemeWindowRegion", "GetThemeWindowRegionHit"))
-        native_names.update(("MoveDialogItem", "SizeDialogItem", "GetSystemFont", "GetControlBounds"))
+        native_names.update(("FSExchangeObjects", "FSpExchangeFiles"))
+        native_names.update(("PBExchangeFilesSync", "PBExchangeFilesAsync"))
+        native_names.update(("PBExchangeObjectsSync", "PBExchangeObjectsAsync"))
+        native_names.update(("_SetEventTraceEnabled", "_TraceEvent", "_TraceEventByName", "OpenEventLog", "CloseEventLog"))
+        native_names.update(("CreateNewWindow", "CreateWindowFromCollection", "StoreWindowIntoCollection", "ShowSheetWindow", "HideSheetWindow", "RegisterWindowDefinition", "ProcessHICommand", "CreateStandardWindowMenu", "WindowPathSelect", "ResizeWindow", "CreateCustomWindow", "ReshapeCustomWindow", "NewColorDialog", "AutoSizeDialog", "MoveDialogItem", "SizeDialogItem", "GetSystemFont", "GetControlBounds"))
         native_names.update(
             (
                 "BlockMoveUncached",
@@ -16254,6 +16511,9 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
         native_names.update(("ICStart", "ICStop"))
         native_names.add("DelegateComponentCall")
         native_names.update(MP_SYNC_FUNCTIONS)
+        native_names.update(("GetSCSIDiskModeAddress", "SetSCSIDiskModeAddress", "GetSoundMixerState", "SetSoundMixerState"))
+        native_names.update(("HardDiskQInstall", "HardDiskQRemove", "PMgrStateQInstall", "PMgrStateQRemove"))
+        native_names.update(("PMSelectorCount", "GetWUTime", "SetWUTime", "DisableWUTime"))
         native_names.update(
             (
                 "HRGetHTMLRenderingLibVersion",
@@ -16443,6 +16703,7 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
                         "DisposePort",
                         "IsValidPort",
                         "QDRegionToRects",
+                        "QDGetDirtyRegion",
                         "GetPortPrintingReference",
                         "SetPortPrintingReference",
                         "NewGWorldFromPtr",
@@ -16566,6 +16827,11 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
                         "GetThemeButtonBackgroundBounds",
                         "GetThemeButtonContentBounds",
                         "GetThemeButtonRegion",
+                        "DrawThemeButton",
+                        "DrawThemeTab",
+                        "DrawThemeTrack",
+                        "DrawThemeTrackTickMarks",
+                        "DrawThemeScrollBarArrows",
                         "GetThemeTabRegion",
                         "GetThemeStandaloneGrowBoxBounds",
                         "GetThemeTrackBounds",

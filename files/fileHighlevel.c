@@ -200,14 +200,11 @@ PRIVATE void create_temp_name(Str63 name, int i)
 
 P2(PUBLIC pascal trap, OSErr, FSpExchangeFiles, FSSpecPtr, src, FSSpecPtr, dst)
 {
-    OSErr retval;
+    OSErr retval = ROMlib_hfs_exchange_specs(src, dst);
+    if (retval != wrgVolTypErr)
+        return retval;
 
-    warning_unimplemented("poorly implemented");
-    if (src->vRefNum != dst->vRefNum)
-        retval = diffVolErr;
-    else if (ROMlib_creator != TICK("PAUP") || src->parID != dst->parID)
-        retval = wrgVolTypeErr;
-    else {
+    if (ROMlib_creator == TICK("PAUP") && src->parID == dst->parID) {
         /* Evil hack to get PAUP to work -- doesn't bother adjusting FCBs */
         FSSpec tmp_spec;
         int i;

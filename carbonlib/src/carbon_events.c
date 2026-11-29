@@ -2305,14 +2305,146 @@ static int window_modality(const ROMlib_carbon_reference* ref, ROMlib_carbon_ppc
     return result_word(call, status);
 }
 
+static int event_reference_layout(const ROMlib_carbon_reference* ref, uint32_t offset)
+{
+    return ref->code_offset == offset && ref->code_size == 0xb8fb4 && ref->toc &&
+           ref->toc_offset == 0x2f78 && ref->toc_size == 0x10f0c;
+}
+
+int ROMlib_carbon_process_hi_command(ROMlib_carbon_ppc_frame* call)
+{
+    enum { event_not_handled = -9874 };
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_reference_function("CarbonLib", "ProcessHICommand", &ref))
+        return 0;
+    if (!event_reference_layout(&ref, 0x3fce4))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    const uint32_t command = call->words[0];
+    const bool accessible = command && ROMlib_carbon_try_guest_memory(command, 14, false);
+    uint32_t flags;
+    if (!accessible)
+        return result_word(call, event_not_handled);
+    if (!cfp_get(command, &flags))
+        return 0;
+    uint32_t valid;
+    if (!cfp_private(&ref, 0x3fb00, &command, 1, &valid))
+        return 0;
+    if (!valid)
+        return result_word(call, event_not_handled);
+
+    _Alignas(8) uint32_t encoded_event = 0;
+    uint32_t entry;
+    memcpy(&entry, ref.function, sizeof entry);
+    const uint32_t code = CL(entry) - ref.code_offset;
+    _Alignas(16) uint32_t vector[2] = {CL(code + 0xb3288), CL(US_TO_SYN68K(ref.toc))};
+    ROMlib_carbon_ppc_frame event_call = *call;
+    if (!ROMlib_carbon_invoke_frame(vector, &event_call))
+        return 0;
+    /* GetCurrentEventTime returns in f1. CreateEvent consumes that same
+       register and leaves its two argument slots reserved in the GPRs. */
+    vector[0] = CL(code + 0xb32d0);
+    const uint32_t create[] = {0, TICK("cmds"), 1, 0, 0, 0, US_TO_SYN68K(&encoded_event), 0};
+    memcpy(event_call.words, create, sizeof create);
+    if (!ROMlib_carbon_invoke_frame(vector, &event_call))
+        return 0;
+    uint32_t status = event_call.words[0];
+    if (status)
+        return result_word(call, status);
+
+    const uint32_t event = CL(encoded_event);
+    const uint32_t parameter[] = {event, TICK("----"), TICK("hcmd"), 14, command};
+    int ok = cfp_private(&ref, 0xb3480, parameter, NELEM(parameter), NULL);
+    status = event_not_handled;
+    if (ok && (flags & 1)) {
+        uint32_t menu, target;
+        ok = cfp_get(command + 8, &menu) && cfp_private(&ref, 0xb3558, &menu, 1, &target);
+        if (ok && target) {
+            const uint32_t dispatch[] = {event, target, 1};
+            ok = cfp_private(&ref, 0x46bb8, dispatch, NELEM(dispatch), &status);
+        }
+    }
+    if (ok && (int32_t)status == event_not_handled) {
+        uint32_t target;
+        ok = cfp_private(&ref, 0xb3588, NULL, 0, &target);
+        const uint32_t dispatch[] = {event, ok ? target : 0};
+        ok = ok && cfp_private(&ref, 0xb35e8, dispatch, NELEM(dispatch), &status);
+    }
+    const int released = cfp_private(&ref, 0xb33f0, &event, 1, NULL);
+    return ok && released && result_word(call, status);
+}
+
+int ROMlib_carbon_event_trace(const char* name, uint32_t offset, ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_reference_function("CarbonLib", name, &ref))
+        return 0;
+    if (!event_reference_layout(&ref, offset))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    switch (offset) {
+    case 0x408ec: { /* _SetEventTraceEnabled */
+        const uint32_t address = cfp_toc(&ref, (uint32_t)-0xd60);
+        Byte* enabled = address ? ROMlib_carbon_try_guest_memory(address, 1, true) : NULL;
+        if (!enabled)
+            return 0;
+        *enabled = (Byte)call->words[0];
+        return cfp_private(&ref, *enabled ? 0x3cd9c : 0x3d08c, NULL, 0, NULL);
+    }
+    case 0x40af0: /* _TraceEvent */
+        return cfp_private(&ref, (Byte)call->words[2] ? 0x40938 : 0x40a48, call->words, 2, NULL);
+    case 0x40b08: { /* _TraceEventByName */
+        if (!call->words[0])
+            return 1;
+        _Alignas(256) Byte text[256] = {0};
+        const uint32_t address = US_TO_SYN68K(text);
+        const uint32_t convert[] = {call->words[0], address, sizeof text, 0x600};
+        uint32_t converted;
+        if (!cfp_private(&ref, 0xb6d38, convert, NELEM(convert), &converted))
+            return 0;
+        if (!converted)
+            return 1;
+        _Alignas(8) uint32_t spec[2] = {0};
+        const uint32_t parse[] = {address, US_TO_SYN68K(spec)};
+        if (!cfp_private(&ref, 0x3b2a8, parse, NELEM(parse), &converted))
+            return 0;
+        if (!converted)
+            return 1;
+        const uint32_t args[] = {CL(spec[0]), CL(spec[1])};
+        return cfp_private(&ref, (Byte)call->words[1] ? 0x40938 : 0x40a48, args, NELEM(args), NULL);
+    }
+    case 0x40ba8: { /* OpenEventLog */
+        const uint32_t path = cfp_toc(&ref, (uint32_t)-0x1a0);
+        const uint32_t slot = cfp_toc(&ref, (uint32_t)-0xdd4);
+        uint32_t file;
+        if (!path || !slot || !cfp_get(slot, &file))
+            return 0;
+        if (file)
+            return result_word(call, file);
+        const uint32_t args[] = {path, path + 0xa};
+        return cfp_private(&ref, 0xb5820, args, NELEM(args), &file) && cfp_write(slot, file) && result_word(call, file);
+    }
+    case 0x40bdc: { /* CloseEventLog */
+        const uint32_t slot = cfp_toc(&ref, (uint32_t)-0xdd4);
+        uint32_t file, status = 0;
+        if (!slot || !cfp_get(slot, &file))
+            return 0;
+        if (file && !cfp_private(&ref, 0xb5838, &file, 1, &status))
+            return 0;
+        return cfp_write(slot, 0) && result_word(call, status);
+    }
+    default:
+        return 0;
+    }
+}
+
 int ROMlib_carbon_event_access(const char* name, uint32_t offset, enum carbon_event_operation operation, int field,
                                ROMlib_carbon_ppc_frame* call)
 {
     ROMlib_carbon_reference ref;
     if (!ROMlib_carbon_reference_function("CarbonLib", name, &ref))
         return 0;
-    if (ref.code_offset != offset || ref.code_size != 0xb8fb4 || !ref.toc || ref.toc_offset != 0x2f78 ||
-        ref.toc_size != 0x10f0c)
+    if (!event_reference_layout(&ref, offset))
         return ROMlib_carbon_invoke_frame(ref.function, call);
 
     uint32_t result;

@@ -33,6 +33,46 @@
         return ROMlib_carbon_fs_ref_parameter_block(call, operation, 1); \
     }
 
+static int carbon_fs_FSExchangeObjects(ROMlib_carbon_ppc_frame* call)
+{
+    return ROMlib_carbon_exchange_files(call, true);
+}
+
+static int carbon_fs_FSpExchangeFiles(ROMlib_carbon_ppc_frame* call)
+{
+    return ROMlib_carbon_exchange_files(call, false);
+}
+
+static int carbon_fs_exchange_pb(ROMlib_carbon_ppc_frame* call, bool asynchronous)
+{
+    const uint32_t address = call->words[0];
+    if (!address || !ROMlib_carbon_try_guest_memory(address, sizeof(FIDParam), true)) {
+        call->words[0] = paramErr;
+        return 1;
+    }
+    return ROMlib_carbon_file_trap(asynchronous ? 0xa660 : 0xa260, 0x17, address, call->words);
+}
+
+static int carbon_fs_PBExchangeFilesSync(ROMlib_carbon_ppc_frame* call)
+{
+    return carbon_fs_exchange_pb(call, false);
+}
+
+static int carbon_fs_PBExchangeFilesAsync(ROMlib_carbon_ppc_frame* call)
+{
+    return carbon_fs_exchange_pb(call, true);
+}
+
+static int carbon_fs_PBExchangeObjectsSync(ROMlib_carbon_ppc_frame* call)
+{
+    return ROMlib_carbon_exchange_objects_pb(call, false);
+}
+
+static int carbon_fs_PBExchangeObjectsAsync(ROMlib_carbon_ppc_frame* call)
+{
+    return ROMlib_carbon_exchange_objects_pb(call, true);
+}
+
 CARBON_FS(FSpMakeFSRef, carbon_fs_make_ref_from_spec)
 CARBON_FS(FSPathMakeRef, carbon_fs_path_make_ref)
 CARBON_FS(FSRefMakePath, carbon_fs_ref_make_path)

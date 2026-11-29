@@ -1785,6 +1785,93 @@ def event_sections(probe):
             probe.call("ReleaseEvent", [event], side=side)
             probe.call("ReleaseEvent", [other], side=1 - side)
 
+    def hi_command_delivery():
+        if probe.original_only:
+            return
+        event_spec = probe.far_raw(struct.pack(">4sI", b"cmds", 1))
+        command = probe.far_raw(struct.pack(">I4sIH", 0, b"rmtc", 0, 0))
+        routine = probe.far_raw(bytes(8))
+        p.routines.append(
+            (
+                routine[1],
+                [
+                    0x7C0802A6, 0x90010008, 0x9421FFC0, 0x90410014,
+                    0x90850004, 0x7C832378, 0x81850000,
+                    0x800C0000, 0x804C0004, 0x7C0903A6, 0x4E800421,
+                    0x80410014, 0x38600000, 0x38210040,
+                    0x80010008, 0x7C0803A6, 0x4E800020,
+                ],
+            )
+        )
+        context = scratch + 64
+        save_import("RetainEvent", context)
+        probe.used.add("RetainEvent")
+        p.emit(0x38600000, 0x907E0000 | (context + 4))
+        probe.call("GetApplicationEventTarget")
+        p.nonzero("resolve the application event target for ProcessHICommand")
+        save_word(scratch + 12)
+        probe.call("NewEventHandlerUPP", [routine])
+        p.nonzero("create an application command handler")
+        save_word(scratch + 24)
+        handler = probe.slot(scratch + 20)
+        upp = probe.slot(scratch + 24)
+        require(
+            "InstallEventHandler",
+            [probe.slot(scratch + 12), upp, 1, event_spec, probe.ptr(context), probe.ptr(scratch + 20)],
+        )
+        require("ProcessHICommand", [command])
+        p.emit(0x807E0000 | (context + 4))
+        p.nonzero("ProcessHICommand dispatches to the installed application handler")
+        event = probe.slot(context + 4)
+        parameter = int.from_bytes(b"----", "big")
+        parameter_type = int.from_bytes(b"hcmd", "big")
+        result = probe.ptr(scratch + 112)
+        require("GetEventParameter", [event, parameter, parameter_type, 0, 14, 0, result])
+        p.emit(0x807E0000 | (scratch + 116))
+        p.expect(int.from_bytes(b"rmtc", "big"), "the command event preserves its four-character command ID")
+        probe.call("ReleaseEvent", [event])
+        require("RemoveEventHandler", [handler])
+        probe.call("DisposeEventHandlerUPP", [upp])
+
+    def event_trace_selection():
+        if probe.original_only:
+            return
+        event_class = int.from_bytes(b"rmtt", "big")
+        event_kind = 0x11223344
+        count_slot = scratch + 96
+        enabled_slot = scratch + 100
+
+        def load_trace_global(toc_offset, register=3):
+            symbol = probe.names.index("_TraceEvent")
+            probe.load_oracle_vector(symbol, 12)
+            p.emit(0x818C0004, 0x818C0000 | toc_offset)
+            p.emit(0x800C0000 | (register << 21))
+
+        load_trace_global(0xF220)
+        save_word(count_slot)
+        probe.call("_TraceEvent", [event_class, event_kind, 1])
+        load_trace_global(0xF220)
+        p.emit(0x809E0000 | count_slot, 0x38840001)
+        p.equal("event tracing adds the new class and kind")
+
+        probe.call("_TraceEvent", [event_class, event_kind, 1])
+        load_trace_global(0xF220)
+        p.emit(0x809E0000 | count_slot, 0x38840001)
+        p.equal("repeating the trace selection does not duplicate it")
+        probe.call("_TraceEvent", [event_class, event_kind, 0])
+        load_trace_global(0xF220)
+        p.emit(0x809E0000 | count_slot)
+        p.equal("removing the trace selection restores the original count")
+
+        probe.load_oracle_vector(probe.names.index("_SetEventTraceEnabled"), 12)
+        p.emit(0x818C0004, 0x818CF2A0, 0x886C0000)
+        save_word(enabled_slot)
+        probe.call("_SetEventTraceEnabled", [1])
+        probe.load_oracle_vector(probe.names.index("_SetEventTraceEnabled"), 12)
+        p.emit(0x818C0004, 0x818CF2A0, 0x886C0000)
+        p.expect(1, "enabling event tracing updates the shared flag")
+        probe.call("_SetEventTraceEnabled", [probe.slot(enabled_slot)])
+
     def application_loops():
         if probe.original_only:
             return
@@ -2029,6 +2116,8 @@ def event_sections(probe):
     probe.section("Carbon classic event wait and delegate bookkeeping", classic_wait)
     probe.section("Carbon event conversion, masks and classic dispatch", classic_conversion)
     probe.section("Carbon event targets and handler chains", handlers)
+    probe.section("Carbon command event delivery", hi_command_delivery)
+    probe.section("Carbon event trace selection", event_trace_selection)
     probe.section("Carbon event loop timers", timers)
     probe.section("Carbon application event-loop dispatch and exit", application_loops)
     probe.section("Carbon application-modal loops and window modality", modal_windows)

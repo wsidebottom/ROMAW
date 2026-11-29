@@ -16,6 +16,7 @@
 ===================================================================+*/
 
 #include "fs_refs.h"
+#include "cf_batch.h"
 #include "rsys/ecf.h"
 #include "rsys/file.h"
 #include "rsys/hfs.h"
@@ -1850,6 +1851,117 @@ int ROMlib_carbon_fs_ref_parameter_block(ROMlib_carbon_ppc_frame* call, enum car
     }
     carbon_catalog_pb* block = fs_memory(address, sizeof *block, 1);
     return block ? dispatch_catalog(call, operation, asynchronous, block, address) : fs_result(call, paramErr);
+}
+
+int ROMlib_carbon_exchange_objects_pb(ROMlib_carbon_ppc_frame* call, bool asynchronous)
+{
+    const uint32_t address = call->words[0];
+    carbon_catalog_pb* block = fs_memory(address, sizeof *block, 1);
+    if (!block)
+        return fs_result(call, paramErr);
+
+    const uint32_t source = CL(block->ref), destination = CL(block->parent);
+    const carbon_file_ref* first = fs_memory(source, sizeof *first, 0);
+    const carbon_file_ref* second = fs_memory(destination, sizeof *second, 0);
+    if (!first || !second)
+        return fs_result(call, ROMlib_file_complete(block, asynchronous, fsref_bad));
+    if (first->stamp != CL((uint32_t)fsref_stamp) && second->stamp != CL((uint32_t)fsref_stamp))
+        return ROMlib_carbon_file_trap(asynchronous ? 0xa660 : 0xa260, 0x75, address, call->words);
+
+    ROMlib_carbon_ppc_frame exchange = *call;
+    exchange.words[0] = source;
+    exchange.words[1] = destination;
+    if (!ROMlib_carbon_exchange_files(&exchange, true))
+        return 0;
+    return fs_result(call, ROMlib_file_complete(block, asynchronous, (OSErr)exchange.words[0]));
+}
+
+int ROMlib_carbon_exchange_files(ROMlib_carbon_ppc_frame* call, bool objects)
+{
+    const char* name = objects ? "FSExchangeObjects" : "FSpExchangeFiles";
+    const uint32_t offset = objects ? 0xa7f98 : 0x31fec;
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_reference_function("CarbonLib", name, &ref))
+        return 0;
+    if (ref.code_offset != offset || ref.code_size != 0xb8fb4 || !ref.toc ||
+        ref.toc_offset != 0x2f78 || ref.toc_size != 0x10f0c)
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    const size_t extent = objects ? 80 : sizeof(FSSpec);
+    const uint32_t source = call->words[0], destination = call->words[1];
+    const void* first = source ? ROMlib_carbon_try_guest_memory(source, extent, false) : NULL;
+    const void* second = destination ? ROMlib_carbon_try_guest_memory(destination, extent, false) : NULL;
+    if (!first || !second) {
+        call->words[0] = paramErr;
+        return 1;
+    }
+
+    _Alignas(128) Byte record[96] = {0};
+    _Alignas(128) carbon_file_ref converted[2] = {0};
+    if (objects) {
+        const carbon_file_ref* native[] = {first, second};
+        if (native[0]->stamp == CL((uint32_t)fsref_stamp) && native[1]->stamp == CL((uint32_t)fsref_stamp)) {
+            _Alignas(128) FSSpec specs[2];
+            OSErr status = read_catalog(native[0], 0, NULL, NULL, &specs[0], NULL);
+            if (!status)
+                status = read_catalog(native[1], 0, NULL, NULL, &specs[1], NULL);
+            if (status)
+                return fs_result(call, status);
+            status = ROMlib_hfs_exchange_specs(&specs[0], &specs[1]);
+            if (status != wrgVolTypErr && status != paramErr)
+                return fs_result(call, status);
+        }
+        uint32_t operands[] = {source, destination};
+        ROMlib_carbon_reference make_ref;
+        for (unsigned i = 0; i < NELEM(native); ++i) {
+            if (native[i]->stamp != CL((uint32_t)fsref_stamp))
+                continue;
+            _Alignas(128) FSSpec spec;
+            const OSErr error = read_catalog(native[i], 0, NULL, NULL, &spec, NULL);
+            if (error)
+                return fs_result(call, error);
+            if (!ROMlib_carbon_reference_function("CarbonLib", "FSpMakeFSRef", &make_ref))
+                return 0;
+            operands[i] = US_TO_SYN68K(&converted[i]);
+            ROMlib_carbon_ppc_frame make = {.words = {US_TO_SYN68K(&spec), operands[i]}, .stack = call->stack};
+            if (!ROMlib_carbon_invoke_frame(make_ref.function, &make))
+                return 0;
+            if ((int16_t)make.words[0])
+                return fs_result(call, (int16_t)make.words[0]);
+        }
+        const uint32_t from = CL(operands[0]), to = CL(operands[1]);
+        memcpy(record + 28, &from, sizeof from);
+        memcpy(record + 56, &to, sizeof to);
+    }
+    else {
+        const FSSpec* from = first;
+        const FSSpec* to = second;
+        const OSErr result = ROMlib_hfs_exchange_specs(from, to);
+        if (result != wrgVolTypErr && result != paramErr)
+            return fs_result(call, result);
+        if (from->vRefNum != to->vRefNum) {
+            call->words[0] = diffVolErr;
+            return 1;
+        }
+        if (from->name[0] > 63 || to->name[0] > 63) {
+            call->words[0] = paramErr;
+            return 1;
+        }
+        const uint32_t from_name = CL(source + offsetof(FSSpec, name));
+        const uint32_t to_name = CL(destination + offsetof(FSSpec, name));
+        memcpy(record + 18, &from_name, sizeof from_name);
+        memcpy(record + 22, &from->vRefNum, sizeof from->vRefNum);
+        memcpy(record + 28, &to_name, sizeof to_name);
+        memcpy(record + 36, &to->parID, sizeof to->parID);
+        memcpy(record + 48, &from->parID, sizeof from->parID);
+    }
+
+    const uint32_t parameter_block = US_TO_SYN68K(record);
+    uint32_t status;
+    if (!cfp_private(&ref, objects ? 0xb5d48 : 0xb5c88, &parameter_block, 1, &status))
+        return 0;
+    call->words[0] = (int32_t)(int16_t)status;
+    return 1;
 }
 
 int ROMlib_carbon_fs_ref(ROMlib_carbon_ppc_frame* call, enum carbon_fs_operation operation)

@@ -3238,6 +3238,8 @@ static struct {
     uint8 sleep_timeout;
     uint8 disk_timeout;
     uint8 dim_timeout;
+    uint8 scsi_disk_mode_address;
+    uint8 sound_mixer_sources;
     BOOLEAN automatic_sleep_disabled;
     BOOLEAN spindown_disabled;
     BOOLEAN dimming_disabled;
@@ -3258,13 +3260,16 @@ STUB(IMVI_IdleUpdate)
     RTS();
 }
 
-static int16 power_timer_preference(power_timer_preference_t* timer, syn68k_addr_t record, bool setting)
+static int16 power_timer_preference(power_timer_preference_t* timer, syn68k_addr_t record, bool setting, bool* changed)
 {
-    if (!record)
+    if (!record || !syn68k_memory_span(record, 6))
         return paramErr;
     if (setting) {
-        timer->time = READUL(record);
-        timer->enabled = READUB(record + 4) != 0;
+        const uint32 time = READUL(record);
+        const bool enabled = READUB(record + 4) != 0;
+        *changed = timer->time != time || (timer->enabled != 0) != enabled;
+        timer->time = time;
+        timer->enabled = enabled;
     }
     else {
         WRITEUL(record, timer->time);
@@ -3273,10 +3278,121 @@ static int16 power_timer_preference(power_timer_preference_t* timer, syn68k_addr
     return noErr;
 }
 
+static QHdr power_disk_queue;
+static QHdr power_state_queue;
+
+static bool power_queue_next(syn68k_addr_t address, unsigned extent, uint16 type, syn68k_addr_t* next)
+{
+    if (!address) {
+        *next = 0;
+        return true;
+    }
+    if ((address & 1) || !syn68k_memory_span(address, extent) || READUW(address + 4) != type)
+        return false;
+    *next = READUL(address);
+    return true;
+}
+
+static bool power_queue_layout(const QHdr* queue, unsigned extent, uint16 type, syn68k_addr_t* first,
+                               size_t* count)
+{
+    const QElemPtr head = PPR(queue->qHead);
+    const QElemPtr tail = PPR(queue->qTail);
+    *first = head ? US_TO_SYN68K(head) : 0;
+    *count = 0;
+    syn68k_addr_t slow = *first, fast = slow, last = 0;
+    while (slow) {
+        last = slow;
+        ++*count;
+        if (!power_queue_next(slow, extent, type, &slow) ||
+            !power_queue_next(fast, extent, type, &fast) ||
+            !power_queue_next(fast, extent, type, &fast) || (fast && fast == slow))
+            return false;
+    }
+    return last == (tail ? US_TO_SYN68K(tail) : 0);
+}
+
+static OSErr power_queue_change(QHdr* queue, syn68k_addr_t address, unsigned extent, uint16 type, bool install)
+{
+    syn68k_addr_t ignored;
+    size_t count;
+    if (!address || !power_queue_next(address, extent, type, &ignored) ||
+        !power_queue_layout(queue, extent, type, &ignored, &count))
+        return paramErr;
+
+    QElemPtr element = SYN68K_TO_US(address);
+    if (install) {
+        Enqueue(element, queue);
+        return noErr;
+    }
+    const OSErr error = Dequeue(element, queue);
+    if (error == noErr)
+        WRITEUL(address, 0);
+    return error;
+}
+
+enum {
+    power_sleep_timeout_changed = 1u << 0,
+    power_sleep_enable_changed = 1u << 1,
+    power_disk_timeout_changed = 1u << 2,
+    power_spindown_changed = 1u << 3,
+    power_dimming_timeout_changed = 1u << 4,
+    power_dimming_enable_changed = 1u << 5,
+    power_disk_address_changed = 1u << 6,
+    power_wakeup_timer_changed = 1u << 9,
+    power_startup_timer_changed = 1u << 10,
+};
+
+static void power_notify_state_changes(uint32 changes)
+{
+    syn68k_addr_t record;
+    size_t count;
+    if (!changes || !power_queue_layout(&power_state_queue, 20, 0x504d, &record, &count) || !count)
+        return;
+
+    /* Callbacks may add or remove queue records. Snapshot this delivery before invoking guest code. */
+    struct power_notification {
+        syn68k_addr_t record, procedure;
+        uint32 bits;
+    };
+    struct power_notification* pending = calloc(count, sizeof *pending);
+    if (!pending)
+        return;
+    size_t used = 0;
+    while (record) {
+        const uint32 bits = READUL(record + 8) & changes;
+        const syn68k_addr_t procedure = READUL(record + 12);
+        if (bits && procedure && syn68k_memory_span(procedure, 2))
+            pending[used++] = (struct power_notification){record, procedure, bits};
+        record = READUL(record);
+    }
+
+    const uint32 saved_result = EM_D0;
+    for (size_t i = 0; i < used; ++i) {
+        /* A previous callback may have unregistered and disposed a later UPP. */
+        if (i) {
+            if (!power_queue_layout(&power_state_queue, 20, 0x504d, &record, &count))
+                break;
+            while (record && record != pending[i].record)
+                record = READUL(record);
+            if (!record || READUL(record + 12) != pending[i].procedure)
+                continue;
+        }
+        CToPascalCall(SYN68K_TO_US(pending[i].procedure), (5 << 3) | (4 << 6),
+                      SYN68K_TO_US(pending[i].record), pending[i].bits);
+    }
+    EM_D0 = saved_result;
+    free(pending);
+}
+
 STUB(PowerDispatch)
 {
     const uint8 argument = EM_D0 >> 16;
+    uint32 changes = 0;
     switch ((uint16)EM_D0) {
+    case 0x00: /* PMSelectorCount reports the last supported selector before the first gap. */
+        EM_D0 = 0x05;
+        break;
     case 0x01: /* PMFeatures: fixed-clock desktop board, with no portable power hardware. */
     case 0x0c: /* GetScaledBatteryInfo: empty flag, warning and level bytes. */
     case 0x0e: /* GetIntModemInfo: no modem or modem state flags. */
@@ -3298,43 +3414,81 @@ STUB(PowerDispatch)
         EM_D0 = power_preferences.sleep_timeout;
         break;
     case 0x03: /* SetSleepTimeout */
+        if (power_preferences.sleep_timeout != (argument))
+            changes = power_sleep_timeout_changed;
         power_preferences.sleep_timeout = argument;
         break;
     case 0x04: /* GetHardDiskTimeout */
         EM_D0 = power_preferences.disk_timeout;
         break;
     case 0x05: /* SetHardDiskTimeout */
+        if (power_preferences.disk_timeout != (argument))
+            changes = power_disk_timeout_changed;
         power_preferences.disk_timeout = argument;
         break;
     case 0x08: /* IsSpindownDisabled */
         EM_D0 = power_preferences.spindown_disabled;
         break;
     case 0x09: /* SetSpindownDisable */
+        if (power_preferences.spindown_disabled != (argument != 0))
+            changes = power_spindown_changed;
         power_preferences.spindown_disabled = argument != 0;
         break;
+    case 0x0a: /* HardDiskQInstall */
+    case 0x0b: /* HardDiskQRemove */
+        EM_D0 = power_queue_change(&power_disk_queue, EM_A0, 16, 0x4844, (uint16)EM_D0 == 0x0a);
+        break;
     case 0x0d: /* AutoSleepControl */
+        if (power_preferences.automatic_sleep_disabled != (argument == 0))
+            changes = power_sleep_enable_changed;
         power_preferences.automatic_sleep_disabled = argument == 0;
         break;
+    case 0x14: /* GetSCSIDiskModeAddress */
+        EM_D0 = power_preferences.scsi_disk_mode_address;
+        break;
+    case 0x15: { /* SetSCSIDiskModeAddress */
+        const uint16 target = EM_D0 >> 16;
+        if (target <= 7 && target != power_preferences.scsi_disk_mode_address) {
+            changes = power_disk_address_changed;
+            power_preferences.scsi_disk_mode_address = target;
+        }
+        break;
+    }
     case 0x16: /* GetWakeupTimer */
-    case 0x17: /* SetWakeupTimer */
-        EM_D0 = power_timer_preference(&power_preferences.wakeup_timer, EM_A0, (uint16)EM_D0 == 0x17);
+    case 0x17: { /* SetWakeupTimer */
+        bool changed = false;
+        EM_D0 = power_timer_preference(&power_preferences.wakeup_timer, EM_A0, (uint16)EM_D0 == 0x17, &changed);
+        if (changed)
+            changes = power_wakeup_timer_changed;
         break;
+    }
     case 0x26: /* GetStartupTimer */
-    case 0x27: /* SetStartupTimer */
-        EM_D0 = power_timer_preference(&power_preferences.startup_timer, EM_A0, (uint16)EM_D0 == 0x27);
+    case 0x27: { /* SetStartupTimer */
+        bool changed = false;
+        EM_D0 = power_timer_preference(&power_preferences.startup_timer, EM_A0, (uint16)EM_D0 == 0x27, &changed);
+        if (changed)
+            changes = power_startup_timer_changed;
         break;
+    }
     case 0x1c: /* Unavailable BatteryTimeRec measurements are zero. */
-        if (EM_A0)
-            for (unsigned field = 0; field < 4; ++field)
-                WRITEUL(EM_A0 + field * sizeof(uint32), 0);
+        if (!EM_A0 || !syn68k_memory_span(EM_A0, 4 * sizeof(uint32))) {
+            EM_D0 = paramErr;
+            break;
+        }
+        for (unsigned field = 0; field < 4; ++field)
+            WRITEUL(EM_A0 + field * sizeof(uint32), 0);
         break;
     case 0x1d: /* GetDimmingTimeout */
         EM_D0 = power_preferences.dim_timeout;
         break;
     case 0x1e: /* SetDimmingTimeout */
+        if (power_preferences.dim_timeout != (argument))
+            changes = power_dimming_timeout_changed;
         power_preferences.dim_timeout = argument;
         break;
     case 0x1f: /* DimmingControl */
+        if (power_preferences.dimming_disabled != (argument == 0))
+            changes = power_dimming_enable_changed;
         power_preferences.dimming_disabled = argument == 0;
         break;
     case 0x20: /* IsDimmingControlDisabled */
@@ -3342,6 +3496,10 @@ STUB(PowerDispatch)
         break;
     case 0x21: /* IsAutoSlpControlDisabled */
         EM_D0 = power_preferences.automatic_sleep_disabled;
+        break;
+    case 0x22: /* PMgrStateQInstall */
+    case 0x23: /* PMgrStateQRemove */
+        EM_D0 = power_queue_change(&power_state_queue, EM_A0, 20, 0x504d, (uint16)EM_D0 == 0x22);
         break;
     case 0x24: {
         const unsigned activity = argument;
@@ -3355,13 +3513,28 @@ STUB(PowerDispatch)
     }
     case 0x28: {
         /* ActivityInfo contains a short followed by a two-byte-aligned long. */
-        const unsigned activity = EM_A0 ? READUW(EM_A0) : ROMlib_power_activity_count;
+        const unsigned activity = EM_A0 && syn68k_memory_span(EM_A0, 6) ? READUW(EM_A0) : ROMlib_power_activity_count;
         if (activity < ROMlib_power_activity_count) {
             WRITEUL(EM_A0 + 2, ROMlib_power_last_activity(activity));
             EM_D0 = noErr;
         }
         else
             EM_D0 = paramErr;
+        break;
+    }
+    case 0x29: /* GetSoundMixerState */
+    case 0x2a: { /* SetSoundMixerState */
+        const bool setting = (uint16)EM_D0 == 0x2a;
+        if (!EM_A0 || !syn68k_memory_span(EM_A0, 1)) {
+            EM_D0 = paramErr;
+            break;
+        }
+        /* Power.h defines one bit per expansion sound input in this byte. */
+        if (setting)
+            power_preferences.sound_mixer_sources = READUB(EM_A0) & 0x0f;
+        else
+            WRITEUB(EM_A0, power_preferences.sound_mixer_sources);
+        EM_D0 = noErr;
         break;
     }
     case 0x2b: /* GetDimSuspendState */
@@ -3374,6 +3547,7 @@ STUB(PowerDispatch)
         EM_D0 = power_unimplemented;
         break;
     }
+    power_notify_state_changes(changes);
     ADJUST_CC_BASED_ON_D0();
     RTS();
 }

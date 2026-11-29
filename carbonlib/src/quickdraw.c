@@ -58,6 +58,18 @@ void ROMlib_carbon_set_qd_error(INTEGER error)
     QDErr_H = CW(error);
 }
 
+int ROMlib_carbon_get_dirty_region(ROMlib_carbon_ppc_frame* call)
+{
+    RgnHandle region = ROMlib_carbon_try_guest_memory(call->words[1], sizeof *region, 1);
+    if (!region || !HandleZone((Handle)region))
+        return 0;
+
+    /* CarbonLib 1.4 clears the output region because QuickDraw ports are unbuffered. */
+    SetEmptyRgn(region);
+    call->words[0] = (uint32_t)-4;
+    return 1;
+}
+
 int ROMlib_carbon_convert_region_handle(ROMlib_carbon_ppc_frame* call)
 {
     const uint32_t input = call->words[0], output = call->words[1];

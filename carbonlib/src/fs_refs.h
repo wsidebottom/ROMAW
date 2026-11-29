@@ -62,6 +62,8 @@ enum carbon_fs_operation {
     carbon_fs_ref_make_path,
 };
 
+int ROMlib_carbon_exchange_objects_pb(ROMlib_carbon_ppc_frame* call, bool asynchronous);
+int ROMlib_carbon_exchange_files(ROMlib_carbon_ppc_frame* call, bool objects);
 int ROMlib_carbon_fs_ref(ROMlib_carbon_ppc_frame* call, enum carbon_fs_operation operation);
 int ROMlib_carbon_fs_ref_parameter_block(ROMlib_carbon_ppc_frame* call, enum carbon_fs_operation operation,
                                          int asynchronous);

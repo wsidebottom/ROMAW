@@ -17,9 +17,12 @@
 ===================================================================+*/
 
 #include "cf_batch.h"
+#include "rsys/cquick.h"
 #include "rsys/ctl.h"
 #include "rsys/itm.h"
+#include "rsys/mman.h"
 #include "rsys/wind.h"
+#include <stdlib.h>
 #include <string.h>
 
 WindowPtr ROMlib_carbon_dialog_window(DialogPtr dialog)
@@ -166,6 +169,137 @@ int ROMlib_carbon_move_dialog_item(ROMlib_carbon_ppc_frame* call)
 int ROMlib_carbon_size_dialog_item(ROMlib_carbon_ppc_frame* call)
 {
     return carbon_dialog_item_geometry(call, true);
+}
+
+typedef struct {
+    Rect bounds;
+    int16 index;
+    int16 growth;
+    int16 cumulative_growth;
+} carbon_dialog_layout_item;
+
+static int carbon_dialog_layout_order(const void* left, const void* right)
+{
+    const carbon_dialog_layout_item* a = left;
+    const carbon_dialog_layout_item* b = right;
+    return CW(a->bounds.bottom) - CW(b->bounds.bottom);
+}
+
+int ROMlib_carbon_auto_size_dialog(ROMlib_carbon_ppc_frame* call)
+{
+    DialogPtr dialog = carbon_managed_dialog(call->words[0]);
+    if (!dialog) {
+        uint32_t result = paramErr;
+        if (call->words[0] && !ROMlib_carbon_call_toolbox_vector(0x17a0, 0x3a8, 0x20d, call, &result))
+            return 0;
+        call->words[0] = (int16_t)result;
+        return 1;
+    }
+
+    const int count = CountDITL(dialog);
+    call->words[0] = noErr;
+    if (count <= 0)
+        return 1;
+    carbon_dialog_layout_item* items = calloc(count, sizeof *items);
+    if (!items) {
+        call->words[0] = memFullErr;
+        return 1;
+    }
+
+    HIDDEN_GrafPtr port;
+    C_GetPort(&port);
+    C_SetPort((GrafPtr)dialog);
+    int movable = 0, total_growth = 0;
+    OSErr error = noErr;
+    for (int i = 1; i <= count; ++i) {
+        INTEGER type = 0;
+        HIDDEN_Handle text = {0};
+        Rect bounds = {0};
+        C_GetDItem(dialog, i, &type, &text, &bounds);
+        const int width = CW(bounds.right) - CW(bounds.left);
+        const int height = CW(bounds.bottom) - CW(bounds.top);
+        if (CW(bounds.left) > 8192 || width < 0 || height < 0)
+            continue;
+        carbon_dialog_layout_item* item = &items[movable++];
+        *item = (carbon_dialog_layout_item){.bounds = bounds, .index = i};
+        Handle chars = PPR(text);
+        if ((CW(type) & 0x7f) != statText || !chars || !STARH(chars) || !width)
+            continue;
+        const Size length = GetHandleSize(chars);
+        if (length <= 0)
+            continue;
+        if (length > INT16_MAX) {
+            error = paramErr;
+            break;
+        }
+        const SignedByte state = HGetState(chars);
+        HLock(chars);
+        TEHandle measure = C_TENew(&bounds, &bounds);
+        if (!measure) {
+            HSetState(chars, state);
+            error = memFullErr;
+            break;
+        }
+        C_TESetText(STARH(chars), length, measure);
+        HSetState(chars, state);
+        const int extra = TE_N_LINES(measure) * TE_LINE_HEIGHT(measure) - height;
+        C_TEDispose(measure);
+        if (extra > INT16_MAX || (extra > 0 && total_growth > INT16_MAX - extra)) {
+            error = paramErr;
+            break;
+        }
+        if (extra > 0) {
+            item->growth = extra;
+            total_growth += extra;
+        }
+    }
+
+    const Rect port_bounds = PORT_RECT((GrafPtr)dialog);
+    const int width = CW(port_bounds.right) - CW(port_bounds.left);
+    const int height = CW(port_bounds.bottom) - CW(port_bounds.top);
+    if (total_growth && (height <= 0 || width <= 0 || width > INT16_MAX || height + total_growth > INT16_MAX))
+        error = paramErr;
+    for (int i = 0; !error && total_growth && i < movable; ++i)
+        if (CW(items[i].bounds.bottom) + total_growth > INT16_MAX)
+            error = paramErr;
+
+    if (!error && total_growth) {
+        qsort(items, movable, sizeof *items, carbon_dialog_layout_order);
+        int cumulative = 0;
+        for (int i = 0; i < movable; ++i) {
+            cumulative += items[i].growth;
+            items[i].cumulative_growth = cumulative;
+        }
+        const bool visible = WINDOW_VISIBLE(dialog);
+        if (visible)
+            C_HideWindow(dialog);
+        for (int i = 0; i < movable && !error; ++i) {
+            const carbon_dialog_layout_item* item = &items[i];
+            const int left = CW(item->bounds.left), top = CW(item->bounds.top);
+            int low = 0, high = i;
+            while (low < high) {
+                const int middle = low + (high - low) / 2;
+                if (CW(items[middle].bounds.bottom) <= top)
+                    low = middle + 1;
+                else
+                    high = middle;
+            }
+            const int shift = low ? items[low - 1].cumulative_growth : 0;
+            if (shift)
+                error = ROMlib_move_dialog_item(dialog, item->index, left, top + shift);
+            if (!error && item->growth)
+                error = ROMlib_size_dialog_item(dialog, item->index, CW(item->bounds.right) - left,
+                                               CW(item->bounds.bottom) - top + item->growth);
+        }
+        if (!error)
+            C_SizeWindow(dialog, width, height + total_growth, true);
+        if (visible)
+            C_ShowWindow(dialog);
+    }
+    C_SetPort(PPR(port));
+    free(items);
+    call->words[0] = error;
+    return 1;
 }
 
 static int dialog_memory_call(uint16_t trap_word, uint32_t info, uint32_t first, uint32_t second, uint32_t* result)

@@ -17,6 +17,7 @@ import hashlib
 from pathlib import Path
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -41,7 +42,7 @@ def probe():
     inferior = gdb.selected_inferior()
     volume = call("(void*)calloc(1,sizeof(FinderImageVolume))")
     entry = call("(void*)calloc(1,sizeof(FinderImageEntry))")
-    scratch = call("(void*)calloc(1,1024)")
+    scratch = call("(void*)calloc(1,65552)")
     check(f"ROMlib_finder_image_volume(0,(FinderImageVolume*){volume})", 1)
     reference = call(f"((FinderImageVolume*){volume})->reference")
     source = gdb.parse_and_eval(f"((FinderImageVolume*){volume})->source").string()
@@ -137,6 +138,98 @@ def probe():
     reference = call(f"((FinderImageVolume*){volume})->reference")
     print("Snapshot after remount", flush=True)
     assert [snapshot(2, "Document"), snapshot(tools), snapshot(2)] == after
+    if writable:
+        print("Verify HFS file exchange with an open fork", flush=True)
+        locations = ((2, "Document"), (tools, "Application"))
+
+        def read_forks(parent, name, sizes):
+            contents = []
+            for resource, size in enumerate(sizes):
+                if not size:
+                    contents.append(b"")
+                    continue
+                check(f'ROMlib_finder_image_open_fork({reference},{parent},"{name}",{resource},(short*){scratch})')
+                fork = call(f"*(short*){scratch}")
+                check(f"ROMlib_finder_image_read({fork},(void*){scratch+16},{size})")
+                contents.append(bytes(inferior.read_memory(scratch + 16, size)))
+                check(f"ROMlib_finder_image_close_fork({fork})")
+            return tuple(contents)
+
+        previous = [snapshot(parent, name) for parent, name in locations]
+        previous_forks = [
+            read_forks(parent, name, previous[index][1][3:])
+            for index, (parent, name) in enumerate(locations)
+        ]
+        assert previous_forks[0][0] and previous_forks[1][1]
+        specs = call("(void*)_NewPtr_flags(160,0,0)")
+        assert specs
+        def write_specs(entries):
+            for index, (parent, name) in enumerate(entries):
+                encoded = name.encode("mac_roman")
+                spec = struct.pack(">hI64s", reference, parent, bytes([len(encoded)]) + encoded)
+                inferior.write_memory(specs + 80 * index, spec)
+
+        write_specs(locations)
+        open_reference = specs + 72
+        check(f"C_FSpOpenDF((FSSpec*){specs},1,(short*){open_reference})")
+        fork = int.from_bytes(bytes(inferior.read_memory(open_reference, 2)), "big", signed=True)
+        assert fork > 0
+        check(f"C_FSpExchangeFiles((FSSpec*){specs},(FSSpec*){specs+80})")
+        check(f"ROMlib_finder_image_read({fork},(void*){scratch+16},{len(previous_forks[0][0])})")
+        assert bytes(inferior.read_memory(scratch + 16, len(previous_forks[0][0]))) == previous_forks[0][0]
+        fcb = call(f"(void*)ROMlib_refnumtofcbp({fork})")
+        assert fcb
+        id_address = call(f"(void*)&((filecontrolblock*){fcb})->fcbFlNum")
+        new_id = int.from_bytes(bytes(inferior.read_memory(id_address, 4)), "big")
+        assert new_id == previous[1][1][0], "An open refnum must follow its data to the other file"
+        check(f"ROMlib_finder_image_close_fork({fork})")
+        for index, (parent, name) in enumerate(locations):
+            info, metadata = snapshot(parent, name)
+            assert info == previous[index][0], "Exchange changed the catalog's Finder information"
+            assert metadata[:2] == previous[index][1][:2], "Exchange changed the catalog identity"
+            assert metadata[2:] == previous[1-index][1][2:], "Exchange did not swap fork sizes and modification date"
+            assert read_forks(parent, name, metadata[3:]) == previous_forks[1-index], "Exchange did not swap both forks"
+        print("Verify HFS exchange with unmatched overflow keys", flush=True)
+        names = ("Exchange source", "Exchange spacer", "Exchange target")
+        opened = []
+        for name in names:
+            inferior.write_memory(scratch, bytes(32))
+            check(f'ROMlib_finder_image_create({reference},2,"{name}",0,(void*){scratch},(unsigned int*){scratch+32})')
+            check(f'ROMlib_finder_image_open_fork({reference},2,"{name}",0,(short*){scratch})')
+            opened.append(call(f"*(short*){scratch}"))
+
+        fragments = []
+        for index in range(12):
+            data = bytes([index + 1]) * 4096
+            fragments.append(data)
+            inferior.write_memory(scratch + 16, data)
+            check(f"ROMlib_finder_image_write({opened[0]},(void*){scratch+16},4096)")
+            check(f"ROMlib_finder_image_write({opened[1]},(void*){scratch+16},4096)")
+        target_data = b"contiguous target"
+        inferior.write_memory(scratch + 16, target_data)
+        check(f"ROMlib_finder_image_write({opened[2]},(void*){scratch+16},{len(target_data)})")
+
+        source_fcb = call(f"(void*)ROMlib_refnumtofcbp({opened[0]})")
+        extent_address = call(f"(void*)&((filecontrolblock*){source_fcb})->fcbExtRec")
+        inline_extents = struct.unpack(">6H", bytes(inferior.read_memory(extent_address, 12)))
+        mounted = call(f"(void*)ROMlib_findvcb({reference},0,0,0)")
+        block_size_address = call(f"(void*)&((HVCB*){mounted})->vcbAlBlkSiz")
+        block_size = int.from_bytes(bytes(inferior.read_memory(block_size_address, 4)), "big")
+        overflow = sum(inline_extents[1::2]) * block_size < sum(map(len, fragments))
+        assert overflow, "Alternating writes must put the source into the overflow extent tree"
+        for fork in opened:
+            check(f"ROMlib_finder_image_close_fork({fork})")
+
+        pair = ((2, names[0]), (2, names[2]))
+        ids = [snapshot(parent, name)[1][0] for parent, name in pair]
+        write_specs(pair)
+        check(f"C_FSpExchangeFiles((FSSpec*){specs},(FSSpec*){specs+80})")
+        for index, (parent, name) in enumerate(pair):
+            _, metadata = snapshot(parent, name)
+            assert metadata[0] == ids[index], "Rekeying changed the catalog ID"
+            expected_data = target_data if index == 0 else b"".join(fragments)
+            assert read_forks(parent, name, metadata[3:])[0] == expected_data
+        check(f"ROMlib_finder_image_flush({reference})")
     check(f"ROMlib_finder_image_unmount({reference})")
     print("IMAGE_LAYOUT_WRITE_PASS")
 

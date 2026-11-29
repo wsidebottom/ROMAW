@@ -15,6 +15,8 @@
 #ifndef ROMAW_CARBON_APPEARANCE_STATE_H
 #define ROMAW_CARBON_APPEARANCE_STATE_H
 
+#include "EventMgr.h"
+#include "FileMgr.h"
 #include "MemoryMgr.h"
 #include "ResourceMgr.h"
 #include "cf_batch.h"
@@ -2289,6 +2291,323 @@ static void appearance_draw_menu_background(INTEGER depth, INTEGER flags, GDHand
     LineTo(right + 1, top + 1);
     draw_state_restore(&saved);
 }
+
+static int appearance_draw_method(uint32_t engine, uint32_t method_offset,
+                                  uint32_t* args, unsigned count, uint32_t* status)
+{
+    uint32_t methods, method;
+    if (!engine || !cfp_get(engine, &methods) || !methods ||
+        !cfp_get(methods + method_offset, &method) || !method)
+        return 0;
+    args[0] = engine;
+    return cfp_callback(method, args, count, status);
+}
+
+static int appearance_draw_active_method(ROMlib_carbon_ppc_frame* call, const ROMlib_carbon_reference* ref,
+                                         uint32_t method, unsigned count)
+{
+    uint32_t args[8] = {0}, engine, status;
+    memcpy(args + 1, call->words, count * sizeof args[0]);
+    if (!cfp_private(ref, 0x18eac, NULL, 0, &engine) ||
+        !appearance_draw_method(engine, method, args, count + 1, &status))
+        return 0;
+    if (status) {
+        uint32_t builtin;
+        if (!cfp_private(ref, 0x19024, NULL, 0, &builtin) ||
+            (builtin != engine && !appearance_draw_method(builtin, method, args, count + 1, &status)))
+            return 0;
+    }
+    return appearance_client_result(call, status);
+}
+
+static int carbon_DrawThemeProcessMenuHandle(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_load_reference("AppearanceLib", "DrawThemeProcessMenuHandle", &ref))
+        return 0;
+    if (!appearance_reference_layout(&ref, 0x263c))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+    if (!call->words[0])
+        return appearance_client_result(call, paramErr);
+    return appearance_draw_active_method(call, &ref, 0xf0, 2);
+}
+
+static int appearance_iterate_scenarios(const char* name, uint32_t offset, ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_load_reference("AppearanceLib", name, &ref))
+        return 0;
+    if (!appearance_reference_layout(&ref, offset))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+    if (!call->words[0])
+        return appearance_client_result(call, paramErr);
+
+    _Alignas(16) uint32_t directory = 0;
+    _Alignas(8) uint16_t volume = 0;
+    const uint32_t find[] = {(uint32_t)-32768, TICK("thme"), 0, US_TO_SYN68K(&volume), US_TO_SYN68K(&directory)};
+    uint32_t status, collection;
+    if (!cfp_private(&ref, 0x3bf58, find, NELEM(find), &status))
+        return 0;
+    if ((int16_t)status)
+        return appearance_client_result(call, (int16_t)status);
+    if (!cfp_private(&ref, 0x3c2b8, NULL, 0, &collection))
+        return 0;
+    if (!collection) {
+        return cfp_private(&ref, 0x3c7c8, NULL, 0, &status) &&
+               appearance_client_result(call, (int16_t)status);
+    }
+
+    _Alignas(128) CInfoPBRec catalog = {0};
+    _Alignas(256) Str255 leaf = {0};
+    const uint32_t query = US_TO_SYN68K(&catalog);
+    PP_ASSIGN(catalog.hFileInfo.ioNamePtr, (StringPtr)leaf);
+    catalog.hFileInfo.ioVRefNum = volume;
+    int ok = 1;
+    for (unsigned index = 1; ok && index <= INT16_MAX; ++index) {
+        catalog.hFileInfo.ioDirID = directory;
+        catalog.hFileInfo.ioFDirIndex = CW(index);
+        ok = cfp_private(&ref, 0x3c3d8, &query, 1, &status);
+        if (!ok || (int16_t)status)
+            break;
+
+        const uint32_t type = CL(catalog.hFileInfo.ioFlFndrInfo.fdType);
+        uint32_t recognized;
+        ok = cfp_private(&ref, 0x3898, &type, 1, &recognized);
+        if (!ok || (!(uint8_t)recognized && type != TICK("scen")))
+            continue;
+
+        _Alignas(128) FSSpec spec;
+        const uint32_t spec_address = US_TO_SYN68K(&spec);
+        const uint32_t make[] = {(int16_t)CW(volume), CL(directory), US_TO_SYN68K(leaf), spec_address};
+        ok = cfp_private(&ref, 0x3c1e0, make, NELEM(make), &status);
+        if (ok && !(int16_t)status) {
+            const uint32_t visit[] = {spec_address, collection, call->words[0], call->words[1]};
+            ok = cfp_private(&ref, 0x8814, visit, NELEM(visit), NULL);
+        }
+    }
+
+    const int disposed = cfp_private(&ref, 0x3c498, &collection, 1, NULL);
+    return ok && disposed && appearance_client_result(call, noErr);
+}
+
+static int carbon_DisplayThemeCreditDialog(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_load_reference("AppearanceLib", "DisplayThemeCreditDialog", &ref))
+        return 0;
+    if (!appearance_reference_layout(&ref, 0x5100))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    _Alignas(8) uint32_t previous_heap = 0;
+    const uint32_t heap = US_TO_SYN68K(&previous_heap);
+    if (!cfp_private(&ref, 0x3c8b8, &heap, 1, NULL))
+        return 0;
+
+    _Alignas(128) FSSpec spec = {0};
+    const uint32_t spec_address = US_TO_SYN68K(&spec);
+    uint32_t status = 0, previous_resource = 0, resource = UINT32_MAX, dialog = 0;
+    int ok = cfp_private(&ref, 0x18e48, &spec_address, 1, &status);
+    if (ok && !status) {
+        const uint32_t open[] = {spec_address, 1};
+        ok = cfp_private(&ref, 0x3c330, NULL, 0, &previous_resource) &&
+             cfp_private(&ref, 0x3c348, open, NELEM(open), &resource);
+        if (ok && (int16_t)resource == -1)
+            status = fnfErr;
+    }
+    if (ok && !status) {
+        const uint32_t template[] = {TICK("DLOG"), 128};
+        uint32_t handle;
+        ok = cfp_private(&ref, 0x3c360, template, NELEM(template), &handle);
+        if (ok && handle) {
+            const uint32_t open_dialog[] = {128, 0, UINT32_MAX};
+            ok = cfp_private(&ref, 0x3d8f0, open_dialog, NELEM(open_dialog), &dialog);
+        }
+        if (ok && !dialog)
+            status = -192;
+    }
+    if (ok && dialog) {
+        _Alignas(16) EventRecord event = {0};
+        _Alignas(8) uint32_t selected_dialog = CL(dialog);
+        _Alignas(8) uint16_t selected_item = 0;
+        const uint32_t record = US_TO_SYN68K(&event);
+        const uint32_t poll[] = {UINT16_MAX, record};
+        const uint32_t select[] = {record, US_TO_SYN68K(&selected_dialog), US_TO_SYN68K(&selected_item)};
+        while (ok) {
+            event.what = 0;
+            ok = cfp_private(&ref, 0x3d908, poll, NELEM(poll), NULL);
+            if (!ok || CW(event.what) == mouseDown || CW(event.what) == mouseUp)
+                break;
+            ok = cfp_private(&ref, 0x3d920, select, NELEM(select), NULL);
+        }
+    }
+    if (dialog) {
+        const int disposed = cfp_private(&ref, 0x3d938, &dialog, 1, NULL);
+        ok = ok && disposed;
+    }
+    if ((int16_t)resource != -1) {
+        const int closed = cfp_private(&ref, 0x3c3a8, &resource, 1, NULL);
+        const int restored = cfp_private(&ref, 0x3c3c0, &previous_resource, 1, NULL);
+        ok = ok && closed && restored;
+    }
+    const int finished = cfp_private(&ref, 0x3c948, &heap, 1, NULL);
+    return ok && finished && appearance_client_result(call, (int16_t)status);
+}
+
+static int carbon_IterateThemes(ROMlib_carbon_ppc_frame* call)
+{
+    return appearance_iterate_scenarios("IterateThemes", 0x7d30, call);
+}
+
+static int carbon_IterateThemeScenarios(ROMlib_carbon_ppc_frame* call)
+{
+    return appearance_iterate_scenarios("IterateThemeScenarios", 0x86b0, call);
+}
+
+static int appearance_draw_companion(ROMlib_carbon_ppc_frame* call, const char* name, uint32_t offset,
+                                     uint32_t method, unsigned count)
+{
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_load_reference("AppearanceLib", name, &ref))
+        return 0;
+    if (!appearance_reference_layout(&ref, offset))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    const uint32_t input = call->words[0];
+    const bool track = method == 0x64 || method == 0x94;
+    const unsigned extent = track ? 36 : sizeof(Rect);
+    const void* record = input ? ROMlib_carbon_try_guest_memory(input, extent, false) : NULL;
+    if (!record)
+        return appearance_client_result(call, paramErr);
+    uint32_t bounds = input + (track ? 2 : 0);
+    _Alignas(8) Rect damage;
+    bool always_draw = false;
+    if (method == 0xcc) {
+        const uint32_t current = call->words[2], previous = call->words[3];
+        const appearance_button_info* info = current
+            ? ROMlib_carbon_try_guest_memory(current, sizeof *info, false) : NULL;
+        if (!info || (previous && !ROMlib_carbon_try_guest_memory(previous, sizeof *info, false)))
+            return appearance_client_result(call, paramErr);
+        always_draw = (CW(info->adornment) & 5) != 0;
+    }
+    else if (method == 0xe0) {
+        Rect rectangle;
+        memcpy(&rectangle, record, sizeof rectangle);
+        if (EmptyRect(&rectangle) || (uint16_t)call->words[1] > 4 || (uint16_t)call->words[2] > 3)
+            return appearance_client_result(call, paramErr);
+    }
+    else if (method == 0x84 && call->words[4]) {
+        if (!ROMlib_carbon_try_guest_memory(call->words[4], sizeof(Rect), true))
+            return appearance_client_result(call, paramErr);
+        always_draw = true;
+    }
+
+    if (method == 0x94) {
+        const Byte* info = record;
+        uint16_t kind, attributes;
+        memcpy(&kind, info, sizeof kind);
+        memcpy(&attributes, info + 26, sizeof attributes);
+        memcpy(&damage, info + 2, sizeof damage);
+        const bool leading_edge = CW(kind) == 2 && info[30] == 1;
+        if (CW(attributes) & 1) {
+            const int16_t top = leading_edge ? CW(damage.top) - 9 : CW(damage.bottom) - 1;
+            damage.top = CW(top);
+            damage.bottom = CW(top + 8);
+        }
+        else {
+            const int16_t left = leading_edge ? CW(damage.left) - 9 : CW(damage.right) - 1;
+            damage.left = CW(left);
+            damage.right = CW(left + 8);
+        }
+        bounds = US_TO_SYN68K(&damage);
+    }
+
+    if (!always_draw) {
+        uint32_t necessary;
+        if (!cfp_private(&ref, 0x3d728, &bounds, 1, &necessary))
+            return 0;
+        if (!(uint8_t)necessary)
+            return appearance_client_result(call, noErr);
+    }
+
+    return appearance_draw_active_method(call, &ref, method, count);
+}
+
+#define CARBON_APPEARANCE_METHOD(name, offset, method, count)             \
+    static int carbon_##name(ROMlib_carbon_ppc_frame* call)                \
+    {                                                                     \
+        return appearance_draw_companion(call, #name, offset, method, count); \
+    }
+
+CARBON_APPEARANCE_METHOD(DrawThemeButton, 0x2ec8, 0xcc, 7)
+CARBON_APPEARANCE_METHOD(DrawThemeTab, 0x3430, 0xe0, 5)
+CARBON_APPEARANCE_METHOD(DrawThemeTrack, 0x38f0, 0x64, 4)
+CARBON_APPEARANCE_METHOD(DrawThemeTrackTickMarks, 0x3f2c, 0x94, 4)
+CARBON_APPEARANCE_METHOD(DrawThemeScrollBarArrows, 0x4514, 0x84, 5)
+
+#undef CARBON_APPEARANCE_METHOD
+
+static int appearance_draw_through_engine(ROMlib_carbon_ppc_frame* call, const char* name, uint32_t offset,
+                                          uint32_t slot_offset, unsigned name_offset, unsigned count,
+                                          unsigned state_index, unsigned short_arguments, unsigned byte_arguments)
+{
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_reference_function("CarbonLib", name, &ref))
+        return 0;
+    if (ref.code_offset != offset || ref.code_size != 0xb8fb4 || !ref.toc ||
+        ref.toc_offset != 0x2f78 || ref.toc_size != 0x10f0c)
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    const uint32_t slot = cfp_toc(&ref, slot_offset);
+    const uint32_t flag_address = cfp_toc(&ref, slot_offset + 4);
+    Byte* initialized = flag_address ? ROMlib_carbon_try_guest_memory(flag_address, 1, true) : NULL;
+    uint32_t delegate;
+    if (!slot || !initialized)
+        return 0;
+    if (*initialized) {
+        if (!cfp_get(slot, &delegate))
+            return 0;
+    }
+    else {
+        const uint32_t strings = cfp_toc(&ref, (uint32_t)-0x15c);
+        if (!strings)
+            return 0;
+        const uint32_t lookup[] = {strings, strings + name_offset};
+        if (!cfp_private(&ref, 0x55c5c, lookup, NELEM(lookup), &delegate) || !cfp_write(slot, delegate))
+            return 0;
+        *initialized = 1;
+    }
+    if (!delegate)
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    uint32_t args[8];
+    for (unsigned i = 0; i < count; ++i) {
+        args[i] = call->words[i];
+        if (short_arguments & (1u << i))
+            args[i] = (uint16_t)args[i];
+        if (byte_arguments & (1u << i))
+            args[i] = (uint8_t)args[i];
+    }
+    if (args[state_index] == 7 || args[state_index] == 8)
+        args[state_index] = 0;
+    uint32_t status;
+    return cfp_callback(delegate, args, count, &status) && appearance_client_result(call, status);
+}
+
+#define CARBON_THEME_DRAW(name, offset, slot, symbol, count, state, shorts, bytes)                 \
+    static int carbon_##name(ROMlib_carbon_ppc_frame* call)                                      \
+    {                                                                                            \
+        return appearance_draw_through_engine(call, #name, offset, slot, symbol, count, state, shorts, bytes); \
+    }
+
+CARBON_THEME_DRAW(DrawThemeMenuBarBackground, 0x54960, -0xb08, 0x19a, 3, 1, 0x02, 0)
+CARBON_THEME_DRAW(DrawThemeMenuTitle, 0x549ec, -0xb00, 0x1b6, 6, 2, 0x04, 0)
+CARBON_THEME_DRAW(DrawThemeWindowFrame, 0x54c74, -0xae0, 0x205, 7, 2, 0x01, 0)
+CARBON_THEME_DRAW(DrawThemeTitleBarWidget, 0x54d20, -0xad8, 0x21b, 6, 2, 0x21, 0)
+CARBON_THEME_DRAW(DrawThemeChasingArrows, 0x54f88, -0xab8, 0x27e, 5, 2, 0, 0)
+CARBON_THEME_DRAW(DrawThemeStandaloneGrowBox, 0x550c8, -0xaa8, 0x2ab, 4, 3, 0x02, 0x04)
+CARBON_THEME_DRAW(DrawThemeStandaloneNoGrowBox, 0x5515c, -0xaa0, 0x2c7, 4, 3, 0x02, 0x04)
+
+#undef CARBON_THEME_DRAW
 
 static int carbon_DrawThemeMenuBackground(ROMlib_carbon_ppc_frame* call)
 {

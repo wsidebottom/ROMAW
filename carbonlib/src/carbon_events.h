@@ -83,6 +83,7 @@ enum carbon_event_operation {
     event_set_modality,
 };
 
+int ROMlib_carbon_event_trace(const char* name, uint32_t offset, ROMlib_carbon_ppc_frame* call);
 int ROMlib_carbon_event_access(const char* name, uint32_t offset, enum carbon_event_operation operation, int field,
                                ROMlib_carbon_ppc_frame* call);
 

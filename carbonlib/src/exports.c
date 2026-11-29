@@ -304,7 +304,31 @@ CARBON_SOUND_INFO(SetSoundOutputInfo, true)
 #include <string.h>
 
 #define CARBON_SOUND_INPUT(name, operation)                 \
-    static int carbon_##name(ROMlib_carbon_ppc_frame* call) \
+    #define CARBON_EVENT_TRACE(name, offset)                                                    \
+    static int carbon_trace_##name(ROMlib_carbon_ppc_frame* call)                           \
+    {                                                                                     \
+        return ROMlib_carbon_event_trace(#name, offset, call);                             \
+    }
+
+CARBON_EVENT_TRACE(_SetEventTraceEnabled, 0x408ec)
+CARBON_EVENT_TRACE(_TraceEvent, 0x40af0)
+CARBON_EVENT_TRACE(_TraceEventByName, 0x40b08)
+CARBON_EVENT_TRACE(OpenEventLog, 0x40ba8)
+CARBON_EVENT_TRACE(CloseEventLog, 0x40bdc)
+
+#undef CARBON_EVENT_TRACE
+
+static int carbon_ShowSheetWindow(ROMlib_carbon_ppc_frame* call)
+{
+    return ROMlib_carbon_show_hide_sheet_window(call, true);
+}
+
+static int carbon_HideSheetWindow(ROMlib_carbon_ppc_frame* call)
+{
+    return ROMlib_carbon_show_hide_sheet_window(call, false);
+}
+
+static int carbon_##name(ROMlib_carbon_ppc_frame* call) \
     {                                                       \
         return ROMlib_carbon_sound_input(call, operation);  \
     }
@@ -677,6 +701,9 @@ int ROMlib_carbon_PMBeginDocument(ROMlib_carbon_ppc_frame* call);
 int ROMlib_carbon_PMEndDocument(ROMlib_carbon_ppc_frame* call);
 int ROMlib_carbon_PMBeginPage(ROMlib_carbon_ppc_frame* call);
 int ROMlib_carbon_PMEndPage(ROMlib_carbon_ppc_frame* call);
+int ROMlib_carbon_PMSessionSetPSInjectionData(ROMlib_carbon_ppc_frame* call);
+int ROMlib_carbon_PMLogInit(ROMlib_carbon_ppc_frame* call);
+int ROMlib_carbon_KeyIsInternal(ROMlib_carbon_ppc_frame* call);
 int ROMlib_carbon_PMGetGrafPtr(ROMlib_carbon_ppc_frame* call);
 int ROMlib_carbon_PMIsPostScriptDriver(ROMlib_carbon_ppc_frame* call);
 int ROMlib_carbon_PMSessionMakeOldPrintRecord(ROMlib_carbon_ppc_frame* call);
@@ -1696,6 +1723,27 @@ static const ROMlib_carbon_export exports[] = {
      ROMLIB_CARBON_PPC_ONLY},
     {"HitTestThemeTrack", carbon_HitTestThemeTrack, ROMLIB_CARBON_PPC_FRAME, 0x26b, "AppearanceLib",
      ROMLIB_CARBON_PPC_ONLY},
+    {"DrawThemeProcessMenuHandle", carbon_DrawThemeProcessMenuHandle, ROMLIB_CARBON_PPC_FRAME, 0xa7c, "AppearanceLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"DisplayThemeCreditDialog", carbon_DisplayThemeCreditDialog, ROMLIB_CARBON_PPC_FRAME, 0xaa4, "AppearanceLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"IterateThemes", carbon_IterateThemes, ROMLIB_CARBON_PPC_FRAME, 0x283, "AppearanceLib", ROMLIB_CARBON_PPC_ONLY},
+    {"IterateThemeScenarios", carbon_IterateThemeScenarios, ROMLIB_CARBON_PPC_FRAME, 0xaa1, "AppearanceLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"DrawThemeButton", carbon_DrawThemeButton, ROMLIB_CARBON_PPC_FRAME, 0x28a, "AppearanceLib", ROMLIB_CARBON_PPC_ONLY},
+    {"DrawThemeTab", carbon_DrawThemeTab, ROMLIB_CARBON_PPC_FRAME, 0x236, "AppearanceLib", ROMLIB_CARBON_PPC_ONLY},
+    {"DrawThemeTrackTickMarks", carbon_DrawThemeTrackTickMarks, ROMLIB_CARBON_PPC_FRAME, 0x256, "AppearanceLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"DrawThemeTrack", carbon_DrawThemeTrack, ROMLIB_CARBON_PPC_FRAME, 0x25a, "AppearanceLib", ROMLIB_CARBON_PPC_ONLY},
+    {"DrawThemeScrollBarArrows", carbon_DrawThemeScrollBarArrows, ROMLIB_CARBON_PPC_FRAME, 0x254, "AppearanceLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"DrawThemeMenuBarBackground", carbon_DrawThemeMenuBarBackground, ROMLIB_CARBON_PPC_FRAME, 0x54960, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"DrawThemeMenuTitle", carbon_DrawThemeMenuTitle, ROMLIB_CARBON_PPC_FRAME, 0x549ec, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"DrawThemeWindowFrame", carbon_DrawThemeWindowFrame, ROMLIB_CARBON_PPC_FRAME, 0x54c74, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"DrawThemeTitleBarWidget", carbon_DrawThemeTitleBarWidget, ROMLIB_CARBON_PPC_FRAME, 0x54d20, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"DrawThemeChasingArrows", carbon_DrawThemeChasingArrows, ROMLIB_CARBON_PPC_FRAME, 0x54f88, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"DrawThemeStandaloneGrowBox", carbon_DrawThemeStandaloneGrowBox, ROMLIB_CARBON_PPC_FRAME, 0x550c8, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"DrawThemeStandaloneNoGrowBox", carbon_DrawThemeStandaloneNoGrowBox, ROMLIB_CARBON_PPC_FRAME, 0x5515c, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"DrawThemeMenuBackground", carbon_DrawThemeMenuBackground, ROMLIB_CARBON_PPC_FRAME, 0x262, "AppearanceLib",
      ROMLIB_CARBON_PPC_ONLY},
     {"DrawThemeTickMark", carbon_DrawThemeTickMark, ROMLIB_CARBON_PPC_FRAME, 0x54f04, NULL, ROMLIB_CARBON_PPC_ONLY},
@@ -2502,10 +2550,31 @@ static const ROMlib_carbon_export exports[] = {
     {"GetLastActivity", carbon_GetLastActivity, ROMLIB_CARBON_PPC_FRAME, 0x90e, "PowerMgrLib", ROMLIB_CARBON_PPC_ONLY},
     {"MinimumProcessorSpeed", carbon_MinimumProcessorSpeed, ROMLIB_CARBON_PPC_FRAME, 0x8f2, "PowerMgrLib",
      ROMLIB_CARBON_PPC_ONLY},
+    {"GetWUTime", carbon_GetWUTime, ROMLIB_CARBON_PPC_FRAME, 0x4cf, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
+    {"SetWUTime", carbon_SetWUTime, ROMLIB_CARBON_PPC_FRAME, 0x4c6, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
+    {"DisableWUTime", carbon_DisableWUTime, ROMLIB_CARBON_PPC_FRAME, 0x7ad, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
     {"GetWakeupTimer", carbon_GetWakeupTimer, ROMLIB_CARBON_PPC_FRAME, 0x8f3, "PowerMgrLib", ROMLIB_CARBON_PPC_ONLY},
     {"SetWakeupTimer", carbon_SetWakeupTimer, ROMLIB_CARBON_PPC_FRAME, 0x8f7, "PowerMgrLib", ROMLIB_CARBON_PPC_ONLY},
     {"GetStartupTimer", carbon_GetStartupTimer, ROMLIB_CARBON_PPC_FRAME, 0x908, "PowerMgrLib", ROMLIB_CARBON_PPC_ONLY},
     {"SetStartupTimer", carbon_SetStartupTimer, ROMLIB_CARBON_PPC_FRAME, 0x915, "PowerMgrLib", ROMLIB_CARBON_PPC_ONLY},
+    {"GetSCSIDiskModeAddress", carbon_GetSCSIDiskModeAddress, ROMLIB_CARBON_PPC_FRAME, 0x91a, "PowerMgrLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"GetSoundMixerState", carbon_GetSoundMixerState, ROMLIB_CARBON_PPC_FRAME, 0x90f, "PowerMgrLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"HardDiskQInstall", carbon_HardDiskQInstall, ROMLIB_CARBON_PPC_FRAME, 0x902, "PowerMgrLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"HardDiskQRemove", carbon_HardDiskQRemove, ROMLIB_CARBON_PPC_FRAME, 0x917, "PowerMgrLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"PMgrStateQInstall", carbon_PMgrStateQInstall, ROMLIB_CARBON_PPC_FRAME, 0x913, "PowerMgrLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"PMgrStateQRemove", carbon_PMgrStateQRemove, ROMLIB_CARBON_PPC_FRAME, 0x8fb, "PowerMgrLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"PMSelectorCount", carbon_PMSelectorCount, ROMLIB_CARBON_PPC_FRAME, 0x8f8, "PowerMgrLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"SetSCSIDiskModeAddress", carbon_SetSCSIDiskModeAddress, ROMLIB_CARBON_PPC_FRAME, 0x919, "PowerMgrLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"SetSoundMixerState", carbon_SetSoundMixerState, ROMLIB_CARBON_PPC_FRAME, 0x8f9, "PowerMgrLib",
+     ROMLIB_CARBON_PPC_ONLY},
     {"PMFeatures", carbon_PMFeatures, ROMLIB_CARBON_PPC_FRAME, 0x914, "PowerMgrLib", ROMLIB_CARBON_PPC_ONLY},
     {"GetSleepTimeout", carbon_GetSleepTimeout, ROMLIB_CARBON_PPC_FRAME, 0x8ff, "PowerMgrLib", ROMLIB_CARBON_PPC_ONLY},
     {"SetSleepTimeout", carbon_SetSleepTimeout, ROMLIB_CARBON_PPC_FRAME, 0x91d, "PowerMgrLib", ROMLIB_CARBON_PPC_ONLY},
@@ -2666,6 +2735,10 @@ static const ROMlib_carbon_export exports[] = {
      ROMLIB_CARBON_PPC_ONLY},
     {"SetEventLoopTimerNextFireTime", carbon_event_SetEventLoopTimerNextFireTime, ROMLIB_CARBON_PPC_FRAME, 0x41b18,
      NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"PMSessionSetPSInjectionData", ROMlib_carbon_PMSessionSetPSInjectionData, ROMLIB_CARBON_PPC_FRAME, 0x8f970, NULL,
+     ROMLIB_CARBON_PPC_ONLY},
+    {"PMLogInit", ROMlib_carbon_PMLogInit, ROMLIB_CARBON_PPC_FRAME, 0x9703c, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"KeyIsInternal", ROMlib_carbon_KeyIsInternal, ROMLIB_CARBON_PPC_FRAME, 0x7ea00, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"PMSessionBeginDocumentNoDialog", ROMlib_carbon_PMSessionBeginDocumentNoDialog, ROMLIB_CARBON_PPC_FRAME, 0x8e86c,
      NULL, ROMLIB_CARBON_PPC_ONLY},
     {"PMSessionEndDocumentNoDialog", ROMlib_carbon_PMSessionEndDocumentNoDialog, ROMLIB_CARBON_PPC_FRAME, 0x8e9f8, NULL,
@@ -3647,6 +3720,8 @@ static const ROMlib_carbon_export exports[] = {
      ROMLIB_CARBON_PPC_FRAME, 0xae9, "WindowsLib", ROMLIB_CARBON_PPC_ONLY},
     {"HLockHi", carbon_HLockHi, ROMLIB_CARBON_PPC_FRAME, 0x58a, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
     {"IsValidWindowPtr", ROMlib_valid_window, PTR1(1), 0xcda8, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"ShowSheetWindow", carbon_ShowSheetWindow, ROMLIB_CARBON_PPC_FRAME, 0x147f0, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"HideSheetWindow", carbon_HideSheetWindow, ROMLIB_CARBON_PPC_FRAME, 0x14928, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"GetSheetWindowParent", carbon_window_GetSheetWindowParent, ROMLIB_CARBON_PPC_FRAME, 0x14a2c, NULL,
      ROMLIB_CARBON_PPC_ONLY},
     {"_IsWindowLatentVisible", carbon_window__IsWindowLatentVisible, ROMLIB_CARBON_PPC_FRAME, 0x5a580, NULL,
@@ -3835,6 +3910,31 @@ static const ROMlib_carbon_export exports[] = {
     {"SetWindowAlternateTitle", carbon_window_SetWindowAlternateTitle, ROMLIB_CARBON_PPC_FRAME, 0x1372c, NULL,
      ROMLIB_CARBON_PPC_ONLY},
     {"GetWindowClass", carbon_window_GetWindowClass, ROMLIB_CARBON_PPC_FRAME, 0xd238, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"CreateWindowFromCollection", ROMlib_carbon_create_window_from_collection, ROMLIB_CARBON_PPC_FRAME, 0xfe64, NULL,
+     ROMLIB_CARBON_PPC_ONLY},
+    {"StoreWindowIntoCollection", ROMlib_carbon_store_window_into_collection, ROMLIB_CARBON_PPC_FRAME, 0xdbc4, NULL,
+     ROMLIB_CARBON_PPC_ONLY},
+    {"CreateNewWindow", ROMlib_carbon_create_new_window, ROMLIB_CARBON_PPC_FRAME, 0xf7d8, NULL,
+     ROMLIB_CARBON_PPC_ONLY},
+    {"_SetEventTraceEnabled", carbon_trace__SetEventTraceEnabled, ROMLIB_CARBON_PPC_FRAME, 0x408ec, NULL,
+     ROMLIB_CARBON_PPC_ONLY},
+    {"_TraceEvent", carbon_trace__TraceEvent, ROMLIB_CARBON_PPC_FRAME, 0x40af0, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"_TraceEventByName", carbon_trace__TraceEventByName, ROMLIB_CARBON_PPC_FRAME, 0x40b08, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"OpenEventLog", carbon_trace_OpenEventLog, ROMLIB_CARBON_PPC_FRAME, 0x40ba8, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"CloseEventLog", carbon_trace_CloseEventLog, ROMLIB_CARBON_PPC_FRAME, 0x40bdc, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"ProcessHICommand", ROMlib_carbon_process_hi_command, ROMLIB_CARBON_PPC_FRAME, 0x3fce4, NULL,
+     ROMLIB_CARBON_PPC_ONLY},
+    {"CreateStandardWindowMenu", ROMlib_carbon_create_standard_window_menu, ROMLIB_CARBON_PPC_FRAME, 0x32d9c, NULL,
+     ROMLIB_CARBON_PPC_ONLY},
+    {"WindowPathSelect", ROMlib_carbon_window_path_select, ROMLIB_CARBON_PPC_FRAME, 0x5a630, NULL,
+     ROMLIB_CARBON_PPC_ONLY},
+    {"ResizeWindow", ROMlib_carbon_resize_window, ROMLIB_CARBON_PPC_FRAME, 0xc378, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"CreateCustomWindow", ROMlib_carbon_create_custom_window, ROMLIB_CARBON_PPC_FRAME, 0x59d48, NULL,
+     ROMLIB_CARBON_PPC_ONLY},
+    {"ReshapeCustomWindow", ROMlib_carbon_reshape_custom_window, ROMLIB_CARBON_PPC_FRAME, 0x59f28, NULL,
+     ROMLIB_CARBON_PPC_ONLY},
+    {"RegisterWindowDefinition", ROMlib_carbon_register_window_definition, ROMLIB_CARBON_PPC_FRAME, 0x5a114, NULL,
+     ROMLIB_CARBON_PPC_ONLY},
     {"GetWindowGroupOfClass", carbon_window_GetWindowGroupOfClass, ROMLIB_CARBON_PPC_FRAME, 0x34210, NULL,
      ROMLIB_CARBON_PPC_ONLY},
     {"GetWindowGroup", carbon_window_GetWindowGroup, ROMLIB_CARBON_PPC_FRAME, 0x342dc, NULL, ROMLIB_CARBON_PPC_ONLY},
@@ -3930,6 +4030,7 @@ static const ROMlib_carbon_export exports[] = {
     {"OffsetRect", carbon_OffsetRect, ROMLIB_CARBON_PPC_FRAME, 0x619, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
     {"Pt2Rect", carbon_Pt2Rect, ROMLIB_CARBON_PPC_FRAME, 0x72b, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
     {"PtInRect", carbon_PtInRect, ROMLIB_CARBON_PPC_FRAME, 0x6cc, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
+    {"QDGetDirtyRegion", ROMlib_carbon_get_dirty_region, ROMLIB_CARBON_PPC_FRAME, 0x41f4, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"QDGetPatternOrigin", ROMlib_QDGetPatternOrigin, PTR1(0), 0x19, "NQD", ROMLIB_CARBON_PPC_ONLY},
     {"QDGlobalToLocalPoint", carbon_QDGlobalToLocalPoint, ROMLIB_CARBON_PPC_FRAME, 0x4410, NULL,
      ROMLIB_CARBON_PPC_ONLY},
@@ -4694,6 +4795,16 @@ static const ROMlib_carbon_export exports[] = {
      ROMLIB_CARBON_PPC_ONLY},
     {"FSDeleteObject", carbon_fs_FSDeleteObject, ROMLIB_CARBON_PPC_FRAME, 0xa7ef0, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"FSMoveObject", carbon_fs_FSMoveObject, ROMLIB_CARBON_PPC_FRAME, 0xa7f20, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"PBExchangeObjectsSync", carbon_fs_PBExchangeObjectsSync, ROMLIB_CARBON_PPC_FRAME, 0x517, "InterfaceLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"PBExchangeObjectsAsync", carbon_fs_PBExchangeObjectsAsync, ROMLIB_CARBON_PPC_FRAME, 0x5ef, "InterfaceLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"PBExchangeFilesSync", carbon_fs_PBExchangeFilesSync, ROMLIB_CARBON_PPC_FRAME, 0x6b6, "InterfaceLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"PBExchangeFilesAsync", carbon_fs_PBExchangeFilesAsync, ROMLIB_CARBON_PPC_FRAME, 0x514, "InterfaceLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"FSExchangeObjects", carbon_fs_FSExchangeObjects, ROMLIB_CARBON_PPC_FRAME, 0xa7f98, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"FSpExchangeFiles", carbon_fs_FSpExchangeFiles, ROMLIB_CARBON_PPC_FRAME, 0x31fec, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"FSRenameUnicode", carbon_fs_FSRenameUnicode, ROMLIB_CARBON_PPC_FRAME, 0xa7f58, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"FSSetCatalogInfo", carbon_fs_FSSetCatalogInfo, ROMLIB_CARBON_PPC_FRAME, 0xa8010, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"FSGetDataForkName", carbon_fs_FSGetDataForkName, ROMLIB_CARBON_PPC_FRAME, 0xa7d6c, NULL, ROMLIB_CARBON_PPC_ONLY},
@@ -6862,6 +6973,9 @@ static const ROMlib_carbon_export exports[] = {
      ROMLIB_CARBON_PPC_ONLY},
     {"AppendDialogItemList", carbon_vector_AppendDialogItemList, ROMLIB_CARBON_PPC_FRAME, 0x56644, NULL,
      ROMLIB_CARBON_PPC_ONLY},
+    {"NewColorDialog", ROMlib_carbon_new_color_dialog, ROMLIB_CARBON_PPC_FRAME, 0x57ef0, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"AutoSizeDialog", ROMlib_carbon_auto_size_dialog, ROMLIB_CARBON_PPC_FRAME, 0x233, "AppearanceLib",
+     ROMLIB_CARBON_PPC_ONLY},
     {"MoveDialogItem", ROMlib_carbon_move_dialog_item, ROMLIB_CARBON_PPC_FRAME, 0x277, "AppearanceLib",
      ROMLIB_CARBON_PPC_ONLY},
     {"SizeDialogItem", ROMlib_carbon_size_dialog_item, ROMLIB_CARBON_PPC_FRAME, 0x276, "AppearanceLib",
@@ -6932,6 +7046,18 @@ static const ROMlib_carbon_export exports[] = {
     {"DMDisableDisplay", carbon_vector_DMDisableDisplay, ROMLIB_CARBON_PPC_FRAME, 0xaa174, NULL,
      ROMLIB_CARBON_PPC_ONLY},
     {"DMEnableDisplay", carbon_vector_DMEnableDisplay, ROMLIB_CARBON_PPC_FRAME, 0xaa1b4, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"DMAddDisplay", carbon_vector_DMAddDisplay, ROMLIB_CARBON_PPC_FRAME, 0xaa0cc, NULL,
+     ROMLIB_CARBON_PPC_ONLY},
+    {"DMCheckDisplayMode", carbon_vector_DMCheckDisplayMode, ROMLIB_CARBON_PPC_FRAME, 0xaa2c4, NULL,
+     ROMLIB_CARBON_PPC_ONLY},
+    {"DMNewDisplay", carbon_vector_DMNewDisplay, ROMLIB_CARBON_PPC_FRAME, 0xaa6bc, NULL,
+     ROMLIB_CARBON_PPC_ONLY},
+    {"DMNewAVPanelList", carbon_vector_DMNewAVPanelList, ROMLIB_CARBON_PPC_FRAME, 0xaa824, NULL,
+     ROMLIB_CARBON_PPC_ONLY},
+    {"DMNewAVEngineList", carbon_vector_DMNewAVEngineList, ROMLIB_CARBON_PPC_FRAME, 0xaa880, NULL,
+     ROMLIB_CARBON_PPC_ONLY},
+    {"DMNewAVPortListByDeviceAVID", carbon_vector_DMNewAVPortListByDeviceAVID, ROMLIB_CARBON_PPC_FRAME, 0xaabfc, NULL,
+     ROMLIB_CARBON_PPC_ONLY},
     {"DMRemoveDisplay", carbon_vector_DMRemoveDisplay, ROMLIB_CARBON_PPC_FRAME, 0xaa1f4, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"DMSetMainDisplay", carbon_vector_DMSetMainDisplay, ROMLIB_CARBON_PPC_FRAME, 0xaa234, NULL,
      ROMLIB_CARBON_PPC_ONLY},

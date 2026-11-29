@@ -401,6 +401,8 @@ extern OSErr ROMlib_putcache(cacheentry* cachep);
 extern OSErr ROMlib_keyfind(btparam* btpb);
 extern OSErr ROMlib_btnext(anykey** nextpp, anykey* keyp, HVCB* vcbp);
 extern OSErr ROMlib_btdelete(btparam* btpb);
+extern OSErr ROMlib_hfs_set_extent_record(HVCB* volume, forktype fork, LONGINT id, uint16 start,
+                                          const xtntdesc* new_extents);
 extern OSErr ROMlib_hfs_create_file_id(FIDParam* pb);
 extern OSErr ROMlib_hfs_resolve_file_id(HVCB* volume, FIDParam* pb, bool remove);
 extern OSErr ROMlib_hfs_update_file_thread(HVCB* volume, LONGINT id, LONGINT parent, const Byte* name);
@@ -421,6 +423,7 @@ extern OSErr ROMlib_btpbindex(ioParam* pb, LONGINT dirid, HVCB** vcbpp, filerec*
                               BOOLEAN onlyfiles);
 extern OSErr ROMlib_cleancache(HVCB* vcbp);
 extern OSErr ROMlib_flushcachevcbp(HVCB* vcbp);
+extern OSErr ROMlib_hfs_exchange_specs(const FSSpec* source, const FSSpec* destination);
 
 /* public entries in changing.c */
 

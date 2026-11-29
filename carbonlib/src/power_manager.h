@@ -16,6 +16,7 @@
 #define ROMAW_CARBON_POWER_MANAGER_H
 
 #include "carbonlib.h"
+#include "rsys/osutil.h"
 #include <string.h>
 
 static int power_dispatch(uint32_t selector, uint32_t info, uint32_t pointer, uint32_t* result)
@@ -30,7 +31,7 @@ static int power_dispatch(uint32_t selector, uint32_t info, uint32_t pointer, ui
         uint32_t result;                                                                            \
         if (!power_dispatch((selector) | ((uint32_t)(argument) << 16), info, 0, &result))              \
             return 0;                                                                               \
-        call->words[0] = ((info) & 0x30) == 0x10 ? (uint8_t)result : result;                          \
+        call->words[0] = ((info) & 0x30) == 0x10 ? (uint8_t)result : (((info) & 0x30) == 0x20 ? (uint32_t)(int32_t)(int16_t)result : result);                          \
         return 1;                                                                                   \
     }
 
@@ -58,7 +59,37 @@ CARBON_POWER(IsAutoSlpControlDisabled, 0x21, 0x71812, 0)
 CARBON_POWER(GetDimSuspendState, 0x2b, 0x71812, 0)
 CARBON_POWER(SetDimSuspendState, 0x2c, 0x71802, (uint8_t)call->words[0])
 
+CARBON_POWER(PMSelectorCount, 0x00, 0x71822, 0)
+CARBON_POWER(GetSCSIDiskModeAddress, 0x14, 0x71822, 0)
+CARBON_POWER(SetSCSIDiskModeAddress, 0x15, 0x71802, (uint16_t)call->words[0])
+
 #undef CARBON_POWER
+
+static int power_record_status(ROMlib_carbon_ppc_frame* call, uint32_t selector, unsigned extent, bool writable)
+{
+    const uint32_t address = call->words[0];
+    uint32_t result = paramErr;
+    if (address && ROMlib_carbon_try_guest_memory(address, extent, writable) &&
+        !power_dispatch(selector, 0x2671822, address, &result))
+        return 0;
+    call->words[0] = (int32_t)(int16_t)result;
+    return 1;
+}
+
+#define CARBON_POWER_RECORD(name, selector, extent, writable)                    \
+    static int carbon_##name(ROMlib_carbon_ppc_frame* call)                      \
+    {                                                                            \
+        return power_record_status(call, selector, extent, writable);            \
+    }
+
+CARBON_POWER_RECORD(HardDiskQInstall, 0x0a, 16, true)
+CARBON_POWER_RECORD(HardDiskQRemove, 0x0b, 16, true)
+CARBON_POWER_RECORD(PMgrStateQInstall, 0x22, 20, true)
+CARBON_POWER_RECORD(PMgrStateQRemove, 0x23, 20, true)
+CARBON_POWER_RECORD(GetSoundMixerState, 0x29, 1, true)
+CARBON_POWER_RECORD(SetSoundMixerState, 0x2a, 1, false)
+
+#undef CARBON_POWER_RECORD
 
 static int carbon_GetCPUSpeed(ROMlib_carbon_ppc_frame* call)
 {
@@ -119,6 +150,58 @@ static int carbon_GetWakeupTimer(ROMlib_carbon_ppc_frame* call)
 static int carbon_SetWakeupTimer(ROMlib_carbon_ppc_frame* call)
 {
     return power_timer_dispatch(call, 0x17, 1, 0);
+}
+
+static int carbon_GetWUTime(ROMlib_carbon_ppc_frame* call)
+{
+    void* time = call->words[0] ? ROMlib_carbon_try_guest_memory(call->words[0], 4, true) : NULL;
+    Byte* flag = call->words[1] ? ROMlib_carbon_try_guest_memory(call->words[1], 1, true) : NULL;
+    if (!time || !flag) {
+        call->words[0] = paramErr;
+        return 1;
+    }
+
+    _Alignas(16) Byte record[6] = {0};
+    uint32_t result;
+    if (!power_dispatch(0x16, 0x2671822, US_TO_SYN68K(record), &result))
+        return 0;
+    if ((int16_t)result == noErr) {
+        memcpy(time, record, 4);
+        *flag = record[4] != 0;
+    }
+    call->words[0] = (int32_t)(int16_t)result;
+    return 1;
+}
+
+static int carbon_SetWUTime(ROMlib_carbon_ppc_frame* call)
+{
+    const uint32_t time = call->words[0];
+    const uint32_t encoded = CL(time);
+    _Alignas(16) Byte record[6] = {0};
+    memcpy(record, &encoded, sizeof encoded);
+    record[4] = time > (uint32_t)(ROMlib_get_local_clock() >> 16);
+
+    uint32_t result;
+    if (!power_dispatch(0x17, 0x2671822, US_TO_SYN68K(record), &result))
+        return 0;
+    call->words[0] = (int32_t)(int16_t)result;
+    return 1;
+}
+
+static int carbon_DisableWUTime(ROMlib_carbon_ppc_frame* call)
+{
+    _Alignas(16) Byte record[6] = {0};
+    const uint32_t address = US_TO_SYN68K(record);
+    uint32_t result;
+    if (!power_dispatch(0x16, 0x2671822, address, &result))
+        return 0;
+    if ((int16_t)result == noErr && record[4]) {
+        record[4] = 0;
+        if (!power_dispatch(0x17, 0x2671822, address, &result))
+            return 0;
+    }
+    call->words[0] = (int32_t)(int16_t)result;
+    return 1;
 }
 
 static int carbon_GetStartupTimer(ROMlib_carbon_ppc_frame* call)

@@ -66,6 +66,33 @@ static int print_result(ROMlib_carbon_ppc_frame* call, uint32_t result)
     return 1;
 }
 
+int ROMlib_carbon_KeyIsInternal(ROMlib_carbon_ppc_frame* call)
+{
+    static const char* const names[] = {
+        "com.apple.print.subTicket.",
+        "com.apple.print.ticket.type",
+        "com.apple.print.ticket.APIVersion",
+        "com.apple.print.ticket.privateLock",
+    };
+    const uint32_t key = call->words[0];
+    if (!key)
+        return 0;
+
+    for (size_t i = 0; i < NELEM(names); ++i) {
+        _Alignas(64) Byte literal[64];
+        memcpy(literal, names[i], strlen(names[i]) + 1);
+        const uint32_t candidate = US_TO_SYN68K_CHECK0(ROMlib_carbon_cf_string_constant(literal));
+        const uint32_t args[] = {key, candidate, 0};
+        uint32_t comparison;
+        if (!candidate ||
+            !cfp_call(i ? "CFStringCompare" : "CFStringHasPrefix", args, i ? 3 : 2, &comparison))
+            return 0;
+        if (i ? comparison == 0 : comparison != 0)
+            return print_result(call, 1);
+    }
+    return print_result(call, 0);
+}
+
 /* These private workers operate on the saved library's own tickets. The public
    fallback and native entries can therefore exchange the same objects. */
 static int use_print_profile(const ROMlib_carbon_reference* ref, uint32_t entry_offset)
@@ -74,10 +101,84 @@ static int use_print_profile(const ROMlib_carbon_reference* ref, uint32_t entry_
            ref->toc_size == 0x10f0c;
 }
 
+int ROMlib_carbon_PMLogInit(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_reference_function("CarbonLib", "PMLogInit", &ref))
+        return 0;
+    if (!use_print_profile(&ref, 0x9703c))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    static const uint8_t category_name_offsets[] = {
+        0x00, 0x12, 0x1c, 0x28, 0x33, 0x3d, 0x43, 0x49, 0x56, 0x5d, 0x64, 0x73,
+        0x80, 0x87, 0x93, 0xa3, 0xad, 0xb5, 0xbd, 0xc5, 0xcd, 0xd5, 0xdb,
+    };
+    uint32_t state, initialized, categories, counter, counter_slot, names;
+    if (!cfp_get(ref.toc - 0x39c, &state) || !state || !cfp_get(state, &initialized))
+        return 0;
+    if (initialized)
+        return 1;
+    if (!cfp_get(ref.toc - 0x398, &categories) || !cfp_get(ref.toc - 0x394, &counter_slot) ||
+        !counter_slot || !cfp_get(counter_slot, &counter) || !cfp_get(ref.toc - 0xc8, &names) || !names)
+        return 0;
+
+    enum { category_words = 6, log_state_size = 16 };
+    uint32_t table[NELEM(category_name_offsets)][category_words] = {0};
+    void* guest_table = categories ? ROMlib_carbon_try_guest_memory(categories, sizeof table, 1) : NULL;
+    void* guest_state = ROMlib_carbon_try_guest_memory(state, log_state_size, 1);
+    void* guest_counter = counter ? ROMlib_carbon_try_guest_memory(counter, sizeof(uint32_t), 1) : NULL;
+    if (!guest_table || !guest_state || !guest_counter)
+        return 0;
+
+    for (size_t i = 0; i < NELEM(category_name_offsets); ++i) {
+        uint8_t* record = (uint8_t*)table[i];
+        record[0] = (uint8_t)i;
+        record[12] = 3;
+        table[i][1] = CL(names + category_name_offsets[i]);
+        table[i][2] = CL((uint32_t)i);
+        table[i][4] = CL(1);
+    }
+    memset(guest_counter, 0, sizeof(uint32_t));
+    memset(guest_state, 0, log_state_size);
+    memcpy(guest_table, table, sizeof table);
+    return cfp_write(state, 1);
+}
+
 static int print_worker(const ROMlib_carbon_reference* ref, uint32_t offset, const uint32_t* arguments, unsigned count,
                         uint32_t* result)
 {
     return cfp_private(ref, offset, arguments, count, result);
+}
+
+int ROMlib_carbon_PMSessionSetPSInjectionData(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_reference_function("CarbonLib", "PMSessionSetPSInjectionData", &ref))
+        return 0;
+    if (!use_print_profile(&ref, 0x8f970))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    const uint32_t session = call->words[0], settings = call->words[1], data = call->words[2];
+    uint32_t valid, implementation, settings_ticket, status;
+    if (!print_worker(&ref, 0x85768, &session, 1, &valid))
+        return 0;
+    if (!(uint8_t)valid)
+        return print_result(call, (uint32_t)-30879);
+    if (!print_worker(&ref, 0x8716c, &settings, 1, &valid))
+        return 0;
+    if (!(uint8_t)valid)
+        return print_result(call, invalid_settings);
+    if (!data)
+        return print_result(call, paramErr);
+    if (!print_worker(&ref, 0x8448c, &session, 1, &implementation))
+        return 0;
+    if (!implementation)
+        return print_result(call, (uint32_t)-30870);
+    if (!print_worker(&ref, 0x85cc8, &settings, 1, &settings_ticket))
+        return 0;
+
+    const uint32_t arguments[] = {implementation, settings_ticket, data};
+    return print_worker(&ref, 0x871e8, arguments, NELEM(arguments), &status) && print_result(call, status);
 }
 
 static int print_floating_worker(const ROMlib_carbon_reference* ref, uint32_t offset, uint32_t object, double value,

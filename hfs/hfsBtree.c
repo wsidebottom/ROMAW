@@ -2158,6 +2158,29 @@ PUBLIC xtntkey* ROMlib_newextentrecord(filecontrolblock* fcbp, uint16 newabn)
     return (xtntkey*)btparamrec.foundp;
 }
 
+OSErr ROMlib_hfs_set_extent_record(HVCB* volume, forktype fork, LONGINT id, uint16 start,
+                                   const xtntdesc* new_extents)
+{
+    btparam lookup = {0};
+    ROMlib_makextntparam(&lookup, volume, fork, id, start);
+    OSErr error = ROMlib_keyfind(&lookup);
+    if (error)
+        return error;
+    if (!new_extents)
+        return lookup.success ? ROMlib_btdelete(&lookup) : noErr;
+    if (!lookup.success) {
+        xtntrec data;
+        memcpy(data, new_extents, sizeof data);
+        return btcreate(&lookup, data, sizeof data);
+    }
+
+    void* record = DATAPFROMKEY(lookup.foundp);
+    error = ROMlib_dirtyleaf(record, volume);
+    if (!error)
+        memcpy(record, new_extents, sizeof(xtntrec));
+    return error;
+}
+
 enum { file_id_missing = -1300, file_id_exists = -1301, file_id_directory = -1302 };
 
 static OSErr find_file_thread(HVCB* volume, LONGINT id, btparam* lookup)

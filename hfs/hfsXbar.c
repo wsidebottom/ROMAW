@@ -1187,13 +1187,313 @@ A1(PUBLIC trap, OSErrRET, PBOffLine, ParmBlkPtr, pb)
     PBRETURN(pb, retval);
 }
 
+static uint32 hfs_extent_blocks(const xtntdesc extents[3])
+{
+    return CW(extents[0].blockcount) + CW(extents[1].blockcount) + CW(extents[2].blockcount);
+}
+
+typedef struct hfs_exchange_overflow {
+    forktype fork;
+    uint16 start;
+    LONGINT file_ids[2];
+    xtntrec originals[2];
+    unsigned present;
+    unsigned attempted;
+    struct hfs_exchange_overflow* next;
+} hfs_exchange_overflow;
+
+static void hfs_exchange_release_extent_cache(HVCB* volume, cacheentry* first, cacheentry* second)
+{
+    ROMlib_cleancache(volume);
+    first->flags |= CACHEBUSY;
+    second->flags |= CACHEBUSY;
+}
+
+static OSErr hfs_exchange_find_overflow(HVCB* volume, uint32 allocation_size, const filerec* first,
+                                       const filerec* second, forktype fork, hfs_exchange_overflow** tail,
+                                       cacheentry* first_leaf, cacheentry* second_leaf)
+{
+    const bool resource = fork == resourcefork;
+    const filerec* files[] = {first, second};
+    uint32 starts[2], totals[2];
+    for (unsigned i = 0; i < NELEM(files); ++i) {
+        const filerec* file = files[i];
+        starts[i] = hfs_extent_blocks(resource ? file->filRExtRec : file->filExtRec);
+        const uint32 bytes = CL(resource ? file->filRPyLen : file->filPyLen);
+        if (bytes % allocation_size)
+            return fsDSIntErr;
+        totals[i] = bytes / allocation_size;
+        if (starts[i] > totals[i])
+            return fsDSIntErr;
+    }
+
+    while (starts[0] < totals[0] || starts[1] < totals[1]) {
+        const uint32 first_key = starts[0] < totals[0] ? starts[0] : UINT32_MAX;
+        const uint32 second_key = starts[1] < totals[1] ? starts[1] : UINT32_MAX;
+        const uint32 key = first_key < second_key ? first_key : second_key;
+        if (!key || key > UINT16_MAX)
+            return fsDSIntErr;
+
+        hfs_exchange_overflow* pair = calloc(1, sizeof *pair);
+        if (!pair)
+            return memFullErr;
+        *tail = pair;
+        tail = &pair->next;
+        pair->fork = fork;
+        pair->start = key;
+        for (unsigned i = 0; i < NELEM(files); ++i) {
+            pair->file_ids[i] = CL(files[i]->filFlNum);
+            if (starts[i] == totals[i] || starts[i] != key)
+                continue;
+            pair->present |= 1u << i;
+            btparam lookup = {0};
+            ROMlib_makextntparam(&lookup, volume, fork, pair->file_ids[i], pair->start);
+            const OSErr error = ROMlib_keyfind(&lookup);
+            if (error || !lookup.success)
+                return error ? error : fsDSIntErr;
+            const xtntdesc* record = (const xtntdesc*)DATAPFROMKEY(lookup.foundp);
+            memcpy(pair->originals[i], record, sizeof(xtntrec));
+            hfs_exchange_release_extent_cache(volume, first_leaf, second_leaf);
+            const uint32 blocks = hfs_extent_blocks(pair->originals[i]);
+            if (!blocks || blocks > totals[i] - starts[i])
+                return fsDSIntErr;
+            starts[i] += blocks;
+        }
+    }
+    return noErr;
+}
+
+static OSErr hfs_exchange_write_overflow(HVCB* volume, hfs_exchange_overflow* pair, bool restore, unsigned phase)
+{
+    OSErr result = noErr;
+    for (; pair; pair = pair->next) {
+        for (unsigned i = 0; i < 2; ++i) {
+            const unsigned bit = 1u << i;
+            const unsigned payload = restore ? i : 1 - i;
+            const bool wanted = (pair->present & (1u << payload)) != 0;
+            const bool present = (pair->present & (1u << (1 - payload))) != 0;
+            if (restore && !(pair->attempted & bit))
+                continue;
+            /* Add before removing on the forward path. Undo additions before
+               restoring removed keys so rollback can reuse the freed nodes. */
+            const unsigned operation = wanted && present ? 1 : wanted != restore ? 0 : 2;
+            if (operation != phase)
+                continue;
+            if (!restore)
+                pair->attempted |= bit;
+            const xtntdesc* data = wanted ? pair->originals[payload] : NULL;
+            const OSErr error = ROMlib_hfs_set_extent_record(volume, pair->fork, pair->file_ids[i], pair->start, data);
+            ROMlib_cleancache(volume);
+            if (error && !restore)
+                return error;
+            if (error && !result)
+                result = error;
+        }
+    }
+    return result;
+}
+
+static void hfs_exchange_copy_data(filerec* destination, const filerec* source)
+{
+    destination->filStBlk = source->filStBlk;
+    destination->filLgLen = source->filLgLen;
+    destination->filPyLen = source->filPyLen;
+    destination->filRStBlk = source->filRStBlk;
+    destination->filRLgLen = source->filRLgLen;
+    destination->filRPyLen = source->filRPyLen;
+    destination->filMdDat = source->filMdDat;
+    memcpy(destination->filExtRec, source->filExtRec, sizeof destination->filExtRec);
+    memcpy(destination->filRExtRec, source->filRExtRec, sizeof destination->filRExtRec);
+}
+
+static void hfs_exchange_retarget_forks(HVCB* volume, const btparam* source, const btparam* destination,
+                                        const filerec* first, const filerec* second)
+{
+    char* table = (char*)MR(FCBSPtr);
+    const int stride = CW(FSFCBLen);
+    if (!table || stride <= 0)
+        return;
+    const int extent = CW(*(const uint16*)table);
+    for (int offset = sizeof(uint16); offset + stride <= extent; offset += stride) {
+        filecontrolblock* fork = (filecontrolblock*)(table + offset);
+        if (!fork->fcbFlNum || PPR(fork->fcbVPtr) != volume)
+            continue;
+        const bool follows_first = fork->fcbFlNum == first->filFlNum;
+        if (!follows_first && fork->fcbFlNum != second->filFlNum)
+            continue;
+
+        const btparam* target = follows_first ? destination : source;
+        const filerec* file = follows_first ? second : first;
+        const catkey* key = &target->foundp->catk;
+        fork->fcbFlNum = file->filFlNum;
+        fork->fcbDirID = key->ckrParID;
+        fork->fcbCatPos = target->trail[target->leafindex].cachep->logblk;
+        fork->fcbFType = file->filUsrWds.fdType;
+        fork->fcbClmpSize = file->filClpSize ? file->filClpSize : volume->vcbClpSiz;
+        str255assign(fork->fcbCName, key->ckrCName);
+    }
+}
+
+static OSErr hfs_exchange_files(FIDParam* pb)
+{
+    ioParam lookup = {0};
+    lookup.ioVRefNum = pb->ioVRefNum;
+    PP_RAW(lookup.ioNamePtr) = PP_RAW(pb->ioNamePtr);
+    hfs_exchange_overflow* overflow[2] = {0};
+    filekind kind = regular;
+    btparam source = {0}, destination = {0};
+    OSErr error = ROMlib_findvcbandfile(&lookup, CL(pb->ioSrcDirID), &source, &kind, FALSE);
+    if (error)
+        goto done;
+
+    PP_RAW(lookup.ioNamePtr) = PP_RAW(pb->ioDestNamePtr);
+    kind = regular;
+    error = ROMlib_findvcbandfile(&lookup, CL(pb->ioDestDirID), &destination, &kind, FALSE);
+    if (error)
+        goto done;
+    HVCB* volume = source.vcbp;
+    if (volume != destination.vcbp) {
+        error = diffVolErr;
+        goto done;
+    }
+    error = ROMlib_writevcbp(volume);
+    if (error)
+        goto done;
+
+    filerec* first = (filerec*)DATAPFROMKEY(source.foundp);
+    filerec* second = (filerec*)DATAPFROMKEY(destination.foundp);
+    if (first == second)
+        goto done;
+    if ((first->filFlags | second->filFlags) & FSOFTLOCKBIT) {
+        error = fLckdErr;
+        goto done;
+    }
+
+    const uint32 allocation_size = CL(volume->vcbAlBlkSiz);
+    const filerec* operands[] = {first, second};
+    for (unsigned i = 0; i < NELEM(operands); ++i) {
+        const filerec* file = operands[i];
+        SignedByte permission = fsRdWrShPerm;
+        error = ROMlib_check_fork_sharing((VCB*)volume, file->filFlNum, false, file_open_regular, &permission, NULL);
+        if (!error)
+            error = ROMlib_check_fork_sharing((VCB*)volume, file->filFlNum, true, file_open_regular, &permission, NULL);
+        if (error)
+            goto done;
+    }
+    if (!allocation_size) {
+        error = paramErr;
+        goto done;
+    }
+    const filerec original_first = *first;
+    const filerec original_second = *second;
+    cacheentry* first_leaf = source.trail[source.leafindex].cachep;
+    cacheentry* second_leaf = destination.trail[destination.leafindex].cachep;
+    error = hfs_exchange_find_overflow(volume, allocation_size, &original_first, &original_second, datafork,
+                                       &overflow[0], first_leaf, second_leaf);
+    if (!error)
+        error = hfs_exchange_find_overflow(volume, allocation_size, &original_first, &original_second, resourcefork,
+                                           &overflow[1], first_leaf, second_leaf);
+    if (error)
+        goto done;
+
+    /* An extent-tree split can clear the shared cache's pin bits. Look up
+       the catalog leaves again after rekeying and before changing them. */
+    ROMlib_cleancache(volume);
+    for (unsigned phase = 0; !error && phase < 3; ++phase)
+        for (unsigned i = 0; !error && i < NELEM(overflow); ++i)
+            error = hfs_exchange_write_overflow(volume, overflow[i], false, phase);
+    if (!error)
+        error = ROMlib_keyfind(&source);
+    if (!error)
+        error = ROMlib_keyfind(&destination);
+    if (!error && (!source.success || !destination.success))
+        error = fsDSIntErr;
+
+    if (!error) {
+        first = (filerec*)DATAPFROMKEY(source.foundp);
+        second = (filerec*)DATAPFROMKEY(destination.foundp);
+        error = ROMlib_dirtyleaf(first, volume);
+        if (!error)
+            error = ROMlib_dirtyleaf(second, volume);
+    }
+    if (!error) {
+        hfs_exchange_copy_data(first, &original_second);
+        hfs_exchange_copy_data(second, &original_first);
+        error = ROMlib_flushcachevcbp(volume);
+        if (error) {
+            *first = original_first;
+            *second = original_second;
+            ROMlib_dirtyleaf(first, volume);
+            ROMlib_dirtyleaf(second, volume);
+        }
+    }
+    if (error) {
+        ROMlib_cleancache(volume);
+        for (unsigned phase = 0; phase < 3; ++phase)
+            for (unsigned i = 0; i < NELEM(overflow); ++i)
+                hfs_exchange_write_overflow(volume, overflow[i], true, phase);
+        ROMlib_flushcachevcbp(volume);
+    }
+    else
+        hfs_exchange_retarget_forks(volume, &source, &destination, first, second);
+
+done:
+    for (unsigned i = 0; i < NELEM(overflow); ++i) {
+        while (overflow[i]) {
+            hfs_exchange_overflow* next = overflow[i]->next;
+            free(overflow[i]);
+            overflow[i] = next;
+        }
+    }
+    if (source.vcbp) {
+        const OSErr flush_error = ROMlib_cleancache(source.vcbp);
+        if (!error)
+            error = flush_error;
+    }
+    if (destination.vcbp && destination.vcbp != source.vcbp) {
+        const OSErr flush_error = ROMlib_cleancache(destination.vcbp);
+        if (!error)
+            error = flush_error;
+    }
+    return error;
+}
+
+OSErr ROMlib_hfs_exchange_specs(const FSSpec* source, const FSSpec* destination)
+{
+    if (!source || !destination || source->name[0] > 63 || destination->name[0] > 63)
+        return paramErr;
+    if (source->vRefNum != destination->vRefNum)
+        return diffVolErr;
+    FIDParam request = {0};
+    request.ioVRefNum = source->vRefNum;
+    request.ioSrcDirID = source->parID;
+    request.ioDestDirID = destination->parID;
+    const uint32 source_name = CL(US_TO_SYN68K(source->name));
+    const uint32 destination_name = CL(US_TO_SYN68K(destination->name));
+    memcpy(&request.ioNamePtr, &source_name, sizeof source_name);
+    memcpy(&request.ioDestNamePtr, &destination_name, sizeof destination_name);
+    if (!hfsvol((ioParam*)&request))
+        return wrgVolTypErr;
+    return hfs_exchange_files(&request);
+}
+
+static bool hfs_exchange_has_path(const Byte* name)
+{
+    const syn68k_addr_t address = name ? US_TO_SYN68K(name) : 0;
+    return address && syn68k_memory_span(address, 1) && name[0] &&
+           syn68k_memory_span(address, name[0] + 1u);
+}
+
 A2(PUBLIC trap, OSErrRET, PBExchangeFiles, ParmBlkPtr, pb, BOOLEAN, async)
 {
-    OSErr retval;
-
-    warning_unimplemented(NULL_STRING);
-    retval = paramErr;
-    FAKEASYNC(pb, async, retval);
+    if (!pb)
+        return paramErr;
+    FIDParam* request = (FIDParam*)pb;
+    const OSErr result = hfs_exchange_has_path(PPR(request->ioNamePtr)) &&
+                                 hfs_exchange_has_path(PPR(request->ioDestNamePtr)) && hfsvol((ioParam*)pb)
+                             ? hfs_exchange_files(request)
+                             : paramErr;
+    FAKEASYNC(pb, async, result);
 }
 
 _Static_assert(offsetof(catalog_search_pb_t, position) == 52, "CSParam position ABI");

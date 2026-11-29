@@ -3721,6 +3721,275 @@ static int window_property_layout(const ROMlib_carbon_reference* ref, uint32_t o
            ref->toc_size == 0x10f0c;
 }
 
+int ROMlib_carbon_create_standard_window_menu(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_reference_function("CarbonLib", "CreateStandardWindowMenu", &ref))
+        return 0;
+    if (!window_property_layout(&ref, 0x32d9c))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    const uint32_t output = call->words[1];
+    if (call->words[0] || !output || !ROMlib_carbon_try_guest_memory(output, 4, true))
+        return window_result(call, paramErr);
+    const uint32_t resource_id = (uint32_t)(int32_t)-21405;
+    uint32_t menu;
+    if (!cfp_private(&ref, 0xb24c0, &resource_id, 1, &menu))
+        return 0;
+    if (!menu)
+        return window_result(call, -192);
+    if (!cfp_write(output, menu))
+        return 0;
+
+    _Alignas(8) uint32_t encoded_menu = CL(menu);
+    _Alignas(8) uint16_t item = 0;
+    const uint32_t add[] = {menu, TICK("wlst"), 1, US_TO_SYN68K(&encoded_menu), US_TO_SYN68K(&item)};
+    uint32_t status;
+    if (!cfp_private(&ref, 0xb28c8, add, NELEM(add), &status))
+        return 0;
+    if (status)
+        return window_result(call, status);
+    const uint32_t attributes[] = {menu, CW(item), 0x20, 0};
+    return cfp_private(&ref, 0xb2880, attributes, NELEM(attributes), NULL) && window_result(call, noErr);
+}
+
+int ROMlib_carbon_resize_window(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_reference_function("CarbonLib", "ResizeWindow", &ref))
+        return 0;
+    if (!window_property_layout(&ref, 0xc378))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    const uint32_t window = call->words[0], start = call->words[1], limit_address = call->words[2];
+    const uint32_t result_address = call->words[3];
+    const uint32_t guard_address = cfp_toc(&ref, (uint32_t)-0x1700);
+    Byte* guard = guard_address ? ROMlib_carbon_try_guest_memory(guard_address, 1, true) : NULL;
+    if (!guard)
+        return 0;
+    Rect* result = result_address ? ROMlib_carbon_try_guest_memory(result_address, sizeof *result, true) : NULL;
+    const Rect* requested = limit_address ? ROMlib_carbon_try_guest_memory(limit_address, sizeof *requested, false) : NULL;
+    if (*guard || (limit_address && !requested) || (result_address && !result))
+        return window_result(call, false);
+
+    *guard = 1;
+    uint32_t valid;
+    int ok = cfp_private(&ref, 0xb2c28, &window, 1, &valid);
+    if (!ok || !valid) {
+        *guard = 0;
+        return ok && window_result(call, false);
+    }
+
+    _Alignas(32) uint32_t display = 0, mouse = 0;
+    _Alignas(16) Rect desktop = {0}, content = {0};
+    const uint32_t select_display[] = {window, 0x20, US_TO_SYN68K(&display), 0};
+    const uint32_t content_bounds[] = {window, 0x28, US_TO_SYN68K(&content)};
+    const uint32_t mouse_address = US_TO_SYN68K(&mouse);
+    ok = cfp_private(&ref, 0xb3ab0, select_display, NELEM(select_display), NULL);
+    const uint32_t desktop_bounds[] = {CL(display), US_TO_SYN68K(&desktop)};
+    ok = ok && cfp_private(&ref, 0xb4458, desktop_bounds, NELEM(desktop_bounds), NULL) &&
+         cfp_private(&ref, 0xb2d30, content_bounds, NELEM(content_bounds), NULL) &&
+         cfp_private(&ref, 0xb6468, &mouse_address, 1, NULL);
+
+    _Alignas(16) Rect limits = {CW(128), CW(128), CW(4000), CW(4000)};
+    if (requested) {
+        limits = *requested;
+        if (CW(limits.bottom) > 4000)
+            limits.bottom = CW(4000);
+        if (CW(limits.right) > 4000)
+            limits.right = CW(4000);
+    }
+    if (ok) {
+        uint32_t inside;
+        const uint32_t hit[] = {CL(mouse), desktop_bounds[1]};
+        ok = cfp_private(&ref, 0xb56a0, hit, NELEM(hit), &inside);
+        if (ok && inside && CW(content.bottom) - 1 < CW(desktop.bottom) && CW(limits.bottom) > CW(desktop.bottom))
+            limits.bottom = CW(CW(desktop.bottom) - CW(content.top));
+    }
+
+    /* The Carbon drag tracker owns six temporary regions and an outline window. */
+    _Alignas(256) uint32_t tracking[34] = {CL(US_TO_SYN68K(ref.toc) + 0x6e24)};
+    const uint32_t tracker = US_TO_SYN68K(tracking);
+    const uint32_t initialize[] = {tracker, window, start, 0x1c, 0x1d};
+    uint32_t status = 1;
+    if (ok)
+        ok = cfp_private(&ref, 0xa990, initialize, NELEM(initialize), NULL);
+    if (ok) {
+        memcpy(&tracking[32], &limits, sizeof limits);
+        tracking[31] = CL(12);
+        tracking[8] = CL(2);
+        tracking[3] = CL(CL(tracking[3]) | 2);
+        ((Byte*)tracking)[8] = 1;
+
+        uint32_t live;
+        ok = cfp_private(&ref, 0xae20, &tracker, 1, &live);
+        if (ok && !live)
+            tracking[3] = CL(CL(tracking[3]) & ~1u);
+        const uint32_t prepare[] = {tracker, 1};
+        ok = ok && cfp_private(&ref, 0xa8b4, prepare, NELEM(prepare), NULL) &&
+             cfp_private(&ref, 0xb7b0, &tracker, 1, &status);
+        for (unsigned i = 25; i <= 30; ++i) {
+            const uint32_t region = CL(tracking[i]);
+            if (region && !cfp_private(&ref, 0xb14d0, &region, 1, NULL))
+                ok = 0;
+        }
+        const uint32_t outline = CL(tracking[1]);
+        if (!cfp_private(&ref, 0xb2a90, &outline, 1, NULL))
+            ok = 0;
+    }
+    if (ok && !status && result)
+        memcpy(result, &tracking[23], sizeof *result);
+    *guard = 0;
+    return ok && window_result(call, status == 0);
+}
+
+int ROMlib_carbon_create_custom_window(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_reference_function("CarbonLib", "CreateCustomWindow", &ref))
+        return 0;
+    if (!window_property_layout(&ref, 0x59d48))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    const uint32_t specification = call->words[0], output = call->words[4], bounds = call->words[3];
+    if (!output || !ROMlib_carbon_try_guest_memory(output, 4, true))
+        return window_result(call, paramErr);
+    if (!cfp_write(output, 0))
+        return 0;
+    if (!specification || !ROMlib_carbon_try_guest_memory(specification, 8, false) ||
+        !bounds || !ROMlib_carbon_try_guest_memory(bounds, sizeof(Rect), false))
+        return window_result(call, paramErr);
+    uint32_t kind, descriptor;
+    if (!cfp_get(specification, &kind) || !cfp_get(specification + 4, &descriptor))
+        return 0;
+    if (kind > 2 || (kind < 2 && !descriptor))
+        return window_result(call, paramErr);
+
+    const uint32_t attributes = call->words[2];
+    const uint32_t create[] = {call->words[1], attributes, bounds, output};
+    uint32_t status, window;
+    if (!cfp_private(&ref, 0xb2aa8, create, NELEM(create), &status))
+        return 0;
+    if (status)
+        return window_result(call, status);
+    if (!cfp_get(output, &window))
+        return 0;
+    if (!window)
+        return window_result(call, memFullErr);
+
+    const uint32_t procedure = (uint32_t)(int32_t)(int16_t)(descriptor >> 16);
+    _Alignas(8) uint16_t effective = kind == 2 ? CW((uint16_t)procedure) : 0;
+    const uint32_t field = US_TO_SYN68K(&effective);
+    const uint32_t register_definition[] = {specification, field};
+    if (!(kind == 2 ? cfp_private(&ref, 0x12ba0, &field, 1, NULL)
+                    : cfp_private(&ref, 0x12b14, register_definition, NELEM(register_definition), NULL)))
+        return 0;
+
+    const uint32_t wdef[] = {TICK("WDEF"), CW(effective) >> 4};
+    uint32_t resource, old_data;
+    if (!cfp_private(&ref, 0xb1fb0, wdef, NELEM(wdef), &resource) || !cfp_get(window + 0x82, &old_data) ||
+        !cfp_write(window + 0x82, 0))
+        return 0;
+    const uint32_t dispose_layout[] = {0, window, 4, 0, 0};
+    const int torn_down = cfp_private(&ref, 0x1da28, dispose_layout, NELEM(dispose_layout), NULL) &&
+                          cfp_private(&ref, 0x13bb0, &window, 1, NULL) && cfp_write(window + 0x7e, resource);
+    const int restored = cfp_write(window + 0x82, old_data);
+    if (!torn_down || !restored)
+        return 0;
+    const uint32_t set_variant[] = {window, procedure};
+    const uint32_t initialize[] = {window, 1};
+    const uint32_t create_layout[] = {0, window, 3, 0, 0};
+    if ((kind == 2 && !cfp_private(&ref, 0xe2b0, set_variant, NELEM(set_variant), NULL)) ||
+        !cfp_private(&ref, 0xe060, initialize, NELEM(initialize), NULL) ||
+        !cfp_private(&ref, 0x1da28, create_layout, NELEM(create_layout), NULL))
+        return 0;
+    if (attributes & 0x02000000) {
+        uint32_t state;
+        if (!cfp_private(&ref, 0xb3528, &window, 1, &state) || !cfp_private(&ref, 0xb35b8, &state, 1, NULL))
+            return 0;
+    }
+    if (!cfp_private(&ref, 0xb6348, &window, 1, &status))
+        return 0;
+    if (status && (!cfp_private(&ref, 0xb2a90, &window, 1, NULL) || !cfp_write(output, 0)))
+        return 0;
+    return window_result(call, status);
+}
+
+int ROMlib_carbon_reshape_custom_window(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_reference_function("CarbonLib", "ReshapeCustomWindow", &ref))
+        return 0;
+    if (!window_property_layout(&ref, 0x59f28))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    const uint32_t window = call->words[0];
+    uint32_t valid, visible;
+    if (!cfp_private(&ref, 0xb2c28, &window, 1, &valid))
+        return 0;
+    if (!valid)
+        return window_result(call, window_invalid);
+    if (!cfp_private(&ref, 0xb2dc0, &window, 1, &visible))
+        return 0;
+    if (!visible)
+        return window_result(call, noErr);
+
+    const uint32_t layout[] = {0, window, 2, 0, 1};
+    const uint32_t draw[] = {window, 1};
+    if (!cfp_private(&ref, 0xb6360, &window, 1, NULL) ||
+        !cfp_private(&ref, 0x1da28, layout, NELEM(layout), NULL) ||
+        !cfp_private(&ref, 0xb6378, draw, NELEM(draw), NULL))
+        return 0;
+
+    uint32_t damage;
+    if (!cfp_private(&ref, 0xb1488, NULL, 0, &damage))
+        return 0;
+    if (!damage)
+        return window_result(call, memFullErr);
+    uint32_t regions[] = {0, 0, damage};
+    const uint32_t repaint[] = {window, damage};
+    const int drawn = cfp_get(window + 0x72, &regions[0]) && cfp_get(window + 0x76, &regions[1]) &&
+                      cfp_private(&ref, 0xb1590, regions, NELEM(regions), NULL) &&
+                      cfp_private(&ref, 0xb6390, repaint, NELEM(repaint), NULL);
+    const int disposed = cfp_private(&ref, 0xb14d0, &damage, 1, NULL);
+    return drawn && disposed && window_result(call, noErr);
+}
+
+int ROMlib_carbon_register_window_definition(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_reference_function("CarbonLib", "RegisterWindowDefinition", &ref))
+        return 0;
+    if (!window_property_layout(&ref, 0x5a114))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    const int16_t resource_id = (int16_t)call->words[0];
+    const uint32_t specification = call->words[1];
+    if (resource_id <= 127)
+        return window_result(call, paramErr);
+    if (specification) {
+        const uint32_t* words = ROMlib_carbon_try_guest_memory(specification, 8, false);
+        uint32_t kind;
+        if (!words)
+            return window_result(call, paramErr);
+        memcpy(&kind, words, sizeof kind);
+        if (CL(kind) > 1)
+            return window_result(call, paramErr);
+    }
+
+    /* Keep the same collection as the window creation paths, which consult it
+       to resolve registered WDEF resource IDs. */
+    uint32_t table_slot, table, status;
+    if (!cfp_get(US_TO_SYN68K(ref.toc) - 0x964, &table_slot) || !cfp_get(table_slot, &table))
+        return 0;
+    if (!table && (!cfp_private(&ref, 0x7111c, &table_slot, 1, NULL) || !cfp_get(table_slot, &table)))
+        return 0;
+
+    const uint32_t arguments[] = {table, (uint32_t)resource_id, specification, 8};
+    return cfp_private(&ref, specification ? 0x70f28 : 0x70fc0, arguments, specification ? 4 : 2, &status) &&
+           window_result(call, status);
+}
+
 static int window_property_profile(const ROMlib_carbon_reference* ref, uint32_t offset, int control)
 {
     return window_property_layout(ref, offset) && !((const Byte*)ref->toc)[control ? 0x6cd0 : 0x6d08];
@@ -3733,7 +4002,7 @@ enum {
     window_scope_field = 14,
     window_latent_reasons_field = 15,
     window_class_cached = 8,
-    window_sheet_class = 8
+    window_utility_class = 8
 };
 
 static int class_mask(const ROMlib_carbon_reference* ref, uint32_t window_class, uint32_t* mask)
@@ -4185,6 +4454,578 @@ static int window_delegate(const ROMlib_carbon_reference* ref, int flag_slot, ui
         return 0;
     *initialized = 1;
     return 1;
+}
+
+int ROMlib_carbon_new_color_dialog(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_reference_function("CarbonLib", "NewColorDialog", &ref))
+        return 0;
+    if (!window_property_layout(&ref, 0x57ef0))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+    if (call->words[0])
+        return window_result(call, 0);
+
+    uint32_t delegate;
+    const uint32_t slot = cfp_toc(&ref, (uint32_t)-0x9e0);
+    if (!window_delegate(&ref, -0x9dc, slot, -0x150, 0, 0xe, &delegate))
+        return 0;
+    if (!delegate)
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    const uint32_t* words = call->words;
+    uint32_t items;
+    if (!call->stack || call->stack > UINT32_MAX - 0x38 || !cfp_get(call->stack + 0x38, &items))
+        return 0;
+    const uint32_t create[] = {0, words[1], words[2], (uint8_t)words[3], (int16_t)words[4],
+                               words[5], (uint8_t)words[6], words[7], items};
+    uint32_t dialog, window, status;
+    if (!cfp_callback(delegate, create, NELEM(create), &dialog))
+        return 0;
+    if (!dialog)
+        return window_result(call, 0);
+
+    if (!cfp_private(&ref, 0xb1128, &dialog, 1, &window))
+        return 0;
+    const uint32_t initialize[] = {window, 0};
+    if (!cfp_private(&ref, 0xe17c, initialize, NELEM(initialize), &status))
+        return 0;
+    if (status)
+        return cfp_private(&ref, 0xb5910, &dialog, 1, NULL) && window_result(call, 0);
+    return window_result(call, dialog);
+}
+
+int ROMlib_carbon_window_path_select(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_reference_function("CarbonLib", "WindowPathSelect", &ref))
+        return 0;
+    if (!window_property_layout(&ref, 0x5a630))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    const uint32_t window = call->words[0], menu = call->words[1], selection = call->words[2];
+    uint32_t valid;
+    if (!cfp_private(&ref, 0xb2c28, &window, 1, &valid))
+        return 0;
+    if (!valid)
+        return window_result(call, window_invalid);
+
+    uint32_t delegate;
+    if (!window_delegate(&ref, -0x944, cfp_toc(&ref, (uint32_t)-0x948), -0x14c, 0x18, 0x111, &delegate))
+        return 0;
+    if (!delegate)
+        return window_result(call, noErr);
+    if (!selection || !ROMlib_carbon_try_guest_memory(selection, sizeof(uint32_t), true))
+        return window_result(call, paramErr);
+
+    /* The default path menu enables the Finder activation hook during tracking. */
+    const uint32_t flag = cfp_toc(&ref, (uint32_t)-0x94c);
+    Byte* tracking_default = flag ? ROMlib_carbon_try_guest_memory(flag, 1, true) : NULL;
+    if (!tracking_default)
+        return 0;
+    if (!menu)
+        *tracking_default = 1;
+    const uint32_t args[] = {window, menu, selection};
+    uint32_t status;
+    const int selected = cfp_callback(delegate, args, NELEM(args), &status);
+    *tracking_default = 0;
+    if (!selected)
+        return 0;
+
+    uint32_t item;
+    if (!menu) {
+        if (!cfp_get(selection, &item))
+            return 0;
+        if ((int16_t)item >= 2) {
+            _Alignas(16) uint32_t finder[4] = {0};
+            const uint32_t finder_address = US_TO_SYN68K(finder);
+            const uint32_t find[] = {finder_address, TICK("FNDR"), TICK("MACS")};
+            uint32_t found;
+            if (!cfp_private(&ref, 0xb6438, find, NELEM(find), &found))
+                return 0;
+            if (!found) {
+                uint32_t process;
+                if (!cfp_private(&ref, 0xb6450, &finder_address, 1, &process) ||
+                    !cfp_private(&ref, 0xb11d0, &process, 1, NULL))
+                    return 0;
+            }
+        }
+    }
+    return window_result(call, status);
+}
+
+int ROMlib_carbon_create_new_window(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_reference_function("CarbonLib", "CreateNewWindow", &ref))
+        return 0;
+    if (!window_property_layout(&ref, 0xf7d8))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    const uint32_t window_class = call->words[0], bounds = call->words[2], output = call->words[3];
+    if (!output || !ROMlib_carbon_try_guest_memory(output, 4, true))
+        return window_result(call, paramErr);
+    if (!cfp_write(output, 0))
+        return 0;
+
+    uint32_t valid;
+    if (!cfp_private(&ref, 0xb4740, &window_class, 1, &valid))
+        return 0;
+    if (!valid)
+        return window_result(call, -5605);
+    if (!bounds || !ROMlib_carbon_try_guest_memory(bounds, sizeof(Rect), false))
+        return window_result(call, paramErr);
+
+    if (window_class != window_utility_class) {
+        uint32_t delegate;
+        const uint32_t slot = US_TO_SYN68K(ref.toc) + 0x70b0;
+        if (!window_delegate(&ref, -0x1638, slot, -0x204, 0x1f, 0xc6, &delegate))
+            return 0;
+        if (delegate && window_class <= 6)
+            return ROMlib_carbon_invoke_frame(ref.function, call);
+    }
+
+    /* Resource 122 supplies an alternate window definition and localization
+       resources on newer systems. Use the saved creator for that configuration. */
+    const uint32_t special[] = {TICK("WDEF"), 122};
+    uint32_t resource;
+    if (!cfp_private(&ref, 0xb1fb0, special, NELEM(special), &resource))
+        return 0;
+    if (resource)
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    _Alignas(8) uint32_t adjusted = CL(call->words[1]);
+    const uint32_t adjust[] = {window_class, US_TO_SYN68K(&adjusted)};
+    if (!cfp_private(&ref, 0x34064, adjust, NELEM(adjust), NULL))
+        return 0;
+    const uint32_t attributes = CL(adjusted);
+    const uint32_t create[] = {window_class, attributes, bounds, output};
+    const uint32_t create_utility[] = {attributes, bounds, output};
+    uint32_t status, window;
+    if (!(window_class == window_utility_class
+              ? cfp_private(&ref, 0xde04, create_utility, NELEM(create_utility), &status)
+              : cfp_private(&ref, 0xea80, create, NELEM(create), &status)))
+        return 0;
+    if (status)
+        return window_result(call, status);
+    if (!cfp_get(output, &window) || !window)
+        return 0;
+
+    _Alignas(128) uint32_t record[17] = {0};
+    const uint32_t address = US_TO_SYN68K(record);
+    if (!window_info_record(&ref, property_get, window, address, &status) ||
+        (status && !initialize_window_info(&ref, window, record)) ||
+        !cache_window_class(&ref, record, window_class, attributes) ||
+        !window_info_record(&ref, property_set, window, address, &status))
+        return 0;
+    if (status) {
+        return cfp_private(&ref, 0xb2a90, &window, 1, NULL) && cfp_write(output, 0) &&
+               window_result(call, status);
+    }
+
+    const uint32_t change[] = {window, attributes & 0xf09fffff, 0};
+    const uint32_t order[] = {window, UINT32_MAX, window, 1};
+    if (!cfp_private(&ref, 0xb2b38, change, NELEM(change), NULL) ||
+        !cfp_private(&ref, 0xeb38, &window, 1, NULL) ||
+        (window_class != window_utility_class && !cfp_private(&ref, 0xf694, order, NELEM(order), NULL)) ||
+        !cfp_private(&ref, 0x4c340, &window, 1, NULL))
+        return 0;
+    if (attributes & 0x02000000) {
+        uint32_t state;
+        if (!cfp_private(&ref, 0xb3528, &window, 1, &state) || !cfp_private(&ref, 0xb35b8, &state, 1, NULL))
+            return 0;
+    }
+    return window_result(call, noErr);
+}
+
+enum {
+    window_collection_tag = 0x6170706c, /* appl */
+    window_collection_bounds_id = 0x61737262, /* asrb */
+    window_collection_title_id = 0x63667374, /* cfst */
+    window_collection_record_error = -5606
+};
+
+typedef struct {
+    uint32_t legacy[8];
+    uint32_t version;
+    uint32_t window_class;
+    uint32_t attributes;
+} window_collection_record;
+
+static int window_collection_read_basic(const ROMlib_carbon_reference* ref, uint32_t collection,
+                                        window_collection_record* record, uint32_t* size, uint32_t* status)
+{
+    _Alignas(8) uint32_t length = 0;
+    const uint32_t get[] = {collection, window_collection_tag, window_collection_bounds_id, US_TO_SYN68K(&length), 0};
+    if (!cfp_private(ref, 0xb6048, get, NELEM(get), status))
+        return 0;
+    *size = CL(length);
+    if (*status)
+        return 1;
+    if (*size > sizeof *record || *size < sizeof record->legacy) {
+        *status = window_collection_record_error;
+        return 1;
+    }
+
+    memset(record, 0, sizeof *record);
+    const uint32_t read[] = {collection, window_collection_tag, window_collection_bounds_id, 0, US_TO_SYN68K(record)};
+    return cfp_private(ref, 0xb6048, read, NELEM(read), status);
+}
+
+int ROMlib_carbon_store_window_into_collection(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_reference_function("CarbonLib", "StoreWindowIntoCollection", &ref))
+        return 0;
+    if (!window_property_layout(&ref, 0xdbc4))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    const uint32_t window = call->words[0], collection = call->words[1];
+    uint32_t valid;
+    if (!cfp_private(&ref, 0xb2c28, &window, 1, &valid))
+        return 0;
+    if (!valid)
+        return window_result(call, window_invalid);
+    if (!collection)
+        return window_result(call, paramErr);
+
+    uint32_t delegate, status;
+    if (!window_delegate(&ref, -0x1664, US_TO_SYN68K(ref.toc) + 0x706c, -0x204, 0x1f, 0x58, &delegate))
+        return 0;
+    if (!delegate)
+        return window_result(call, -4);
+    const uint32_t store[] = {window, collection};
+    if (!cfp_callback(delegate, store, NELEM(store), &status))
+        return 0;
+    if (status)
+        return window_result(call, status);
+
+    _Alignas(16) uint32_t window_class = 0, attributes = 0;
+    const uint32_t classify[] = {window, US_TO_SYN68K(&window_class), US_TO_SYN68K(&attributes)};
+    if (!cfp_private(&ref, 0xd0b0, classify, NELEM(classify), NULL))
+        return 0;
+
+    _Alignas(64) window_collection_record basic = {0};
+    uint32_t size;
+    if (!window_collection_read_basic(&ref, collection, &basic, &size, &status))
+        return 0;
+    if (status)
+        return window_result(call, status);
+    if (CL(basic.version) == 2 || CL(window_class) >= 7) {
+        basic.version = CL(2);
+        basic.window_class = window_class;
+        basic.attributes = attributes;
+        const uint32_t update[] = {collection, window_collection_tag, window_collection_bounds_id, sizeof basic,
+                                   US_TO_SYN68K(&basic)};
+        if (!cfp_private(&ref, 0xb6060, update, NELEM(update), NULL))
+            return 0;
+    }
+
+    _Alignas(128) uint32_t info[17] = {0};
+    if (!window_info_record(&ref, property_get, window, US_TO_SYN68K(info), &status))
+        return 0;
+    const uint32_t title = CL(info[window_title_field]);
+    if (status || !title)
+        return window_result(call, status);
+    uint32_t length;
+    if (!cfp_private(&ref, 0xb6288, &title, 1, &length))
+        return 0;
+    if (!length || length > INT32_MAX / 2)
+        return window_result(call, noErr);
+    const uint32_t bytes = 2 * length;
+    uint32_t text;
+    if (!cfp_private(&ref, 0xb2178, &bytes, 1, &text))
+        return 0;
+    if (!text)
+        return window_result(call, noErr);
+    const uint32_t characters[] = {title, 0, length, text};
+    const uint32_t save[] = {collection, window_collection_tag, window_collection_title_id, bytes, text};
+    const int saved = cfp_private(&ref, 0xb62a0, characters, NELEM(characters), NULL) &&
+                      cfp_private(&ref, 0xb6060, save, NELEM(save), NULL);
+    const int disposed = cfp_private(&ref, 0xb21a8, &text, 1, NULL);
+    return saved && disposed && window_result(call, noErr);
+}
+
+static int window_collection_item_size(const ROMlib_carbon_reference* ref, uint32_t collection, uint32_t item,
+                                       uint32_t* size, uint32_t* status)
+{
+    _Alignas(8) uint32_t length = 0;
+    const uint32_t query[] = {collection, window_collection_tag, item, US_TO_SYN68K(&length), 0};
+    if (!cfp_private(ref, 0xb6048, query, NELEM(query), status))
+        return 0;
+    *size = CL(length);
+    return 1;
+}
+
+static int window_collection_restore_title(const ROMlib_carbon_reference* ref, uint32_t collection, uint32_t window,
+                                           uint32_t item, uint32_t size, uint32_t* status)
+{
+    uint32_t bytes;
+    if (!cfp_private(ref, 0xb2178, &size, 1, &bytes))
+        return 0;
+    if (!bytes) {
+        *status = memFullErr;
+        return 1;
+    }
+
+    const uint32_t read[] = {collection, window_collection_tag, item, 0, bytes};
+    if (item == TICK("ustr")) {
+        const uint32_t set[] = {window, bytes, size / sizeof(uint16_t)};
+        const int applied = cfp_private(ref, 0xb6048, read, NELEM(read), status) &&
+                            (*status || cfp_private(ref, 0xb6300, set, NELEM(set), NULL));
+        const int freed = cfp_private(ref, 0xb21a8, &bytes, 1, NULL);
+        return applied && freed;
+    }
+    const uint32_t create[] = {0, bytes, size / sizeof(uint16_t)};
+    uint32_t string = 0;
+    const int read_ok = cfp_private(ref, 0xb6048, read, NELEM(read), status);
+    const int created = read_ok && (*status || cfp_private(ref, 0xb6318, create, NELEM(create), &string));
+    const int freed = cfp_private(ref, 0xb21a8, &bytes, 1, NULL);
+    if (!created || !freed)
+        return 0;
+    if (*status)
+        return 1;
+    if (!string) {
+        *status = window_title_conversion_error;
+        return 1;
+    }
+
+    const uint32_t set[] = {window, string};
+    const int applied = cfp_private(ref, 0xb3a80, set, NELEM(set), status);
+    const int released = cfp_private(ref, 0xb6330, &string, 1, NULL);
+    return applied && released;
+}
+
+int ROMlib_carbon_create_window_from_collection(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_reference_function("CarbonLib", "CreateWindowFromCollection", &ref))
+        return 0;
+    if (!window_property_layout(&ref, 0xfe64))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    const uint32_t collection = call->words[0], output = call->words[1];
+    if (!collection || !output || !ROMlib_carbon_try_guest_memory(output, 4, true))
+        return window_result(call, paramErr);
+    if (!cfp_write(output, 0))
+        return 0;
+
+    _Alignas(64) window_collection_record basic = {0};
+    uint32_t size, status;
+    if (!window_collection_read_basic(&ref, collection, &basic, &size, &status))
+        return 0;
+    const uint32_t version = CL(basic.version);
+    if (status || size != sizeof basic || (version != 1 && version != 2))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+    if (version == 1 || CL(basic.window_class) < 7) {
+        uint32_t delegate;
+        if (!window_delegate(&ref, -0x1628, US_TO_SYN68K(ref.toc) + 0x7074, -0x204, 0x1f, 0xe2, &delegate))
+            return 0;
+        if (delegate)
+            return ROMlib_carbon_invoke_frame(ref.function, call);
+    }
+    if (version == 1) {
+        const uint32_t procedure = basic.window_class;
+        const uint32_t normalize[] = {US_TO_SYN68K(&basic.window_class)};
+        if (!cfp_private(&ref, 0x33f24, normalize, NELEM(normalize), NULL))
+            return 0;
+        if (basic.window_class != procedure)
+            return ROMlib_carbon_invoke_frame(ref.function, call);
+    }
+
+    const uint32_t unicode_item = TICK("ustr");
+    uint32_t legacy_unicode_size;
+    if (!window_collection_item_size(&ref, collection, unicode_item, &legacy_unicode_size, &status))
+        return 0;
+    const bool has_legacy_unicode = !status;
+    if (status && (int32_t)status != collection_missing_item)
+        return window_result(call, status);
+    if (has_legacy_unicode && (!legacy_unicode_size || legacy_unicode_size > INT32_MAX || (legacy_unicode_size & 1)))
+        return window_result(call, window_collection_record_error);
+
+    uint32_t unicode_size;
+    if (!window_collection_item_size(&ref, collection, window_collection_title_id, &unicode_size, &status))
+        return 0;
+    if ((int32_t)status == collection_missing_item)
+        unicode_size = 0;
+    else if (status)
+        return window_result(call, status);
+    else if (unicode_size > INT32_MAX || (unicode_size & 1))
+        return window_result(call, window_collection_record_error);
+
+    _Alignas(256) Byte title[256] = {0};
+    const uint32_t title_address = US_TO_SYN68K(title);
+    if (!has_legacy_unicode) {
+        const uint32_t title_item = TICK("s255");
+        if (!window_collection_item_size(&ref, collection, title_item, &size, &status))
+            return 0;
+        if (status)
+            return ROMlib_carbon_invoke_frame(ref.function, call);
+        if (!size || size > sizeof title)
+            return window_result(call, window_collection_record_error);
+        const uint32_t read_title[] = {collection, window_collection_tag, title_item, 0, title_address};
+        if (!cfp_private(&ref, 0xb6048, read_title, NELEM(read_title), &status))
+            return 0;
+        if (status || title[0] >= size)
+            return window_result(call, status ? status : window_collection_record_error);
+    }
+
+    uint32_t window;
+    const uint32_t bounds = US_TO_SYN68K(&basic.legacy[1]);
+    uint32_t window_class = CL(basic.window_class);
+    uint32_t attributes = CL(basic.attributes);
+    _Alignas(8) uint32_t adjusted = basic.attributes;
+    if (version == 1) {
+        const uint32_t strings = cfp_toc(&ref, (uint32_t)-0x204);
+        if (!strings)
+            return 0;
+        const uint32_t legacy = CL(basic.window_class);
+        const uint32_t create[] = {0, bounds, strings + 0x1d, 0, (int16_t)(legacy >> 16),
+                                   UINT32_MAX, (uint8_t)(legacy >> 8), 0};
+        if (!cfp_private(&ref, 0xb2a78, create, NELEM(create), &window))
+            return 0;
+        if (!window)
+            return window_result(call, memFullErr);
+    }
+    else {
+        const uint32_t adjust[] = {window_class, US_TO_SYN68K(&adjusted)};
+        if (!cfp_private(&ref, 0x34064, adjust, NELEM(adjust), NULL))
+            return 0;
+        _Alignas(8) uint32_t created = 0;
+        const uint32_t create[] = {window_class, attributes, bounds, US_TO_SYN68K(&created)};
+        const uint32_t create_utility[] = {CL(adjusted), bounds, create[3]};
+        if (!(window_class == window_utility_class
+                  ? cfp_private(&ref, 0xde04, create_utility, NELEM(create_utility), &status)
+                  : cfp_private(&ref, 0xb2aa8, create, NELEM(create), &status)))
+            return 0;
+        window = CL(created);
+        if (status || !window) {
+            if (window && !cfp_private(&ref, 0xb2a90, &window, 1, NULL))
+                return 0;
+            return window_result(call, status ? status : memFullErr);
+        }
+    }
+
+    const uint32_t standard[] = {window, US_TO_SYN68K(&basic.legacy[3])};
+    const uint32_t refcon[] = {window, CL(basic.legacy[5])};
+    const uint32_t collapse[] = {window, 1};
+    const uint32_t set_title[] = {window, title_address};
+    if (!cfp_private(&ref, 0xb2da8, standard, NELEM(standard), NULL) ||
+        !cfp_private(&ref, 0xb5688, refcon, NELEM(refcon), NULL) ||
+        ((CL(basic.legacy[6]) & 1) && !cfp_private(&ref, 0xb62d0, collapse, NELEM(collapse), NULL)) ||
+        (!has_legacy_unicode && !cfp_private(&ref, 0xb2cb8, set_title, NELEM(set_title), NULL)))
+        return 0;
+
+    if (has_legacy_unicode) {
+        if (!window_collection_restore_title(&ref, collection, window, unicode_item, legacy_unicode_size, &status))
+            return 0;
+        if (status)
+            return cfp_private(&ref, 0xb2a90, &window, 1, NULL) && window_result(call, status);
+    }
+
+    if (unicode_size) {
+        if (!window_collection_restore_title(&ref, collection, window, window_collection_title_id, unicode_size, &status))
+            return 0;
+        if (status)
+            return cfp_private(&ref, 0xb2a90, &window, 1, NULL) && window_result(call, status);
+    }
+
+    if (version == 1) {
+        _Alignas(8) uint32_t legacy_class = 0, legacy_attributes = 0;
+        const uint32_t classify[] = {window, US_TO_SYN68K(&legacy_class), US_TO_SYN68K(&legacy_attributes)};
+        if (!cfp_private(&ref, 0xd0b0, classify, NELEM(classify), NULL))
+            return 0;
+        window_class = CL(legacy_class);
+        attributes = CL(legacy_attributes);
+        adjusted = legacy_attributes;
+        const uint32_t adjust[] = {window_class, US_TO_SYN68K(&adjusted)};
+        if (!cfp_private(&ref, 0x34064, adjust, NELEM(adjust), NULL))
+            return 0;
+    }
+
+    _Alignas(128) uint32_t record[17] = {0};
+    const uint32_t address = US_TO_SYN68K(record);
+    if (!window_info_record(&ref, property_get, window, address, &status) ||
+        (status && !initialize_window_info(&ref, window, record)) ||
+        !cache_window_class(&ref, record, window_class, CL(adjusted)) ||
+        !window_info_record(&ref, property_set, window, address, &status))
+        return 0;
+    if (status)
+        return cfp_private(&ref, 0xb2a90, &window, 1, NULL) && window_result(call, status);
+
+    const uint32_t normalized = CL(adjusted);
+    const uint32_t change[] = {window, normalized & ~attributes, attributes & ~normalized};
+    const uint32_t order[] = {window, UINT32_MAX, window, 1};
+    return (attributes == normalized || cfp_private(&ref, 0xb2b38, change, NELEM(change), NULL)) &&
+           ((version == 2 && window_class == window_utility_class) || cfp_private(&ref, 0xf694, order, NELEM(order), NULL)) &&
+           cfp_private(&ref, 0xeb38, &window, 1, NULL) && cfp_write(output, window) && window_result(call, noErr);
+}
+
+static int window_sheet_transition(const ROMlib_carbon_reference* ref, uint32_t sheet, uint32_t parent, bool show)
+{
+    _Alignas(8) Rect bounds = {0};
+    const uint32_t query[] = {parent, 0x21, US_TO_SYN68K(&bounds)};
+    if (!cfp_private(ref, 0xb2d30, query, NELEM(query), NULL))
+        return 0;
+    const int16_t horizontal = (CW(bounds.left) + CW(bounds.right)) / 2;
+    const int16_t vertical = (CW(bounds.top) + CW(bounds.bottom)) / 2;
+    bounds = (Rect){CW(vertical - 5), CW(horizontal - 5), CW(vertical + 5), CW(horizontal + 5)};
+    const uint32_t transition[] = {sheet, 1, show ? 1 : 2, query[2]};
+    return cfp_private(ref, 0xb6c90, transition, NELEM(transition), NULL);
+}
+
+int ROMlib_carbon_show_hide_sheet_window(ROMlib_carbon_ppc_frame* call, bool show)
+{
+    const char* name = show ? "ShowSheetWindow" : "HideSheetWindow";
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_reference_function("CarbonLib", name, &ref))
+        return 0;
+    if (!window_property_layout(&ref, show ? 0x147f0 : 0x14928))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    const uint32_t sheet = call->words[0];
+    const uint32_t requested_parent = call->words[1];
+    uint32_t valid;
+    if (!cfp_private(&ref, 0xb2c28, &sheet, 1, &valid))
+        return 0;
+    if (!valid)
+        return window_result(call, window_invalid);
+    if (show) {
+        if (!cfp_private(&ref, 0xb2c28, &requested_parent, 1, &valid))
+            return 0;
+        if (!valid)
+            return window_result(call, window_invalid);
+    }
+
+    _Alignas(8) uint32_t window_class = 0, parent = CL(requested_parent);
+    const uint32_t classify[] = {sheet, US_TO_SYN68K(&window_class)};
+    if (!cfp_private(&ref, 0xb2b08, classify, NELEM(classify), NULL))
+        return 0;
+    if (CL(window_class) != 11 && CL(window_class) != 15)
+        return window_result(call, paramErr);
+
+    const uint32_t parent_address = US_TO_SYN68K(&parent);
+    const uint32_t parent_tag = TICK("spar");
+    if (show) {
+        const uint32_t scope[] = {sheet, 2, 0};
+        const uint32_t attach[] = {sheet, parent_tag, 4, parent_address};
+        const uint32_t position[] = {sheet, requested_parent, 8};
+        return cfp_private(&ref, 0xb3a38, scope, NELEM(scope), NULL) &&
+               cfp_private(&ref, 0xb4500, attach, NELEM(attach), NULL) &&
+               cfp_private(&ref, 0xb6c60, position, NELEM(position), NULL) &&
+               cfp_private(&ref, 0xb6c78, &sheet, 1, NULL) &&
+               window_sheet_transition(&ref, sheet, requested_parent, true) &&
+               cfp_private(&ref, 0xb4410, &sheet, 1, NULL) && window_result(call, noErr);
+    }
+
+    parent = 0;
+    const uint32_t lookup[] = {sheet, parent_tag, 4, 0, parent_address};
+    if (!cfp_private(&ref, 0xb4530, lookup, NELEM(lookup), NULL))
+        return 0;
+    if (!parent)
+        return window_result(call, paramErr);
+    return cfp_private(&ref, 0xb43b0, &sheet, 1, NULL) &&
+           window_sheet_transition(&ref, sheet, CL(parent), false) && window_result(call, noErr);
 }
 
 static int first_process_window(const ROMlib_carbon_reference* ref, uint32_t candidate, uint32_t* window)
@@ -5201,7 +6042,7 @@ static int change_window_attributes(const ROMlib_carbon_reference* ref, ROMlib_c
     uint32_t backend;
     if (!window_attribute_backend(ref, &backend))
         return 0;
-    if (backend && (window_class == 6 || window_class == window_sheet_class) && ((set | clear) & 0xf09fffff))
+    if (backend && (window_class == 6 || window_class == window_utility_class) && ((set | clear) & 0xf09fffff))
         return ROMlib_carbon_invoke_frame(ref->function, call);
 
     int redraw = 0;
@@ -5230,7 +6071,7 @@ static int window_metadata(const ROMlib_carbon_reference* ref, enum carbon_prope
         uint32_t mask;
         if (!class_mask(ref, argument, &mask))
             return 0;
-        if (!mask || argument == window_sheet_class)
+        if (!mask || argument == window_utility_class)
             return window_result(call, paramErr);
     }
 
@@ -5256,7 +6097,7 @@ static int window_metadata(const ROMlib_carbon_reference* ref, enum carbon_prope
     }
 
     const uint32_t previous = CL(record[window_class_field]);
-    if (previous == argument || previous == window_sheet_class)
+    if (previous == argument || previous == window_utility_class)
         return window_result(call, noErr);
     _Alignas(8) uint32_t attributes = record[window_attribute_field];
     const uint32_t adjust[] = {argument, US_TO_SYN68K(&attributes)};
