@@ -155,9 +155,10 @@ static void CALLBACK exercise_dialog(HWND unused, UINT message, UINT_PTR timer, 
             SetDlgItemTextA(page, 200 + field, "edited");
     }
     for (unsigned check = 0; ROMlib_preferences_check_label(check); ++check) {
-        HWND page = preferences_container(dialog, 300 + check);
-        assert(page == state->pages[check == 6 || check >= 15 ? 4 : 3]);
-        SendDlgItemMessage(page, 300 + check, BM_SETCHECK, BST_CHECKED, 0);
+        unsigned control = IDC_PREF_CLOSE_QUIT + check;
+        HWND page = preferences_container(dialog, control);
+        assert(page == state->pages[control == IDC_PREF_DEBUG || control >= IDC_PREF_NO_WARN32 ? 4 : 3]);
+        SendDlgItemMessage(page, control, BM_SETCHECK, BST_CHECKED, 0);
     }
     HWND slider = GetDlgItem(state->pages[0], IDC_PREF_REFRESH_SLIDER);
     SendMessage(slider, TBM_SETPOS, TRUE, 10);
