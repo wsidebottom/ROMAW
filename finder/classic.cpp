@@ -3689,7 +3689,7 @@ LRESULT CALLBACK app_combo_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp, UIN
             if (size >= 0) {
                 std::wstring text(size + 1, L'\0');
                 SendMessageW(window, CB_GETLBTEXT, index, reinterpret_cast<LPARAM>(text.data()));
-                auto old = SelectObject(dc, chicago);
+                auto old = SelectObject(dc, GetDlgCtrlID(window) == app_cpu ? geneva : chicago);
                 RECT label{4, 1, bounds.right - 18, bounds.bottom - 1};
                 draw_text(dc, text.c_str(), -1, &label, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
                 SelectObject(dc, old);
@@ -3765,8 +3765,8 @@ void build_app_controls(HWND window, const AppPreferences& app)
     edit(app_height_field, app_component(app.fields[2], 'x', 1), 194, 121, 41, 5);
     label(app_labels[3], 238, 124, 40);
     combo(app_first + 3, app_colors, app_number(app.fields[3]), 278, 121, 104);
-    label(app_labels[6], 388, 124, 38);
-    edit(app_first + 6, app.fields[6], 425, 121, 27, 4);
+    label(app_labels[6], 386, 124, 31);
+    edit(app_first + 6, app.fields[6], 417, 121, 35, 4);
     label(app_labels[4], 12, 147, 124);
     edit(app_first + 4, app.fields[4], 140, 144, 65, 16);
     label(app_labels[5], 212, 147, 106);
@@ -3774,11 +3774,12 @@ void build_app_controls(HWND window, const AppPreferences& app)
     label(L"Macintosh Model:", 12, 170, 124);
     combo(app_model, app_models, app.model, 140, 167, 312);
     label(L"CPU Type:", 12, 193, 124);
-    combo(app_cpu, app_cpus, app.cpu, 140, 190, 72);
-    label(L"(This setting affects the default application run mode)", 220, 190, 232);
+    combo(app_cpu, app_cpus, app.cpu, 140, 190, 76);
+    make(L"STATIC", L"(This setting affects the\r\n default application run mode)", SS_LEFT, 0, 221, 188, 231, 28);
     const int row = 214;
     label(L"Gestalt overrides", 12, row, 420);
-    auto list = make(L"LISTBOX", L"", WS_GROUP | WS_BORDER | WS_VSCROLL | WS_TABSTOP | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
+    auto list = make(L"LISTBOX", L"", WS_GROUP | WS_BORDER | WS_VSCROLL | WS_TABSTOP | LBS_NOTIFY |
+                                        LBS_NOINTEGRALHEIGHT | LBS_DISABLENOSCROLL,
                      app_gestalt_list, 12, row + 18, app_width - 24, 54);
     for (const auto& statement : app.gestalts)
         SendMessageW(list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(preference_wide(statement).c_str()));
