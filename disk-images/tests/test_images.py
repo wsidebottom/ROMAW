@@ -101,8 +101,8 @@ def hfsplus(bad_name=False):
     return raw
 
 
-def classic_hfs(custom_icon=False):
-    """Original 64 KiB HFS image: empty extents tree, two catalog leaves."""
+def classic_hfs(custom_icon=False, nul_filename=False):
+    """Original 64 KiB HFS image with an empty extents tree."""
     raw = bytearray(512 * 128)
     m = memoryview(raw)[1024:1536]
     u16(m, 0, 0x4244)
@@ -187,7 +187,9 @@ def classic_hfs(custom_icon=False):
         raw[5632 : 5632 + len(resource)] = resource
     records.append(thread(17, 2, "Folder"))
     groups = [records[:-1], records[-1:]] if custom_icon else [records]
-    u32(raw, 2560 + 20, len(records))
+    if nul_filename:
+        groups.append([record(17, "Bad\0Name", False, 18)])
+    u32(raw, 2560 + 20, sum(map(len, groups)))
     u32(raw, 2560 + 28, len(groups))
     for node, group in enumerate(groups, 1):
         leaf = memoryview(raw)[2560 + node * 512 : 3072 + node * 512]
@@ -264,6 +266,7 @@ def main():
     raw = hfsplus()
     classic = classic_hfs()
     run(classic, "classic.hfv")
+    run(classic_hfs(nul_filename=True), "classic-nul-filename.hfv")
     deep_cache = cache / ("long-cache-" * 10) / ("long-cache-" * 10)
     deep_cache.mkdir(parents=True)
     output = (

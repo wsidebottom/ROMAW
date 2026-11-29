@@ -220,6 +220,9 @@ class ClassicHfs : public std::enable_shared_from_this<ClassicHfs> {
             if (b[0] != 1 && b[0] != 2)
                 return;
             check(n - at >= (b[0] == 1 ? 70u : 102u), "Truncated HFS catalog entry");
+            // An invalid file name need not prevent reads of other files on the volume.
+            if (b[0] == 2 && std::find(p + 7, p + 7 + p[6], 0) != p + 7 + p[6])
+                return;
             auto text = filename(p + 7, p[6]);
             items.push_back({number(p + 2), number(b + (b[0] == 1 ? 6 : 20)), text, {b, p + n}});
         });
