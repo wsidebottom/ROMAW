@@ -531,7 +531,8 @@ def main():
     # ROMAW owns its executable icon. Embed only the DPI/common-controls
     # manifest here, avoiding duplicate RT_GROUP_ICON and RT_ICON IDs.
     manifest = OUT / "finder-integrated.rc"
-    fixed_version = RELEASE_VERSION.replace(".", ",") + ",0,0"
+    version_parts = RELEASE_VERSION.split(".")
+    fixed_version = ",".join(version_parts + ["0"] * (4 - len(version_parts)))
     manifest.write_text(
         f'1 24 "{(native_path("application_manifest")).as_posix()}"\n'
         f"1 VERSIONINFO\n FILEVERSION {fixed_version}\n PRODUCTVERSION {fixed_version}\n"

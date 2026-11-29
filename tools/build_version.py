@@ -24,7 +24,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-RELEASE_VERSION = "1.1"
+RELEASE_VERSION = "1.1.1"
 
 
 @lru_cache(maxsize=1)

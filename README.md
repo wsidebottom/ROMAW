@@ -18,9 +18,9 @@ Third-party software and assets remain subject to their applicable licenses.
 
 ## Download
 
-[Download ROMAW 1.1 for Windows x64](https://github.com/wsidebottom/ROMAW/releases/download/v1.1/ROMAW-1.1-windows-x64.zip).
+[Download ROMAW 1.1.1 for Windows x64](https://github.com/wsidebottom/ROMAW/releases/download/v1.1.1/ROMAW-1.1.1-windows-x64.zip).
 Extract the entire ZIP, then run `ROMAW.exe`. Windows 10 or later is required.
-See the [version 1.1 release](https://github.com/wsidebottom/ROMAW/releases/tag/v1.1)
+See the [version 1.1.1 release](https://github.com/wsidebottom/ROMAW/releases/tag/v1.1.1)
 for release notes and the SHA-256 checksum.
 
 ## Screenshots
@@ -187,5 +187,5 @@ Git operations belong at this workspace root. Build output, dependency prefixes,
 runtime apps and preserved repository histories under `build/git-history/` are
 local artifacts excluded from Git.
 
-ROMAW 1.1 identifies builds as `ROMAW version 1.1 (<git-commit>)` in command-line output,
+ROMAW 1.1.1 identifies builds as `ROMAW version 1.1.1 (<git-commit>)` in command-line output,
 About dialogs and Windows file properties. The commit is read from Git at build time.
