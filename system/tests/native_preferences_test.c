@@ -46,7 +46,7 @@ const char* ROMlib_preferences_field_label(unsigned field)
 
 const char* ROMlib_preferences_check_label(unsigned check)
 {
-    return check < 21 ? "check" : NULL;
+    return check <= IDC_PREF_SUBSTITUTE_FONTS - IDC_PREF_CLOSE_QUIT ? "check" : NULL;
 }
 
 int ROMlib_preferences_check(ROMlib_extra_preferences* prefs, unsigned check)
@@ -154,7 +154,7 @@ static void CALLBACK exercise_dialog(HWND unused, UINT message, UINT_PTR timer, 
         else
             SetDlgItemTextA(page, 200 + field, "edited");
     }
-    for (unsigned check = 0; check < 21; ++check) {
+    for (unsigned check = 0; ROMlib_preferences_check_label(check); ++check) {
         HWND page = preferences_container(dialog, 300 + check);
         assert(page == state->pages[check == 6 || check >= 15 ? 4 : 3]);
         SendDlgItemMessage(page, 300 + check, BM_SETCHECK, BST_CHECKED, 0);
