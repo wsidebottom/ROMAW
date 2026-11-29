@@ -1007,8 +1007,18 @@ bool owner_draw(UINT msg, LPARAM lp, LRESULT& result)
             flags |= ROMAW_GRAPHICS_ITEM_SELECTED;
         if (GetPropW(d->hwndItem, L"FinderDefault"))
             flags |= ROMAW_GRAPHICS_ITEM_DEFAULT;
-        if (paint_manager_control(dc, r, ROMAW_GRAPHICS_BUTTON, flags, caption, 0, 100, 0,
+        bool enabled = (flags & ROMAW_GRAPHICS_ITEM_ENABLED) != 0;
+        if (paint_manager_control(dc, r, ROMAW_GRAPHICS_BUTTON, flags, enabled ? caption : nullptr, 0, 100, 0,
                                   GetPropW(GetParent(d->hwndItem), L"FinderWhite") ? RGB(255, 255, 255) : gray)) {
+            if (!enabled) {
+                // Keep the QuickDraw frame and give disabled labels neutral grey ink.
+                int saved = SaveDC(dc);
+                SelectObject(dc, chicago);
+                SetBkMode(dc, TRANSPARENT);
+                SetTextColor(dc, RGB(128, 128, 128));
+                draw_text(dc, caption, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_HIDEPREFIX);
+                RestoreDC(dc, saved);
+            }
             result = TRUE;
             return true;
         }
@@ -2488,7 +2498,8 @@ LRESULT CALLBACK list_style_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
     }
     if (msg == WM_NCMOUSEMOVE || msg == WM_PAINT || msg == WM_SIZE || msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL ||
         msg == WM_HSCROLL || msg == WM_VSCROLL || msg == LVM_SCROLL || msg == LVM_ENSUREVISIBLE ||
-        msg == WM_WINDOWPOSCHANGED || msg == LB_SETTOPINDEX || msg == LB_RESETCONTENT || msg == LB_ADDSTRING || msg == WM_ENABLE || msg == WM_CAPTURECHANGED)
+        msg == WM_WINDOWPOSCHANGED || msg == LB_SETTOPINDEX || msg == LB_RESETCONTENT || msg == LB_ADDSTRING ||
+        msg == LB_INSERTSTRING || msg == LB_DELETESTRING || msg == WM_ENABLE || msg == WM_CAPTURECHANGED)
         paint_scrollbars(w);
     if (msg == WM_NCDESTROY) {
         auto host = scrollbar_hosts.find(w);
@@ -3659,6 +3670,18 @@ struct Notice {
 constexpr int alert_frame = 8;
 constexpr int app_width = 464, app_height = 400;
 
+// Keep the preference statement intact and format only the visible row.
+std::wstring gestalt_row(const std::string& statement)
+{
+    const size_t key_end = statement[8] == '0' ? 18 : 14;
+    auto equals = statement.find('=', key_end);
+    auto first = statement.find_first_not_of(" \t", equals + 1);
+    auto last = statement.find_last_not_of("; \t");
+    auto value = first != std::string::npos && last >= first ? statement.substr(first, last - first + 1)
+                                                             : std::string{};
+    return preference_wide(statement.substr(8, key_end - 8) + "=" + value);
+}
+
 int app_number(const std::string& text)
 {
     return int(std::strtol(text.c_str(), nullptr, 10));
@@ -3792,7 +3815,7 @@ void build_app_controls(HWND window, const AppPreferences& app)
                      app_gestalt_list, 12, row + 18, app_width - 24, 54);
     style_listbox(list);
     for (const auto& statement : app.gestalts)
-        SendMessageW(list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(preference_wide(statement).c_str()));
+        SendMessageW(list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(gestalt_row(statement).c_str()));
     label(L"Type", 12, row + 77, 96);
     label(L"Value", 116, row + 77, 116);
     auto type = make(L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, app_gestalt_type, 12, row + 94, 96, 19);
@@ -3888,7 +3911,7 @@ void update_app_gestalt(HWND window, AppPreferences& app, int command)
             message_box(window, L"That selector already exists. Select it and choose Update.", MB_OK | MB_ICONWARNING);
             return;
         }
-    auto text = preference_wide(statement);
+    auto text = gestalt_row(statement);
     if (command == app_gestalt_add) {
         selected = SendMessageW(list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text.c_str()));
         if (selected < 0)

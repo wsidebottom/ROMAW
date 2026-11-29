@@ -873,12 +873,20 @@ def main():
         assert send(get_item(dialog, 119), 0xF0) == 1  # BM_GETCHECK
         send(get_item(dialog, 119), 0xF5)  # BM_CLICK
         assert send(list_, 0x18B) == 2  # LB_GETCOUNT
+        def gestalt_row(index):
+            text = c.create_unicode_buffer(256)
+            assert send(list_, 0x189, index, c.addressof(text)) > 0  # LB_GETTEXT
+            return text.value
+
+        assert gestalt_row(0) == "'keep'={0,1}"
+        assert not enabled(get_item(dialog, 116)) and not enabled(get_item(dialog, 117))
         assert send(list_, 0x186, 0) == 0  # LB_SETCURSEL
         control_command(dialog, 113, 1)  # LBN_SELCHANGE
         wait(lambda: caption(get_item(dialog, 118)) == "keep", "load the selected Gestalt type")
         assert caption(get_item(dialog, 114)) == "1"
         field(dialog, 114, "3")
         send(dialog, 0x111, 116)  # Commit Update before changing the selected row.
+        assert gestalt_row(0) == "'keep'={0,3}"
         assert send(list_, 0x186, 1) == 1
         control_command(dialog, 117)  # Delete
         wait(lambda: send(list_, 0x18B) == 1, "delete Gestalt")
@@ -886,6 +894,7 @@ def main():
         field(dialog, 114, "'TEXT'")
         control_command(dialog, 115)  # Add
         wait(lambda: send(list_, 0x18B) == 2, "add Gestalt")
+        assert gestalt_row(1) == "0x74657374={0,0x54455854}"
         values = {100: "Configured Finder test", 101: "7", 107: "6", 108: "1", 102: "800", 109: "600",
                   104: "8m", 105: "32m", 106: "150"}
         for id_, value in values.items():
