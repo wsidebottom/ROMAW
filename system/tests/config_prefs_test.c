@@ -211,12 +211,12 @@ int main(int argc, char** argv)
     assert(!config_prefs_validate_line("SoundOff=1"));
     write_text("retired-flags.ini", "[Defaults]\nNoClock=1\n"
                                     "[APPL.TEST]\nSoundOff=1\n"
-                                    "Rule000000=Version(0):0{NoClock=1;};\n"
+                                    "Rule000000=Version(0x0):0x0{NoClock=1;};\n"
                                     "Accelerated=1\nNoWarn32=1\n"
                                     "[APPL.OTHR]\nPrintingHack=0\nScreenLocation=2,3\n");
     expect_script("retired-flags.ini", "Defaults", "Options={};\nNoClock=1;\n");
     expect_script("retired-flags.ini", "APPL.TEST",
-                  "Options={};\nVersion(0):0{NoClock=1;};\nNoWarn32=1;\n");
+                  "Options={};\nVersion(0x0):0x0{NoClock=1;};\nNoWarn32=1;\n");
     expect_script("retired-flags.ini", "APPL.OTHR", "Options={};\n");
     assert(!config_prefs_validate_line("ScreenSize=wide,tall"));
     assert(!config_prefs_validate_line("SysZone=999999999999999999999m"));
