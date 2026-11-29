@@ -236,7 +236,7 @@ int main(void)
             assert(!strcmp(result.fields[16], "1"));
             assert(!strcmp(result.fields[17], "2"));
             assert(!strcmp(result.fields[18], "1.5x"));
-            assert(result.checks == 0x1fffff);
+            assert(result.checks == (1u << (IDC_PREF_SUBSTITUTE_FONTS - IDC_PREF_CLOSE_QUIT + 1)) - 1);
         }
     }
     assert(applied == 4 && saved == 1 && defaults_saved == 2);
