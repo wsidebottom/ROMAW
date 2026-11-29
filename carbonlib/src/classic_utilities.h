@@ -846,7 +846,7 @@ static int carbon_BlockMoveDataUncached(ROMlib_carbon_ppc_frame* call)
     return carbon_copy_uncached(call, FALSE);
 }
 
-static int carbon_memory_hold(ROMlib_carbon_ppc_frame* call, unsigned selector)
+static int carbon_memory_dispatch(ROMlib_carbon_ppc_frame* call, unsigned selector)
 {
     ROMlib_carbon_ppc_frame arguments = {0};
     arguments.words[0] = selector;
@@ -857,12 +857,34 @@ static int carbon_memory_hold(ROMlib_carbon_ppc_frame* call, unsigned selector)
 
 static int carbon_HoldMemory(ROMlib_carbon_ppc_frame* call)
 {
-    return carbon_memory_hold(call, 0);
+    return carbon_memory_dispatch(call, 0);
 }
 
 static int carbon_UnholdMemory(ROMlib_carbon_ppc_frame* call)
 {
-    return carbon_memory_hold(call, 1);
+    return carbon_memory_dispatch(call, 1);
+}
+
+/* These PPC entry points use the active MemoryDispatch vector, including
+   any System or application patch installed on trap $A05C. */
+static int carbon_MakeMemoryResident(ROMlib_carbon_ppc_frame* call)
+{
+    return carbon_memory_dispatch(call, 11);
+}
+
+static int carbon_ReleaseMemoryData(ROMlib_carbon_ppc_frame* call)
+{
+    return carbon_memory_dispatch(call, 12);
+}
+
+static int carbon_MakeMemoryNonResident(ROMlib_carbon_ppc_frame* call)
+{
+    return carbon_memory_dispatch(call, 13);
+}
+
+static int carbon_FlushMemory(ROMlib_carbon_ppc_frame* call)
+{
+    return carbon_memory_dispatch(call, 14);
 }
 
 static int carbon_NumToString(ROMlib_carbon_ppc_frame* call)

@@ -56,6 +56,7 @@ MAKE_HIDDEN(resmapptr);
 typedef HIDDEN_resmapptr* resmaphand;
 
 extern void ROMlib_get_override_attributes(Handle resource_map, uint8* attributes);
+extern OSErr ROMlib_insert_override_file(INTEGER reference, INTEGER target);
 
 #define NAMEOFF(map) Hx(map, namoff)
 #define NAMEOFFX(map) ((STARH(map))->namoff)

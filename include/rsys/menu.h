@@ -278,6 +278,9 @@ typedef struct PACKED {
 
 extern int ROMlib_sticky_menus_p;
 extern void ROMlib_prepare_quit_menu_key(void);
+extern OSErr ROMlib_copy_menu_item_state(MenuHandle source, MenuHandle destination);
+extern OSErr ROMlib_menu_item_scalar_data(MenuHandle menu, INTEGER item, unsigned char* record, StringPtr text,
+                                         MenuHandle submenu_handle, bool setting);
 extern int ROMlib_AppleChar;
 
 void cleanup_icon_info(icon_info_t* info);
@@ -317,8 +320,12 @@ extern LONGINT ROMlib_menu_event(const EventRecord* event);
 void ROMlib_menu_hide_bar(void);
 void ROMlib_menu_show_bar(void);
 void ROMlib_menu_set_bar_height(INTEGER height);
+void ROMlib_menu_adjust_desktop_region(RgnHandle desktop);
 void ROMlib_menu_validate_bar(void);
 void ROMlib_menu_invalidate_sizes(void);
+void ROMlib_menu_invalidate_pixels(MenuHandle menu);
+OSErr ROMlib_menu_cache_pixels(MenuHandle menu, const Rect* bounds);
+Boolean ROMlib_menu_redraw_pixels(MenuHandle menu, const Rect* bounds);
 void ROMlib_menu_restore_bar(boolean_t redraw);
 int ROMlib_menu_item_count(MenuHandle menu);
 void ROMlib_menu_sync_saved_insert(MenuHandle menu, INTEGER after, int inserted, int old_count, uint32_t old_flags);

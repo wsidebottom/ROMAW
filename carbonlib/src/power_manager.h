@@ -60,6 +60,12 @@ CARBON_POWER(SetDimSuspendState, 0x2c, 0x71802, (uint8_t)call->words[0])
 
 #undef CARBON_POWER
 
+static int carbon_GetCPUSpeed(ROMlib_carbon_ppc_frame* call)
+{
+    const ROMlib_carbon_ppc_frame arguments = {.words = {UINT32_MAX}};
+    return ROMlib_carbon_call_register_vector(0x0614, 0x71832, 0xa485, 1, &arguments, call->words);
+}
+
 static int carbon_GetScaledBatteryInfo(ROMlib_carbon_ppc_frame* call)
 {
     uint32_t* output = call->words[1] ? ROMlib_carbon_try_guest_memory(call->words[1], sizeof *output, 1) : NULL;

@@ -8,7 +8,8 @@
   Functions: HCreateResFile_helper, ROMlib_initialize_resource_descriptor, ROMlib_mgetres, ROMlib_mgetres2,
              ROMlib_open_resource_descriptor, ROMlib_open_data_resource_descriptor, ROMlib_open_data_resource_file,
              ROMlib_create_data_resource_file, ROMlib_detach_resource_file, ROMlib_detached_resource_maps,
-             ROMlib_insert_resource_file, ROMlib_open_orphan_resource_file, ROMlib_resource_chain_refnum,
+             ROMlib_insert_override_file, ROMlib_insert_resource_file, ROMlib_open_orphan_resource_file,
+             ROMlib_resource_chain_refnum,
              ROMlib_resource_file_already_open, ROMlib_resource_file_map,
              ROMlib_rntohandl
 
@@ -212,6 +213,34 @@ OSErr ROMlib_detach_resource_file(INTEGER reference)
     select_after_detach(map);
     PP_ASSIGN(HxX(map, nextmap), (Handle)detached_maps);
     detached_maps = map;
+    invalidate_resource_chain();
+    return noErr;
+}
+
+OSErr ROMlib_insert_override_file(INTEGER reference, INTEGER target)
+{
+    Handle previous, target_previous;
+    resmaphand map = ROMlib_rntohandl(reference ? reference : CW(SysMap), &previous);
+    resmaphand target_map = ROMlib_rntohandl(target ? target : CW(SysMap), &target_previous);
+    if (!map || !target_map) {
+        ResErr = CWC(resFNotFound);
+        return resFNotFound;
+    }
+    if (map == target_map)
+        return paramErr;
+
+    /* A contiguous run of override maps is searched ahead of its base map. */
+    if (target_previous != (Handle)map) {
+        unlink_resource_map(map, (resmaphand)previous, 0);
+        PP_ASSIGN(HxX(map, nextmap), (Handle)target_map);
+        if (target_previous) {
+            resmaphand before = (resmaphand)target_previous;
+            PP_ASSIGN(HxX(before, nextmap), (Handle)map);
+        }
+        else
+            HIDDEN_RAW_SET(TopMapHndl_H, RM((Handle)map));
+    }
+    HxX(map, resfatr) |= CWC(0x0002);
     invalidate_resource_chain();
     return noErr;
 }

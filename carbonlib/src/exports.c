@@ -18,13 +18,16 @@
 #include "carbon_threads.h"
 #include "application_access.h"
 #include "multiprocessing_memory.h"
+#include "multiprocessing_sync.h"
 #include "atsu_entries.h"
 #include "textension.h"
 #include "type_selection.h"
 #include "script_utilities.h"
+#include "html_rendering.h"
 #include "debug_entries.h"
 #include "rsys/ptocflags.h"
 #include "rsys/picture.h"
+#include "rsys/resource.h"
 
 #define CARBON_TEXTENSION(name, operation)                       \
     static int carbon_##name(ROMlib_carbon_ppc_frame* call)      \
@@ -306,6 +309,7 @@ CARBON_SOUND_INFO(SetSoundOutputInfo, true)
         return ROMlib_carbon_sound_input(call, operation);  \
     }
 
+CARBON_SOUND_INPUT(SPBVersion, input_version)
 CARBON_SOUND_INPUT(SPBGetIndexedDevice, input_index)
 CARBON_SOUND_INPUT(SPBOpenDevice, input_open)
 CARBON_SOUND_INPUT(SPBCloseDevice, input_close)
@@ -485,6 +489,15 @@ CARBON_TEXT_EDIT(TEFeatureFlag, 2, 0x0ef4, 0x3aae, 0x0e)
 
 #undef CARBON_TEXT_EDIT
 
+static int carbon_TESetClickLoop(ROMlib_carbon_ppc_frame* call)
+{
+    uint32_t record;
+    if (!call->words[1] || !cfp_get(call->words[1], &record) || !record ||
+        !ROMlib_carbon_guest_memory(record, offsetof(TERec, clikLoop) + sizeof(uint32_t), 1))
+        return 0;
+    return cfp_write(record + offsetof(TERec, clikLoop), call->words[0]);
+}
+
 static int carbon_picture_utility(ROMlib_carbon_ppc_frame* call, ROMlib_carbon_ppc_frame arguments, const char* name,
                                   int (*invoke)(ROMlib_carbon_ppc_frame*), bool uses_token)
 {
@@ -610,6 +623,18 @@ static uint32_t carbon_SetA5(uint32_t value)
 static uint32_t carbon_SetCurrentA5(void)
 {
     return carbon_SetA5(CL((uint32_t)(uintptr_t)CurrentA5));
+}
+
+static int carbon_InsertOverrideFile(ROMlib_carbon_ppc_frame* call)
+{
+    call->words[0] = ROMlib_insert_override_file((int16)call->words[0], (int16)call->words[1]);
+    return 1;
+}
+
+static int carbon_InsertSystemOverrideFile(ROMlib_carbon_ppc_frame* call)
+{
+    call->words[0] = ROMlib_insert_override_file((int16)call->words[0], CW(SysMap));
+    return 1;
 }
 
 static int carbon_MPDataToCode(ROMlib_carbon_ppc_frame* call)
@@ -1897,6 +1922,12 @@ static const ROMlib_carbon_export exports[] = {
     {"GetIconSizesFromIconRef", carbon_GetIconSizesFromIconRef, ROMLIB_CARBON_PPC_FRAME, 0x445, "IconServicesLib",
      ROMLIB_CARBON_PPC_ONLY},
     {"PlotIconRefInPort", carbon_PlotIconRefInPort, ROMLIB_CARBON_PPC_FRAME, 0x31f18, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"CompositeIconRef", carbon_CompositeIconRef, ROMLIB_CARBON_PPC_FRAME, 0x437, "IconServicesLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"IsIconRefComposite", carbon_IsIconRefComposite, ROMLIB_CARBON_PPC_FRAME, 0x438, "IconServicesLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"GetIconRefVariant", carbon_GetIconRefVariant, ROMLIB_CARBON_PPC_FRAME, 0x439, "IconServicesLib",
+     ROMLIB_CARBON_PPC_ONLY},
     {"IsValidIconRef", carbon_IsValidIconRef, ROMLIB_CARBON_PPC_FRAME, 0x43a, "IconServicesLib",
      ROMLIB_CARBON_PPC_ONLY},
     {"ReleaseIconRef", carbon_ReleaseIconRef, ROMLIB_CARBON_PPC_FRAME, 0x43e, "IconServicesLib",
@@ -1972,6 +2003,7 @@ static const ROMlib_carbon_export exports[] = {
      ROMLIB_CARBON_PPC_ONLY},
     {"SetThemeCursorWithOptions", carbon_SetThemeCursorWithOptions, ROMLIB_CARBON_PPC_FRAME, 0xa99, "AppearanceLib",
      ROMLIB_CARBON_PPC_ONLY},
+    {"SPBVersion", carbon_SPBVersion, ROMLIB_CARBON_PPC_FRAME, 0x5f1, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
     {"SPBGetIndexedDevice", carbon_SPBGetIndexedDevice, ROMLIB_CARBON_PPC_FRAME, 0x54d, "InterfaceLib",
      ROMLIB_CARBON_PPC_ONLY},
     {"SPBOpenDevice", carbon_SPBOpenDevice, ROMLIB_CARBON_PPC_FRAME, 0x79a, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
@@ -2299,6 +2331,7 @@ static const ROMlib_carbon_export exports[] = {
     {"CountVoices", carbon_vector_CountVoices, ROMLIB_CARBON_PPC_FRAME, 0x95a, "SpeechLib", ROMLIB_CARBON_PPC_ONLY},
     {"GetIndVoice", carbon_vector_GetIndVoice, ROMLIB_CARBON_PPC_FRAME, 0x94c, "SpeechLib", ROMLIB_CARBON_PPC_ONLY},
     {"MakeVoiceSpec", carbon_vector_MakeVoiceSpec, ROMLIB_CARBON_PPC_FRAME, 0x95d, "SpeechLib", ROMLIB_CARBON_PPC_ONLY},
+    {"GetVoiceInfo", carbon_vector_GetVoiceInfo, ROMLIB_CARBON_PPC_FRAME, 0x956, "SpeechLib", ROMLIB_CARBON_PPC_ONLY},
     {"GetVoiceDescription", carbon_vector_GetVoiceDescription, ROMLIB_CARBON_PPC_FRAME, 0x945, "SpeechLib",
      ROMLIB_CARBON_PPC_ONLY},
     {"NewSpeechChannel", carbon_vector_NewSpeechChannel, ROMLIB_CARBON_PPC_FRAME, 0x958, "SpeechLib",
@@ -2502,6 +2535,7 @@ static const ROMlib_carbon_export exports[] = {
     {"GetIntModemInfo", carbon_GetIntModemInfo, ROMLIB_CARBON_PPC_FRAME, 0x903, "PowerMgrLib", ROMLIB_CARBON_PPC_ONLY},
     {"MaximumProcessorSpeed", carbon_MaximumProcessorSpeed, ROMLIB_CARBON_PPC_FRAME, 0x900, "PowerMgrLib",
      ROMLIB_CARBON_PPC_ONLY},
+    {"GetCPUSpeed", carbon_GetCPUSpeed, ROMLIB_CARBON_PPC_FRAME, 0x6c8, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
     {"CurrentProcessorSpeed", carbon_CurrentProcessorSpeed, ROMLIB_CARBON_PPC_FRAME, 0x905, "PowerMgrLib",
      ROMLIB_CARBON_PPC_ONLY},
     {"FullProcessorSpeed", carbon_FullProcessorSpeed, ROMLIB_CARBON_PPC_FRAME, 0x907, "PowerMgrLib",
@@ -3226,6 +3260,11 @@ static const ROMlib_carbon_export exports[] = {
      ROMLIB_CARBON_PPC_ONLY},
     {"RefreshMenuBarClock", carbon_RefreshMenuBarClock, ROMLIB_CARBON_PPC_FRAME, 0xaae, "MenusLib",
      ROMLIB_CARBON_PPC_ONLY},
+    {"AdjustDesktopRgnForMenuBar", carbon_AdjustDesktopRgnForMenuBar, ROMLIB_CARBON_PPC_FRAME, 0xab1, "MenusLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"CacheMenuPixels", carbon_CacheMenuPixels, ROMLIB_CARBON_PPC_FRAME, 0xab3, "MenusLib", ROMLIB_CARBON_PPC_ONLY},
+    {"RedrawCachedMenuPixels", carbon_RedrawCachedMenuPixels, ROMLIB_CARBON_PPC_FRAME, 0xaaf, "MenusLib",
+     ROMLIB_CARBON_PPC_ONLY},
     {"InvalidateCachedMenuPixels", carbon_InvalidateCachedMenuPixels, ROMLIB_CARBON_PPC_FRAME, 0xaa9, "MenusLib",
      ROMLIB_CARBON_PPC_ONLY},
     {"InvalidateAllCachedMenuPixels", carbon_InvalidateAllCachedMenuPixels, ROMLIB_CARBON_PPC_FRAME, 0xab4, "MenusLib",
@@ -3254,6 +3293,8 @@ static const ROMlib_carbon_export exports[] = {
     {"SetMenuItemTextWithCFString", carbon_SetMenuItemTextWithCFString, ROMLIB_CARBON_PPC_FRAME, 0x171f8, NULL,
      ROMLIB_CARBON_PPC_ONLY},
     {"GetMenuItemCommandID", carbon_GetMenuItemCommandID, ROMLIB_CARBON_PPC_FRAME, 0x265, "AppearanceLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"GetMenuItemPencilGlyph", carbon_GetMenuItemPencilGlyph, ROMLIB_CARBON_PPC_FRAME, 0xa94, "AppearanceLib",
      ROMLIB_CARBON_PPC_ONLY},
     {"SetMenuItemCommandID", carbon_SetMenuItemCommandID, ROMLIB_CARBON_PPC_FRAME, 0x5e278, NULL,
      ROMLIB_CARBON_PPC_ONLY},
@@ -3650,6 +3691,9 @@ static const ROMlib_carbon_export exports[] = {
     {"InsertMenuItemText", carbon_InsertMenuItemText, ROMLIB_CARBON_PPC_FRAME, 0x5f3dc, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"DeleteMenuItems", carbon_DeleteMenuItems, ROMLIB_CARBON_PPC_FRAME, 0x19334, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"CopyMenuItems", carbon_CopyMenuItems, ROMLIB_CARBON_PPC_FRAME, 0x18f48, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"CopyMenuItemData", carbon_CopyMenuItemData, ROMLIB_CARBON_PPC_FRAME, 0x15b5c, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"SetMenuItemData", carbon_SetMenuItemData, ROMLIB_CARBON_PPC_FRAME, 0x16518, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"DuplicateMenu", carbon_DuplicateMenu, ROMLIB_CARBON_PPC_FRAME, 0x18b6c, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"DuplicateMenuBar", carbon_DuplicateMenuBar, ROMLIB_CARBON_PPC_FRAME, 0x5c980, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"DisposeMenuBar", carbon_DisposeMenuBar, ROMLIB_CARBON_PPC_FRAME, 0x5c9f0, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"RegisterMenuDefinition", carbon_RegisterMenuDefinition, ROMLIB_CARBON_PPC_FRAME, 0x6eaec, NULL,
@@ -3925,6 +3969,41 @@ static const ROMlib_carbon_export exports[] = {
      ROMLIB_CARBON_PPC_ONLY},
     {"BlockMoveUncached", carbon_BlockMoveUncached, ROMLIB_CARBON_PPC_FRAME, 0x5637c, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"BlockZero", carbon_BlockZero, ROMLIB_CARBON_PPC_FRAME, 0xaf940, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"MPCreateNotification", carbon_MPCreateNotification, ROMLIB_CARBON_PPC_FRAME, 0x5a7c, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"MPDeleteNotification", carbon_MPDeleteNotification, ROMLIB_CARBON_PPC_FRAME, 0x5aa8, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"MPModifyNotification", carbon_MPModifyNotification, ROMLIB_CARBON_PPC_FRAME, 0x5ad4, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"MPModifyNotificationParameters", carbon_MPModifyNotificationParameters, ROMLIB_CARBON_PPC_FRAME, 0x5b00, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"MPCauseNotification", carbon_MPCauseNotification, ROMLIB_CARBON_PPC_FRAME, 0x5b2c, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"MPDelayUntil", carbon_MPDelayUntil, ROMLIB_CARBON_PPC_FRAME, 0x5b58, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"MPCreateTimer", carbon_MPCreateTimer, ROMLIB_CARBON_PPC_FRAME, 0x5b84, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"MPDeleteTimer", carbon_MPDeleteTimer, ROMLIB_CARBON_PPC_FRAME, 0x5bb0, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"MPSetTimerNotify", carbon_MPSetTimerNotify, ROMLIB_CARBON_PPC_FRAME, 0x5bdc, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"MPArmTimer", carbon_MPArmTimer, ROMLIB_CARBON_PPC_FRAME, 0x5c08, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"MPCancelTimer", carbon_MPCancelTimer, ROMLIB_CARBON_PPC_FRAME, 0x5c34, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"MPCreateQueue", carbon_MPCreateQueue, ROMLIB_CARBON_PPC_FRAME, 0x5790, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"MPDeleteQueue", carbon_MPDeleteQueue, ROMLIB_CARBON_PPC_FRAME, 0x57bc, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"MPNotifyQueue", carbon_MPNotifyQueue, ROMLIB_CARBON_PPC_FRAME, 0x57e8, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"MPWaitOnQueue", carbon_MPWaitOnQueue, ROMLIB_CARBON_PPC_FRAME, 0x5814, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"MPSetQueueReserve", carbon_MPSetQueueReserve, ROMLIB_CARBON_PPC_FRAME, 0x5840, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"MPCreateSemaphore", carbon_MPCreateSemaphore, ROMLIB_CARBON_PPC_FRAME, 0x586c, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"MPDeleteSemaphore", carbon_MPDeleteSemaphore, ROMLIB_CARBON_PPC_FRAME, 0x5898, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"MPSignalSemaphore", carbon_MPSignalSemaphore, ROMLIB_CARBON_PPC_FRAME, 0x58c4, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"MPWaitOnSemaphore", carbon_MPWaitOnSemaphore, ROMLIB_CARBON_PPC_FRAME, 0x58f0, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"MPCreateCriticalRegion", carbon_MPCreateCriticalRegion, ROMLIB_CARBON_PPC_FRAME, 0x591c, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"MPDeleteCriticalRegion", carbon_MPDeleteCriticalRegion, ROMLIB_CARBON_PPC_FRAME, 0x5948, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"MPEnterCriticalRegion", carbon_MPEnterCriticalRegion, ROMLIB_CARBON_PPC_FRAME, 0x5974, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"MPExitCriticalRegion", carbon_MPExitCriticalRegion, ROMLIB_CARBON_PPC_FRAME, 0x59a0, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"MPRemoteCall", carbon_MPRemoteCall, ROMLIB_CARBON_PPC_FRAME, 0x5e44, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"MPYield", carbon_MPYield, ROMLIB_CARBON_PPC_FRAME, 0x565c, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"MPCurrentTaskID", carbon_MPCurrentTaskID, ROMLIB_CARBON_PPC_FRAME, 0x5688, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"MPAllocateTaskStorageIndex", carbon_MPAllocateTaskStorageIndex, ROMLIB_CARBON_PPC_FRAME, 0x56e0, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"MPDeallocateTaskStorageIndex", carbon_MPDeallocateTaskStorageIndex, ROMLIB_CARBON_PPC_FRAME, 0x570c, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"MPGetTaskStorageValue", carbon_MPGetTaskStorageValue, ROMLIB_CARBON_PPC_FRAME, 0x5764, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"MPSetTaskStorageValue", carbon_MPSetTaskStorageValue, ROMLIB_CARBON_PPC_FRAME, 0x5738, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"MPCreateEvent", carbon_MPCreateEvent, ROMLIB_CARBON_PPC_FRAME, 0x59cc, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"MPDeleteEvent", carbon_MPDeleteEvent, ROMLIB_CARBON_PPC_FRAME, 0x59f8, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"MPSetEvent", carbon_MPSetEvent, ROMLIB_CARBON_PPC_FRAME, 0x5a24, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"MPWaitForEvent", carbon_MPWaitForEvent, ROMLIB_CARBON_PPC_FRAME, 0x5a50, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"MPProcessors", carbon_mp_processor_count, 1, 0x5528, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"MPProcessorsScheduled", carbon_mp_processor_count, 1, 0x5554, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"MPBlockCopy", carbon_vector_BlockMoveData, ROMLIB_CARBON_PPC_FRAME, 0x5c8c, NULL, ROMLIB_CARBON_PPC_ONLY},
@@ -3994,6 +4073,11 @@ static const ROMlib_carbon_export exports[] = {
     {"NewGWorld", carbon_vector_NewGWorld, ROMLIB_CARBON_PPC_FRAME, 0xaaf6c, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"SetEventMask", carbon_SetEventMask, ROMLIB_CARBON_PPC_FRAME, 0x5e7, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
     {"TickCount", carbon_TickCount, ROMLIB_CARBON_PPC_FRAME, 0x42660, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"MakeMemoryResident", carbon_MakeMemoryResident, ROMLIB_CARBON_PPC_FRAME, 0xaeda4, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"ReleaseMemoryData", carbon_ReleaseMemoryData, ROMLIB_CARBON_PPC_FRAME, 0xaedf0, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"MakeMemoryNonResident", carbon_MakeMemoryNonResident, ROMLIB_CARBON_PPC_FRAME, 0xaee3c, NULL,
+     ROMLIB_CARBON_PPC_ONLY},
+    {"FlushMemory", carbon_FlushMemory, ROMLIB_CARBON_PPC_FRAME, 0xaee88, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"UnholdMemory", carbon_UnholdMemory, ROMLIB_CARBON_PPC_FRAME, 0xaed58, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"UpdateGWorld", carbon_vector_UpdateGWorld, ROMLIB_CARBON_PPC_FRAME, 0xab038, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"AddIconToSuite", carbon_vector_AddIconToSuite, ROMLIB_CARBON_PPC_FRAME, 0x47e, "InterfaceLib",
@@ -4050,6 +4134,7 @@ static const ROMlib_carbon_export exports[] = {
     {"MeasureJustified", carbon_vector_MeasureJustified, ROMLIB_CARBON_PPC_FRAME, 0x5c9, "InterfaceLib",
      ROMLIB_CARBON_PPC_ONLY},
     {"IsCmdChar", carbon_IsCmdChar, ROMLIB_CARBON_PPC_FRAME, 0x4a2, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
+    {"FindScriptRun", carbon_FindScriptRun, ROMLIB_CARBON_PPC_FRAME, 0xa71d8, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"GetFormatOrder", carbon_GetFormatOrder, ROMLIB_CARBON_PPC_FRAME, 0x6f2, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
     {"HiliteText", carbon_HiliteText, ROMLIB_CARBON_PPC_FRAME, 0x69f, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
     {"FontScript", carbon_vector_FontScript, ROMLIB_CARBON_PPC_FRAME, 0x564, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
@@ -4096,6 +4181,8 @@ static const ROMlib_carbon_export exports[] = {
      ROMLIB_CARBON_PPC_ONLY},
     {"IconSuiteToRgn", carbon_vector_IconSuiteToRgn, ROMLIB_CARBON_PPC_FRAME, 0x5df, "InterfaceLib",
      ROMLIB_CARBON_PPC_ONLY},
+    {"ToggleDate", carbon_ToggleDate, ROMLIB_CARBON_PPC_FRAME, 0x5b5, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
+    {"ValidDate", carbon_ValidDate, ROMLIB_CARBON_PPC_FRAME, 0x6e1, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
     {"InitDateCache", carbon_vector_InitDateCache, ROMLIB_CARBON_PPC_FRAME, 0x764, "InterfaceLib",
      ROMLIB_CARBON_PPC_ONLY},
     {"InitPalettes", carbon_vector_InitPalettes, ROMLIB_CARBON_PPC_FRAME, 0x6d6, "InterfaceLib",
@@ -4548,6 +4635,7 @@ static const ROMlib_carbon_export exports[] = {
     {"TECut", carbon_vector_TECut, ROMLIB_CARBON_PPC_FRAME, 0x537, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
     {"TEDelete", carbon_vector_TEDelete, ROMLIB_CARBON_PPC_FRAME, 0x7c3, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
     {"TEGetOffset", carbon_vector_TEGetOffset, ROMLIB_CARBON_PPC_FRAME, 0x56e, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
+    {"TESetClickLoop", carbon_TESetClickLoop, ROMLIB_CARBON_PPC_FRAME, 0x797, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
     {"TEGetText", carbon_vector_TEGetText, ROMLIB_CARBON_PPC_FRAME, 0x743, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
     {"TEInsert", carbon_vector_TEInsert, ROMLIB_CARBON_PPC_FRAME, 0x47f, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
     {"TENew", carbon_vector_TENew, ROMLIB_CARBON_PPC_FRAME, 0x525, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
@@ -7059,6 +7147,9 @@ static const ROMlib_carbon_export exports[] = {
     {"FSpOpenDataForkAsResourceFile", carbon_FSpOpenDataForkAsResourceFile, ROMLIB_CARBON_PPC_FRAME, 0x3a528, NULL,
      ROMLIB_CARBON_PPC_ONLY},
     {"DetachResourceFile", carbon_DetachResourceFile, ROMLIB_CARBON_PPC_FRAME, 0x66420, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"InsertOverrideFile", carbon_InsertOverrideFile, ROMLIB_CARBON_PPC_FRAME, 0x6675c, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"InsertSystemOverrideFile", carbon_InsertSystemOverrideFile, ROMLIB_CARBON_PPC_FRAME, 0x667e8, NULL,
+     ROMLIB_CARBON_PPC_ONLY},
     {"InsertResourceFile", carbon_InsertResourceFile, ROMLIB_CARBON_PPC_FRAME, 0x6621c, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"FSpOpenOrphanResFile", carbon_FSpOpenOrphanResFile, ROMLIB_CARBON_PPC_FRAME, 0x6648c, NULL,
      ROMLIB_CARBON_PPC_ONLY},
@@ -8605,6 +8696,70 @@ static const ROMlib_carbon_export exports[] = {
      (UINT64_C(4) << 3) | (UINT64_C(5) << 6) | (UINT64_C(5) << 9) | (UINT64_C(5) << 12), 0x193, "CoreFoundationLib",
      ROMLIB_CARBON_PPC_ONLY},
     {"CFStringGetIntValue", ROMlib_carbon_cf_string_int, PTR1(4), 0x136, "CoreFoundationLib", ROMLIB_CARBON_PPC_ONLY},
+    {"HRGetHTMLRenderingLibVersion", carbon_HRGetHTMLRenderingLibVersion, ROMLIB_CARBON_PPC_FRAME, 0x2ba40, NULL,
+     ROMLIB_CARBON_PPC_ONLY},
+    {"HRRegisterURLToFSSpecUPP", carbon_HRRegisterURLToFSSpecUPP, ROMLIB_CARBON_PPC_FRAME, 0x2cb94, NULL,
+     ROMLIB_CARBON_PPC_ONLY},
+    {"HRUnregisterURLToFSSpecUPP", carbon_HRUnregisterURLToFSSpecUPP, ROMLIB_CARBON_PPC_FRAME, 0x2cc00, NULL,
+     ROMLIB_CARBON_PPC_ONLY},
+    {"HRRegisterWasURLVisitedUPP", carbon_HRRegisterWasURLVisitedUPP, ROMLIB_CARBON_PPC_FRAME, 0x2c9f4, NULL,
+     ROMLIB_CARBON_PPC_ONLY},
+    {"HRUnregisterWasURLVisitedUPP", carbon_HRUnregisterWasURLVisitedUPP, ROMLIB_CARBON_PPC_FRAME, 0x2ca60, NULL,
+     ROMLIB_CARBON_PPC_ONLY},
+    {"HRRegisterNewURLUPP", carbon_HRRegisterNewURLUPP, ROMLIB_CARBON_PPC_FRAME, 0x2cac4, NULL,
+     ROMLIB_CARBON_PPC_ONLY},
+    {"HRUnregisterNewURLUPP", carbon_HRUnregisterNewURLUPP, ROMLIB_CARBON_PPC_FRAME, 0x2cb30, NULL,
+     ROMLIB_CARBON_PPC_ONLY},
+    {"HRRegisterURLToFSRefUPP", carbon_HRRegisterURLToFSRefUPP, ROMLIB_CARBON_PPC_FRAME, 0x2d7f4, NULL,
+     ROMLIB_CARBON_PPC_ONLY},
+    {"HRUnregisterURLToFSRefUPP", carbon_HRUnregisterURLToFSRefUPP, ROMLIB_CARBON_PPC_FRAME, 0x2d860, NULL,
+     ROMLIB_CARBON_PPC_ONLY},
+    {"HRRegisterNewCFURLUPP", carbon_HRRegisterNewCFURLUPP, ROMLIB_CARBON_PPC_FRAME, 0x2d724, NULL,
+     ROMLIB_CARBON_PPC_ONLY},
+    {"HRUnregisterNewCFURLUPP", carbon_HRUnregisterNewCFURLUPP, ROMLIB_CARBON_PPC_FRAME, 0x2d790, NULL,
+     ROMLIB_CARBON_PPC_ONLY},
+    {"HRRegisterWasCFURLVisitedUPP", carbon_HRRegisterWasCFURLVisitedUPP, ROMLIB_CARBON_PPC_FRAME, 0x2d654, NULL,
+     ROMLIB_CARBON_PPC_ONLY},
+    {"HRUnregisterWasCFURLVisitedUPP", carbon_HRUnregisterWasCFURLVisitedUPP, ROMLIB_CARBON_PPC_FRAME, 0x2d6c0, NULL,
+     ROMLIB_CARBON_PPC_ONLY},
+    {"HRGetRootURL", carbon_HRGetRootURL, ROMLIB_CARBON_PPC_FRAME, 0x2c574, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"HRGetBaseURL", carbon_HRGetBaseURL, ROMLIB_CARBON_PPC_FRAME, 0x2c608, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"HRGetHTMLURL", carbon_HRGetHTMLURL, ROMLIB_CARBON_PPC_FRAME, 0x2c69c, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"HRGetTitle", carbon_HRGetTitle, ROMLIB_CARBON_PPC_FRAME, 0x2c730, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"HRGetHTMLFile", carbon_HRGetHTMLFile, ROMLIB_CARBON_PPC_FRAME, 0x2c7c4, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"HRGetRootURLAsCFString", carbon_HRGetRootURLAsCFString, ROMLIB_CARBON_PPC_FRAME, 0x2d1d4, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"HRGetBaseURLAsCFString", carbon_HRGetBaseURLAsCFString, ROMLIB_CARBON_PPC_FRAME, 0x2d268, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"HRGetHTMLURLAsCFURL", carbon_HRGetHTMLURLAsCFURL, ROMLIB_CARBON_PPC_FRAME, 0x2d2fc, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"HRGetTitleAsCFString", carbon_HRGetTitleAsCFString, ROMLIB_CARBON_PPC_FRAME, 0x2d390, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"HRGetHTMLFileAsFSRef", carbon_HRGetHTMLFileAsFSRef, ROMLIB_CARBON_PPC_FRAME, 0x2d424, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"HRGoToFSRef", carbon_HRGoToFSRef, ROMLIB_CARBON_PPC_FRAME, 0x2cf9c, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"HRGoToCFURL", carbon_HRGoToCFURL, ROMLIB_CARBON_PPC_FRAME, 0x2d028, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"HRGoToAnchorCFString", carbon_HRGoToAnchorCFString, ROMLIB_CARBON_PPC_FRAME, 0x2d0b4, NULL,
+     ROMLIB_CARBON_PPC_ONLY},
+    {"HRGoToData", carbon_HRGoToData, ROMLIB_CARBON_PPC_FRAME, 0x2d148, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"HRForceQuickdraw", carbon_HRForceQuickdraw, ROMLIB_CARBON_PPC_FRAME, 0x2c0f4, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"HRSetGrowboxCutout", carbon_HRSetGrowboxCutout, ROMLIB_CARBON_PPC_FRAME, 0x2c2a0, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"HRGetRenderedImageSize", carbon_HRGetRenderedImageSize, ROMLIB_CARBON_PPC_FRAME, 0x2bfcc, NULL,
+     ROMLIB_CARBON_PPC_ONLY},
+    {"HRSetDrawBorder", carbon_HRSetDrawBorder, ROMLIB_CARBON_PPC_FRAME, 0x2c20c, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"HRScrollToLocation", carbon_HRScrollToLocation, ROMLIB_CARBON_PPC_FRAME, 0x2c060, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"HRNewReferenceInWindow", carbon_HRNewReferenceInWindow, ROMLIB_CARBON_PPC_FRAME, 0x2cc64, NULL,
+     ROMLIB_CARBON_PPC_ONLY},
+    {"HRSetWindowRef", carbon_HRSetWindowRef, ROMLIB_CARBON_PPC_FRAME, 0x2cce8, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"HRDrawInPort", carbon_HRDrawInPort, ROMLIB_CARBON_PPC_FRAME, 0x2ce10, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"HRSetScrollbarState", carbon_HRSetScrollbarState, ROMLIB_CARBON_PPC_FRAME, 0x2c188, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"HRUtilCreateFullURL", ROMlib_carbon_html_create_full_url, ROMLIB_CARBON_PPC_FRAME, 0x2c858, NULL,
+     ROMLIB_CARBON_PPC_ONLY},
+    {"HRUtilGetFSSpecFromURL", ROMlib_carbon_html_get_fsspec_from_url, ROMLIB_CARBON_PPC_FRAME, 0x2c8dc, NULL,
+     ROMLIB_CARBON_PPC_ONLY},
+    {"HRUtilGetURLFromFSSpec", ROMlib_carbon_html_get_url_from_fsspec, ROMLIB_CARBON_PPC_FRAME, 0x2c960, NULL,
+     ROMLIB_CARBON_PPC_ONLY},
+    {"HRUtilCreateFullCFURL", ROMlib_carbon_html_create_full_cfurl, ROMLIB_CARBON_PPC_FRAME, 0x2d4b8, NULL,
+     ROMLIB_CARBON_PPC_ONLY},
+    {"HRUtilGetFSRefFromURL", ROMlib_carbon_html_get_fsref_from_url, ROMLIB_CARBON_PPC_FRAME, 0x2d53c, NULL,
+     ROMLIB_CARBON_PPC_ONLY},
+    {"HRUtilGetURLFromFSRef", ROMlib_carbon_html_get_url_from_fsref, ROMLIB_CARBON_PPC_FRAME, 0x2d5c0, NULL,
+     ROMLIB_CARBON_PPC_ONLY},
     {"CFURLCopyAbsoluteURL", ROMlib_carbon_cf_url_absolute, PTR1(5), 0x116, "CoreFoundationLib",
      ROMLIB_CARBON_PPC_ONLY},
     {"CFURLCopyFileSystemPath", ROMlib_carbon_cf_url_filesystem_path, 5 | (UINT64_C(4) << 3) | (UINT64_C(5) << 6),

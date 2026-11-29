@@ -43,6 +43,7 @@
 #include "rsys/options.h"
 #include "rsys/prefpanel.h"
 #include "QuickDraw.h"
+#include "CQuickDraw.h"
 #include "MenuMgr.h"
 #include "WindowMgr.h"
 #include "ResourceMgr.h"
@@ -58,6 +59,7 @@
 #include "SysErr.h"
 
 #include "rsys/menu.h"
+#include "rsys/host_names.h"
 #include "rsys/toolevent.h"
 #include "rsys/cquick.h"
 #include "rsys/quick.h"
@@ -84,12 +86,139 @@ static INTEGER finder_quit_item;
 static RgnHandle hidden_menu_region;
 static INTEGER hidden_menu_height;
 
+struct menu_pixel_snapshot {
+    MenuHandle menu;
+    GWorldPtr world;
+    Rect bounds;
+    Rect screen_bounds;
+    PixMapHandle screen;
+    INTEGER depth;
+    INTEGER menu_width;
+    INTEGER menu_height;
+};
+static struct menu_pixel_snapshot menu_pixels[9];
+
+PUBLIC void ROMlib_menu_invalidate_pixels(MenuHandle menu)
+{
+    for (unsigned i = 0; i < NELEM(menu_pixels); ++i) {
+        if (menu_pixels[i].world && (!menu || menu_pixels[i].menu == menu)) {
+            C_DisposeGWorld(menu_pixels[i].world);
+            menu_pixels[i] = (struct menu_pixel_snapshot){0};
+        }
+    }
+}
+
+static bool menu_pixel_rect_fits(const Rect* rect, const Rect* bounds)
+{
+    return CW(rect->left) >= CW(bounds->left) && CW(rect->top) >= CW(bounds->top) &&
+           CW(rect->right) <= CW(bounds->right) && CW(rect->bottom) <= CW(bounds->bottom) &&
+           CW(rect->left) < CW(rect->right) && CW(rect->top) < CW(rect->bottom);
+}
+
+PUBLIC OSErr ROMlib_menu_cache_pixels(MenuHandle menu, const Rect* bounds)
+{
+    if (!menu || !bounds)
+        return paramErr;
+    if (!MR(MainDevice) || ROMlib_menu_item_count(menu) <= 6)
+        return memFullErr;
+
+    PixMapHandle screen = GD_PMAP(MR(MainDevice));
+    if (!screen || !menu_pixel_rect_fits(bounds, &PIXMAP_BOUNDS(screen)))
+        return paramErr;
+    const INTEGER depth = PIXMAP_PIXEL_SIZE(screen);
+    HIDDEN_GWorldPtr result;
+    HIDDEN_RAW_SET(result, 0);
+    Rect world_bounds;
+    C_SetRect(&world_bounds, 0, 0, CW(bounds->right) - CW(bounds->left), CW(bounds->bottom) - CW(bounds->top));
+    /* Menu snapshots can survive an application heap reset. */
+    THz previous_zone = GetZone();
+    SetZone(MR(SysZone));
+    OSErr error = C_NewGWorld(&result, depth, &world_bounds, PIXMAP_TABLE(screen), NULL, 0);
+    SetZone(previous_zone);
+    if (error)
+        return error;
+    GWorldPtr world = HIDDEN_NATIVE(result);
+    PixMapHandle pixels = C_GetGWorldPixMap(world);
+    if (!C_LockPixels(pixels)) {
+        C_DisposeGWorld(world);
+        return memFullErr;
+    }
+    C_CopyBits((BitMap*)STARH(screen), (BitMap*)STARH(pixels), bounds, &PIXMAP_BOUNDS(pixels), srcCopy, NULL);
+    C_UnlockPixels(pixels);
+
+    ROMlib_menu_invalidate_pixels(menu);
+    unsigned position = 0;
+    while (position < NELEM(menu_pixels) && menu_pixels[position].world)
+        ++position;
+    if (position == NELEM(menu_pixels)) {
+        --position;
+        C_DisposeGWorld(menu_pixels[position].world);
+    }
+    memmove(&menu_pixels[1], &menu_pixels[0], position * sizeof(menu_pixels[0]));
+    menu_pixels[0] = (struct menu_pixel_snapshot){
+        menu, world, *bounds, PIXMAP_BOUNDS(screen), screen, depth, MI_WIDTH(menu), MI_HEIGHT(menu)};
+    return noErr;
+}
+
+PUBLIC Boolean ROMlib_menu_redraw_pixels(MenuHandle menu, const Rect* bounds)
+{
+    if (!menu || !MR(MainDevice))
+        return false;
+    PixMapHandle screen = GD_PMAP(MR(MainDevice));
+    for (unsigned i = 0; i < NELEM(menu_pixels); ++i) {
+        const struct menu_pixel_snapshot* saved = &menu_pixels[i];
+        if (!saved->world || saved->menu != menu)
+            continue;
+        if (!screen || screen != saved->screen || PIXMAP_PIXEL_SIZE(screen) != saved->depth ||
+            memcmp(&PIXMAP_BOUNDS(screen), &saved->screen_bounds, sizeof(Rect)) ||
+            MI_WIDTH(menu) != saved->menu_width || MI_HEIGHT(menu) != saved->menu_height) {
+            ROMlib_menu_invalidate_pixels(menu);
+            return false;
+        }
+
+        const Rect* destination = bounds ? bounds : &saved->bounds;
+        if (!menu_pixel_rect_fits(destination, &saved->screen_bounds) ||
+            CW(destination->right) - CW(destination->left) != CW(saved->bounds.right) - CW(saved->bounds.left) ||
+            CW(destination->bottom) - CW(destination->top) != CW(saved->bounds.bottom) - CW(saved->bounds.top))
+            return false;
+        PixMapHandle pixels = C_GetGWorldPixMap(saved->world);
+        if (!C_LockPixels(pixels))
+            return false;
+        C_CopyBits((BitMap*)STARH(pixels), (BitMap*)STARH(screen), &PIXMAP_BOUNDS(pixels), destination,
+                   srcCopy, NULL);
+        C_UnlockPixels(pixels);
+        return true;
+    }
+    return false;
+}
+
 static void menu_bar_strip(RgnHandle strip, INTEGER top, INTEGER bottom)
 {
     const Rect bounds = GD_BOUNDS(MR(MainDevice));
     const int origin = CW(bounds.top), limit = CW(bounds.bottom);
     SetRectRgn(strip, CW(bounds.left), MIN(origin + top, limit), CW(bounds.right), MIN(origin + bottom, limit));
     SectRgn(strip, PORT_VIS_REGION(MR(wmgr_port)), strip);
+}
+
+PUBLIC void ROMlib_menu_adjust_desktop_region(RgnHandle desktop)
+{
+    if (!desktop || !MainDevice || !wmgr_port)
+        return;
+    RgnHandle strip = NewRgn();
+    if (!strip)
+        return;
+    const INTEGER height = CW(MBarHeight);
+    if (height > 0) {
+        menu_bar_strip(strip, 0, height);
+        DiffRgn(desktop, strip, desktop);
+    }
+    else {
+        Rect screen = GD_RECT(MR(MainDevice));
+        RectRgn(strip, &screen);
+        SectRgn(strip, PORT_VIS_REGION(MR(wmgr_port)), strip);
+        UnionRgn(desktop, strip, desktop);
+    }
+    DisposeRgn(strip);
 }
 
 PUBLIC void ROMlib_menu_restore_bar(boolean_t redraw)
@@ -353,6 +482,7 @@ PRIVATE void append_end_marker_if_necessary(MCTableHandle h)
 
 P0(PUBLIC pascal trap, void, InitMenus)
 {
+    ROMlib_menu_invalidate_pixels(NULL);
     quit_menu_key_pending = FALSE;
     finder_file_menu = NULL;
     finder_quit_item = 0;
@@ -570,6 +700,231 @@ PRIVATE void change_menu_shortcuts(MenuHandle menu, INTEGER item, int shift)
             entry->item += shift;
         link = &entry->next;
     }
+}
+
+OSErr ROMlib_copy_menu_item_state(MenuHandle source, MenuHandle destination)
+{
+    for (const menu_shortcut* entry = menu_shortcuts; entry; entry = entry->next) {
+        if (entry->menu != source)
+            continue;
+        menu_shortcut* copy = malloc(sizeof *copy);
+        if (!copy)
+            goto failed;
+        *copy = *entry;
+        copy->menu = destination;
+        copy->properties = NULL;
+        copy->next = menu_shortcuts;
+        menu_shortcuts = copy;
+        menu_property** next = &copy->properties;
+        for (const menu_property* property = entry->properties; property; property = property->next) {
+            const size_t size = sizeof *property + property->size;
+            menu_property* duplicate = malloc(size);
+            if (!duplicate)
+                goto failed;
+            memcpy(duplicate, property, size);
+            duplicate->next = NULL;
+            *next = duplicate;
+            next = &duplicate->next;
+        }
+    }
+    return noErr;
+
+failed:
+    change_menu_shortcuts(destination, 0, 0);
+    return memFullErr;
+}
+
+static uint32 menu_data_word(unsigned char* record, unsigned offset, uint32 value, bool setting)
+{
+    uint32 encoded = CL(value);
+    if (setting)
+        memcpy(&encoded, record + offset, sizeof encoded);
+    else
+        memcpy(record + offset, &encoded, sizeof encoded);
+    return CL(encoded);
+}
+
+static uint16 menu_data_halfword(unsigned char* record, unsigned offset, uint16 value, bool setting)
+{
+    uint16 encoded = CW(value);
+    if (setting)
+        memcpy(&encoded, record + offset, sizeof encoded);
+    else
+        memcpy(record + offset, &encoded, sizeof encoded);
+    return CW(encoded);
+}
+
+static OSErr replace_menu_text(MenuHandle menu, StringPtr target, const Byte* text)
+{
+    const Size new_size = (unsigned char)text[0] + 1;
+    const Size old_size = (unsigned char)target[0] + 1;
+    if (new_size == old_size)
+        memmove(target, text, new_size);
+    else {
+        const LONGINT offset = (char*)target - (char*)STARH(menu);
+        Str255 saved;
+        memcpy(saved, text, new_size);
+        if (Munger((Handle)menu, offset, NULL, old_size, (Ptr)saved, new_size) < 0)
+            return MemError() ? MemError() : memFullErr;
+    }
+    dirtymenusize(menu);
+    return noErr;
+}
+
+OSErr ROMlib_menu_item_scalar_data(MenuHandle menu, INTEGER item, unsigned char* record, StringPtr text,
+                                  MenuHandle submenu_handle, bool setting)
+{
+    enum {
+        text_field = 1u << 0, mark = 1u << 1, key = 1u << 2, glyph = 1u << 3,
+        modifiers = 1u << 4, style = 1u << 5,
+        enabled = 1u << 6, icon_id = 1u << 8, command = 1u << 10, encoding = 1u << 11, font = 1u << 14,
+        submenu_id = 1u << 12, submenu_ref = 1u << 13, refcon = 1u << 15,
+        submenu_fields = submenu_id | submenu_ref,
+        inline_fields = mark | key | style | icon_id | submenu_fields,
+        shortcut_fields = glyph | modifiers | command | encoding | font | refcon,
+        supported = text_field | inline_fields | shortcut_fields | enabled
+    };
+    const uint32 fields = menu_data_word(record, 4, 0, true);
+    if (menu_data_word(record, 0, 0, true) || (fields & ~supported))
+        return -4;
+    if (item < 0 || item > ROMlib_menu_item_count(menu) || (!item && (fields & ~(text_field | enabled))))
+        return paramErr;
+
+    StringPtr target = NULL;
+    if (fields & text_field) {
+        if (!text)
+            return paramErr;
+        if (item)
+            ROMlib_mitemtop(menu, item, &target);
+        else
+            target = HxX(menu, menuData);
+        if (!target)
+            return paramErr;
+    }
+    mextp classic = fields & inline_fields ? ROMlib_mitemtop(menu, item, NULL) : NULL;
+    if ((fields & inline_fields) && !classic)
+        return paramErr;
+    uint32 icon_value = 0;
+    if (fields & icon_id) {
+        icon_value = menu_data_word(record, 0x1c, classic->micon, setting);
+        if (setting && icon_value > UINT8_MAX)
+            return -4;
+    }
+    const bool hierarchical = classic && (uint8)classic->mkeyeq == 0x1b;
+    uint16 submenu = 0;
+    if (fields & submenu_id)
+        submenu = menu_data_halfword(record, 0x30, hierarchical ? classic->mmarker : 0, setting);
+    if (fields & submenu_ref) {
+        if (setting) {
+            const int16 id = submenu_handle ? Hx(submenu_handle, menuID) : 0;
+            if (submenu_handle && (id <= 0 || id > UINT8_MAX || C_GetMHandle(id) != submenu_handle))
+                return -4;
+            if ((fields & submenu_id) && submenu != (uint16)id)
+                return paramErr;
+            submenu = id;
+        }
+        else {
+            MenuHandle child = hierarchical ? C_GetMHandle(classic->mmarker) : NULL;
+            menu_data_word(record, 0x32, child ? US_TO_SYN68K(child) : 0, false);
+        }
+    }
+    if (setting && submenu && submenu <= UINT8_MAX && C_GetMHandle(submenu) == menu)
+        return paramErr;
+    if (setting && (submenu > UINT8_MAX || (submenu && (fields & (mark | key)))))
+        return -4;
+    int mark_value = 0, key_value = 0;
+    if (fields & (mark | key)) {
+        /* In Classic hierarchical items the mark byte is the submenu ID. */
+        if (hierarchical && (!setting || !(fields & submenu_fields)))
+            return -4;
+        if (setting) {
+            if (fields & mark)
+                mark_value = ROMlib_unicode_character_to_macroman(menu_data_halfword(record, 0x0c, 0, true));
+            if (fields & key)
+                key_value = ROMlib_unicode_character_to_macroman(menu_data_halfword(record, 0x0e, 0, true));
+            if (mark_value < 0 || key_value < 0 || key_value == 0x1b)
+                return -4;
+        }
+        else {
+            if (fields & mark)
+                menu_data_halfword(record, 0x0c, ROMlib_macroman_character_to_unicode(classic->mmarker), false);
+            if (fields & key)
+                menu_data_halfword(record, 0x0e, ROMlib_macroman_character_to_unicode(classic->mkeyeq), false);
+        }
+    }
+
+    menu_shortcut* entry = find_menu_shortcut(menu, item, FALSE);
+    menu_shortcut state = entry ? *entry : (menu_shortcut){0};
+    if (fields & glyph)
+        state.glyph = (INTEGER)menu_data_word(record, 0x10, (uint16)state.glyph, setting);
+    if (fields & modifiers)
+        state.modifiers = (Byte)menu_data_word(record, 0x14, state.modifiers, setting);
+    if (fields & command)
+        state.command = menu_data_word(record, 0x28, state.command, setting);
+    if (fields & encoding)
+        state.encoding = menu_data_word(record, 0x2c, state.encoding, setting);
+    if (fields & font)
+        state.font = (INTEGER)menu_data_word(record, 0x36, (int32)state.font, setting);
+    if (fields & refcon)
+        state.refcon = menu_data_word(record, 0x3a, state.refcon, setting);
+    if (!setting) {
+        if (target)
+            memmove(text, target, (unsigned char)target[0] + 1);
+        if ((fields & icon_id) && !icon_value)
+            menu_data_word(record, 4, fields & ~icon_id, false);
+        if (fields & style)
+            record[0x18] = classic->mstyle;
+        if (fields & enabled)
+            record[0x19] = ROMlib_menu_item_enabled(menu, item);
+        return noErr;
+    }
+
+    const bool needs_shortcut = (fields & shortcut_fields) || ((fields & enabled) && item >= 32);
+    menu_shortcut* created = needs_shortcut && !entry ? malloc(sizeof *created) : NULL;
+    if (needs_shortcut && !entry && !created)
+        return memFullErr;
+    if (target) {
+        const OSErr error = replace_menu_text(menu, target, text);
+        if (error) {
+            free(created);
+            return error;
+        }
+        if (classic)
+            classic = ROMlib_mitemtop(menu, item, NULL);
+    }
+    if (created) {
+        state.menu = menu;
+        state.item = item;
+        state.next = menu_shortcuts;
+        menu_shortcuts = entry = created;
+    }
+    if (needs_shortcut)
+        *entry = state;
+    if (fields & submenu_fields) {
+        if (submenu) {
+            classic->mkeyeq = 0x1b;
+            classic->mmarker = (Byte)submenu;
+        }
+        else if (hierarchical) {
+            classic->mkeyeq = 0;
+            classic->mmarker = 0;
+        }
+    }
+    if (fields & mark)
+        classic->mmarker = (Byte)mark_value;
+    if (fields & key)
+        classic->mkeyeq = (Byte)key_value;
+    if (fields & style)
+        classic->mstyle = record[0x18];
+    if (fields & icon_id)
+        classic->micon = (Byte)icon_value;
+    if (fields & inline_fields) {
+        HxX(menu, menuWidth) = CWC(-1);
+        HxX(menu, menuHeight) = CWC(-1);
+    }
+    if (fields & enabled)
+        ROMlib_set_menu_item_enabled(menu, item, record[0x19] != 0);
+    return noErr;
 }
 
 static menu_shortcut* detach_menu_tail(MenuHandle menu, INTEGER after)
@@ -978,8 +1333,10 @@ OSErr ROMlib_set_menu_item_icon(MenuHandle menu, INTEGER item, Byte type, Handle
 
 P1(PUBLIC pascal trap, void, DisposeMenu, MenuHandle, mh)
 {
-    if (mh)
+    if (mh) {
+        ROMlib_menu_invalidate_pixels(mh);
         change_menu_shortcuts(mh, 0, 0);
+    }
     if (mh == finder_file_menu) {
         finder_file_menu = NULL;
         finder_quit_item = 0;
@@ -1495,6 +1852,7 @@ A1(PRIVATE, void, initpairs, startendpairs, pairs)
 
 PUBLIC void ROMlib_menu_invalidate_sizes(void)
 {
+    ROMlib_menu_invalidate_pixels(NULL);
     if (!MenuList || (uintptr_t)MenuList == UINT32_MAX || !STARH(MENULIST))
         return;
 
@@ -2111,19 +2469,7 @@ P3(PUBLIC pascal trap, void, SetItem, MenuHandle, mh, INTEGER, item, StringPtr, 
 
     if (!str || !ROMlib_mitemtop(mh, item, &stashstring))
         return;
-    const Size new_size = (unsigned char)str[0] + 1;
-    const Size old_size = (unsigned char)stashstring[0] + 1;
-    if (new_size == old_size)
-        memmove(stashstring, str, new_size);
-    else {
-        const LONGINT offset = (char*)stashstring - (char*)STARH(mh);
-        Str255 saved;
-        memcpy(saved, str, new_size);
-        if (Munger((Handle)mh, offset, NULL, old_size, (Ptr)saved, new_size) < 0) {
-            return;
-        }
-    }
-    dirtymenusize(mh);
+    replace_menu_text(mh, stashstring, str);
 }
 
 P3(PUBLIC pascal trap, void, GetItem, MenuHandle, mh, INTEGER, item, StringPtr, str)

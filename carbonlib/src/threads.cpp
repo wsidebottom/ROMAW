@@ -166,6 +166,8 @@ struct ROMlib_ppc_threads {
         notify(thread, thread.terminator);
         uint32_t id = thread.id;
         invoke(debugger_dispose, &id, 1);
+        if (env.release_storage)
+            env.release_storage(env.opaque, thread.id);
     }
 
     Thread* schedule_hook(uint32_t procedure, Thread* suggested)
@@ -589,6 +591,11 @@ extern "C" int ROMlib_ppc_threads_handles(const char* name)
     return 0;
 }
 
+extern "C" uint32_t ROMlib_ppc_threads_current_id(const ROMlib_ppc_threads* scheduler)
+{
+    return scheduler ? scheduler->current->id : 2;
+}
+
 extern "C" int ROMlib_ppc_threads_service(ROMlib_ppc_threads** scheduler,
                                           const ROMlib_ppc_thread_environment* environment, const char* name,
                                           ROMlib_ppc_registers* registers, int save_stack)
@@ -612,6 +619,32 @@ extern "C" int ROMlib_ppc_threads_service(ROMlib_ppc_threads** scheduler,
         registers->gpr[3] = static_cast<uint32_t>(-108);
         return 1;
     }
+}
+
+extern "C" int ROMlib_ppc_threads_cancelled(const ROMlib_ppc_threads* scheduler)
+{
+    return scheduler && scheduler->current->cancelled;
+}
+
+extern "C" int ROMlib_ppc_threads_yield(ROMlib_ppc_threads* scheduler, uint32_t stack)
+{
+    if (!scheduler)
+        return 0;
+    if (scheduler->current->cancelled || scheduler->env.exiting(scheduler->env.opaque))
+        return -1;
+    if (scheduler->critical)
+        return 0;
+
+    auto* target = scheduler->ready();
+    if (!target)
+        return 0;
+    scheduler->current->stack_pointer = stack;
+    target = scheduler->select_thread(target);
+    if (!target || target == scheduler->current)
+        return 0;
+    scheduler->switch_to(target);
+    scheduler->reap();
+    return scheduler->current->cancelled || scheduler->env.exiting(scheduler->env.opaque) ? -1 : 1;
 }
 
 extern "C" void ROMlib_ppc_threads_destroy(ROMlib_ppc_threads* scheduler)

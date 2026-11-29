@@ -21,6 +21,8 @@
    Output capacity is length; return -1 when no lossless conversion exists. */
 int ROMlib_host_name_to_mac(const char* input, int length, char* output);
 int ROMlib_mac_name_to_utf8(const char* input, int length, char* output, int capacity);
+uint16_t ROMlib_macroman_character_to_unicode(uint8_t value);
+int ROMlib_unicode_character_to_macroman(uint16_t value);
 struct stat;
 int ROMlib_win_icon_stat(const char* path, struct stat* info);
 int ROMlib_win_icon_open(const char* path, int flags, int mode);

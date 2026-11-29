@@ -43,6 +43,7 @@ def make_probe(destination):
         "DisposeRoutineDescriptor",
         "SpeakBuffer",
         "SpeechManagerVersion",
+        "GetVoiceInfo",
     ]
     code, failures = [], []
 
@@ -76,6 +77,17 @@ def make_probe(destination):
     check(0)
     emit(0x807E0200)
     check(362)
+    # The size in the destination record limits the copied voice description.
+    emit(0x3800000C, 0x901E0200, 0x38001234, 0x901E020C)
+    emit(0x387E0114, 0x3C80696E, 0x6084666F, 0x38BE0200)
+    call(16)
+    check(0)
+    emit(0x807E0200)
+    check(12)
+    emit(0x807E0208)
+    check(1)
+    emit(0x807E020C)
+    check(0x1234)
     emit(0x387E0114, 0x389E0100)
     call(3)
     check(0)
@@ -174,7 +186,11 @@ def make_probe(destination):
         data,
         imports=[
             (
-                ("SpeechLib" if index < 8 or 10 <= index <= 11 or index in (14, 15) else "InterfaceLib"),
+                (
+                    "CarbonLib"
+                    if name == "GetVoiceInfo"
+                    else "SpeechLib" if index < 8 or 10 <= index <= 11 or index in (14, 15) else "InterfaceLib"
+                ),
                 name,
                 2,
             )

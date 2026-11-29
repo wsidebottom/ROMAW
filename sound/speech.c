@@ -53,6 +53,7 @@ static const struct {
     {"GetIndVoice", "22p", 0x030c000c},
     {"MakeVoiceSpec", "244p", 0x0604000c},
     {"GetVoiceDescription", "2pp4", 0x0610000c},
+    {"GetVoiceInfo", "2p4p", 0x0614000c},
     {"NewSpeechChannel", "2pp", 0x0418000c},
     {"DisposeSpeechChannel", "2p", 0x021c000c},
     {"SpeakString", "2p", 0x0220000c},
@@ -96,6 +97,31 @@ static void speech_write(void* pointer, uint32 value)
 {
     value = CL(value);
     memcpy(pointer, &value, sizeof value);
+}
+
+static OSErr speech_describe_voice(unsigned index, uint32 address, uint32 requested)
+{
+    const uint32 length = requested < 362 ? requested : 362;
+    unsigned char* output = speech_memory(address, length, TRUE);
+    if ((int32)requested < 4 || !output)
+        return paramErr;
+
+    char name[256];
+    if (!host_speech_voice_name(index, name, sizeof name))
+        return -244;
+
+    unsigned char description[362] = {0};
+    speech_write(description, length);
+    speech_write(description + 4, TICK("SAPI"));
+    speech_write(description + 8, index);
+    size_t size = strlen(name);
+    if (size > 63)
+        size = 63;
+    description[16] = size;
+    memcpy(description + 17, name, size);
+    /* Host voices use MacRoman input. Voice age, gender and version are unspecified. */
+    memcpy(output, description, length);
+    return noErr;
 }
 
 static speech_channel* speech_find(uint32 token)
@@ -152,7 +178,7 @@ int ROMlib_speech_service(uint32_t selector, const uint32_t* a, uint32_t* result
             speech_write((char*)voice + 4, index);
         }
     }
-    else if (selector == 0x0610000c) {
+    else if (selector == 0x0610000c || selector == 0x0614000c) {
         unsigned index = 1;
         const void* voice = a[0] ? speech_memory(a[0], 8, FALSE) : NULL;
         if (a[0] && !voice)
@@ -160,29 +186,23 @@ int ROMlib_speech_service(uint32_t selector, const uint32_t* a, uint32_t* result
         else if ((voice && (speech_read(voice) != TICK("SAPI") || !(index = speech_read((const char*)voice + 4)))) ||
                  index > (unsigned)host_speech_voice_count())
             error = -244;
-        else if (a[1]) {
-            uint32 length = a[2] < 362 ? a[2] : 362;
-            unsigned char* output = speech_memory(a[1], length, TRUE);
-            char name[256];
-            if ((int32)a[2] < 4 || !output)
-                error = paramErr;
-            else if (!host_speech_voice_name(index, name, sizeof name))
-                error = -244;
-            else {
-                unsigned char description[362] = {0};
-                speech_write(description, length);
-                speech_write(description + 4, TICK("SAPI"));
-                speech_write(description + 8, index);
-                size_t size = strlen(name);
-                if (size > 63)
-                    size = 63;
-                description[16] = size;
-                memcpy(description + 17, name, size);
-                /* Host voices use MacRoman input. Age and gender are unspecified;
-                 no Apple voice identity or version is fabricated. */
-                memcpy(output, description, length);
+        else if (selector == 0x0614000c) {
+            if (a[1] == TICK("info")) {
+                const void* length = speech_memory(a[2], 4, FALSE);
+                if (!length)
+                    error = paramErr;
+                else
+                    error = speech_describe_voice(index, a[2], speech_read(length));
             }
+            else if (a[1] == TICK("fref")) {
+                /* A Windows voice has no guest FSSpec or voice resource. */
+                error = fnfErr;
+            }
+            else
+                error = paramErr;
         }
+        else if (a[1])
+            error = speech_describe_voice(index, a[1], a[2]);
     }
     else if (selector == 0x0418000c) {
         void* output = speech_memory(a[1], 4, TRUE);

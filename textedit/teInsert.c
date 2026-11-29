@@ -36,6 +36,11 @@
 #include "rsys/region.h"
 #include "rsys/text.h"
 
+#if defined(CYGWIN32) && defined(SDL) && defined(SYN68K)
+#include "carbonlib/include/carbonlib.h"
+#include "rsys/mixed_mode.h"
+#endif
+
 int16 ROMlib_StyleTextWidth(TEPtr tep, int16 start, int16 count)
 {
     Handle hText;
@@ -853,6 +858,16 @@ A1(static inline, BOOLEAN, CALLCLIKOK, TEHandle, teh)
 
     if ((cp = (cliklooptype)HxP(teh, clikLoop))) {
         ROMlib_hook(te_clikloopnumber);
+#if defined(CYGWIN32) && defined(SDL) && defined(SYN68K)
+        uint32 procedure = US_TO_SYN68K((uintptr_t)cp);
+        const uint16* trap_word = ROMlib_carbon_try_guest_memory(procedure, sizeof(uint16), 0);
+        if (trap_word && CW(*trap_word) == MIXED_MODE_TRAP) {
+            ROMlib_carbon_ppc_frame args = {0};
+            uint32 result;
+            args.words[0] = US_TO_SYN68K(STARH(teh));
+            return ROMlib_carbon_invoke_mixed_upp(procedure, 0xf812, &args, &result) && (uint8)result;
+        }
+#endif
         {
             LONGINT saved0, saved1, saved2, saved3, savea0, savea1, savea2, savea3;
 

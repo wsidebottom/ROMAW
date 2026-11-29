@@ -383,6 +383,12 @@ void* ROMlib_carbon_cf_url_delete_last(uint32 allocator, void* url);
 void* ROMlib_carbon_cf_url_append_extension(uint32 allocator, void* url, const void* extension);
 void* ROMlib_carbon_cf_url_delete_extension(uint32 allocator, void* url);
 
+int ROMlib_carbon_html_create_full_url(ROMlib_carbon_ppc_frame* call);
+int ROMlib_carbon_html_get_fsspec_from_url(ROMlib_carbon_ppc_frame* call);
+int ROMlib_carbon_html_get_url_from_fsspec(ROMlib_carbon_ppc_frame* call);
+int ROMlib_carbon_html_create_full_cfurl(ROMlib_carbon_ppc_frame* call);
+int ROMlib_carbon_html_get_fsref_from_url(ROMlib_carbon_ppc_frame* call);
+int ROMlib_carbon_html_get_url_from_fsref(ROMlib_carbon_ppc_frame* call);
 void* ROMlib_carbon_cf_url_absolute(void* url);
 void* ROMlib_carbon_cf_url_filesystem_path(void* url, uint32 style);
 uint32 ROMlib_carbon_cf_url_filesystem_bytes(void* url, uint32 resolve, Byte* buffer, uint32 capacity);

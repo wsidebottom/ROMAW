@@ -590,6 +590,14 @@ static int input_operation(enum sound_input_operation operation, const uint32_t*
 
 int ROMlib_carbon_sound_input(ROMlib_carbon_ppc_frame* call, enum sound_input_operation operation)
 {
+    if (operation == input_version) {
+        uint8_t* output = call->words[0] ? span(call->words[0], 4, 1) : NULL;
+        if (!output)
+            return 0;
+        /* Classic Sound Input Manager 1.0, final release. */
+        write_value(output, UINT32_C(0x01008000), 4);
+        return 1;
+    }
     const int status = input_operation(operation, call->words);
     if (status < 0 && operation == input_record) {
         uint8_t* block = span(call->words[0], spb_extent, 1);

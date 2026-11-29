@@ -225,6 +225,11 @@ int ROMlib_carbon_native_ppc_callback(const char* name, int (*function)(ROMlib_c
 void* ROMlib_carbon_try_guest_memory(uint32_t address, size_t length, int write_access);
 const void* ROMlib_carbon_mp_context(void);
 void ROMlib_carbon_mp_memory_reset(const void* context);
+uint32_t ROMlib_carbon_mp_current_task(void);
+int ROMlib_carbon_mp_yield(uint32_t stack);
+void ROMlib_carbon_mp_sync_reset(const void* context);
+void ROMlib_carbon_mp_task_storage_reset(const void* context, uint32_t task);
+void ROMlib_carbon_mp_poll_timers(const void* context);
 
 /* Preserve an existing failure; otherwise fail the active native PPC operation. */
 int ROMlib_carbon_report_failure(const char* message);

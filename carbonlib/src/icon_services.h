@@ -34,12 +34,19 @@ enum { invalid_icon_ref = -2580, no_such_icon = -2581, icon_family_header_size =
 
 typedef enum { icon_memory, icon_system, icon_catalog, icon_data_fork, icon_resource_fork } IconSource;
 
+static const uint32 icon_variant_types[] = {
+    TICK("tile"), TICK("over"), TICK("drop"), TICK("open"), TICK("odrp"),
+};
+
 typedef struct IconReference {
     struct IconReference* next;
+    struct IconReference* background;
+    struct IconReference* foreground;
+    struct IconReference* variants[NELEM(icon_variant_types)];
     Handle identity;
     uint32 creator, type;
     uint16 owners;
-    boolean_t registered;
+    boolean_t registered, variant_cached;
     IconSource source;
     FSSpec source_file;
     int16 resource_id;
@@ -242,20 +249,50 @@ static IconReference* icon_find_key(uint32 creator, uint32 type)
     return NULL;
 }
 
-static void icon_destroy(IconReference* icon)
+static void icon_unlink(IconReference* icon)
 {
     IconReference** link = &icon_references;
     while (*link != icon)
         link = &(*link)->next;
     *link = icon->next;
-    DisposHandle(icon->identity);
-    free(icon->bytes);
-    free(icon->override_bytes);
-    free(icon);
+}
+
+static void icon_destroy(IconReference* icon)
+{
+    icon_unlink(icon);
+    icon->next = NULL;
+    IconReference* pending = icon;
+    while (pending) {
+        icon = pending;
+        pending = icon->next;
+        IconReference* components[2 + NELEM(icon_variant_types)] = {icon->background, icon->foreground};
+        memcpy(components + 2, icon->variants, sizeof icon->variants);
+        for (unsigned i = 0; i < NELEM(icon->variants); ++i)
+            if (icon->variants[i])
+                icon->variants[i]->variant_cached = FALSE;
+        DisposHandle(icon->identity);
+        free(icon->bytes);
+        free(icon->override_bytes);
+        free(icon);
+
+        for (unsigned i = 0; i < NELEM(components); ++i) {
+            IconReference* component = components[i];
+            if (component && --component->owners == 0 && !component->registered) {
+                icon_unlink(component);
+                component->next = pending;
+                pending = component;
+            }
+        }
+    }
 }
 
 void ROMlib_carbon_icon_services_reset(void)
 {
+    /* Teardown owns every entry, so discard links before removing the list. */
+    for (IconReference* icon = icon_references; icon; icon = icon->next) {
+        icon->background = icon->foreground = NULL;
+        memset(icon->variants, 0, sizeof icon->variants);
+    }
     while (icon_references)
         icon_destroy(icon_references);
 }
@@ -337,6 +374,46 @@ static int carbon_RemoveIconRefOverride(ROMlib_carbon_ppc_frame* call)
     return icon_status(call, noErr);
 }
 
+typedef struct {
+    uint32 type, mask, monochrome;
+    unsigned width;
+} IconRGBFormat;
+
+static const IconRGBFormat icon_rgb_formats[] = {
+    {TICK("is32"), TICK("s8mk"), small1BitMask, 16},
+    {TICK("il32"), TICK("l8mk"), large1BitMask, 32},
+    {TICK("ih32"), TICK("h8mk"), TICK("ich#"), 48},
+    {TICK("it32"), TICK("t8mk"), 0, 128},
+};
+
+static bool icon_native_family_elements(const Byte* bytes, uint32 size)
+{
+    if (size <= icon_family_header_size)
+        return false;
+    for (uint32 offset = icon_family_header_size; offset < size;) {
+        const uint32 type = icon_read_word(bytes + offset);
+        const uint32 length = icon_read_word(bytes + offset + 4);
+        bool supported = false;
+        for (unsigned i = 0; i < NELEM(classic_icon_elements); ++i) {
+            if (classic_icon_elements[i].type == type && classic_icon_elements[i].size + 8 == length) {
+                supported = true;
+                break;
+            }
+        }
+        for (unsigned i = 0; !supported && i < NELEM(icon_rgb_formats); ++i) {
+            const IconRGBFormat* format = &icon_rgb_formats[i];
+            supported = (type == format->type && length > 8) ||
+                        (type == format->mask && length == format->width * format->width + 8);
+        }
+        for (unsigned i = 0; !supported && i < NELEM(icon_variant_types); ++i)
+            supported = icon_variant_types[i] == type;
+        if (!supported)
+            return false;
+        offset += length;
+    }
+    return true;
+}
+
 static int carbon_RegisterIconRefFromIconFamily(ROMlib_carbon_ppc_frame* call)
 {
     void* output = call->words[3] ? ROMlib_carbon_try_guest_memory(call->words[3], 4, 1) : NULL;
@@ -344,13 +421,14 @@ static int carbon_RegisterIconRefFromIconFamily(ROMlib_carbon_ppc_frame* call)
         return icon_status(call, paramErr);
     icon_write_word(output, 0);
     IconReference* icon = icon_find_key(call->words[0], call->words[1]);
-    ROMlib_carbon_reference saved;
-    if (!icon && icon_saved_reference("RegisterIconRefFromIconFamily", &saved))
-        return ROMlib_carbon_invoke_frame(saved.function, call);
     uint32 size = 0;
     const Byte* bytes = icon_handle_data(call->words[2], &size);
     if (!icon_family_valid(bytes, size))
         return icon_status(call, paramErr);
+    ROMlib_carbon_reference saved;
+    if (!icon && !icon_native_family_elements(bytes, size) &&
+        icon_saved_reference("RegisterIconRefFromIconFamily", &saved))
+        return ROMlib_carbon_invoke_frame(saved.function, call);
     if (icon && icon->owners == UINT16_MAX)
         return icon_status(call, memFullErr);
     icon = icon_register(call->words[0], call->words[1], bytes, size);
@@ -1010,6 +1088,324 @@ static int carbon_GetIconRefFromFile(ROMlib_carbon_ppc_frame* call)
     return icon_return_reference(call, icon, output);
 }
 
+static int icon_variant_dispatch(ROMlib_carbon_ppc_frame* call, const char* name, uint32 selector,
+                                 uint32 info, int32 unavailable)
+{
+    ROMlib_carbon_reference saved;
+    if (ROMlib_carbon_probe_reference("IconServicesLib", name, &saved) && saved.code_size != 0x16fd0)
+        return ROMlib_carbon_invoke_frame(saved.function, call);
+
+    uint32 dispatch;
+    if (cfp_get(0x17d4, &dispatch) && dispatch)
+        return ROMlib_carbon_call_toolbox_vector(0x17d4, info, selector, call, &call->words[0]);
+    return icon_status(call, unavailable);
+}
+
+static OSErr icon_family_mask(IconFamilyView view, unsigned count, uint32 alpha_type, uint32 mono_type,
+                              const Byte** bytes, boolean_t* packed)
+{
+    *bytes = NULL;
+    *packed = FALSE;
+    uint32 offset = icon_family_element(view.bytes, view.size, alpha_type);
+    if (offset != view.size) {
+        if (icon_read_word(view.bytes + offset + 4) != count + icon_family_header_size)
+            return paramErr;
+        *bytes = view.bytes + offset + icon_family_header_size;
+    }
+    else if (mono_type) {
+        offset = icon_family_element(view.bytes, view.size, mono_type);
+        if (offset != view.size) {
+            if (icon_read_word(view.bytes + offset + 4) != count / 4 + icon_family_header_size)
+                return paramErr;
+            *bytes = view.bytes + offset + icon_family_header_size + count / 8;
+            *packed = TRUE;
+        }
+    }
+    return noErr;
+}
+
+static unsigned icon_mask_alpha(const Byte* mask, boolean_t packed, unsigned pixel)
+{
+    if (!mask)
+        return 255;
+    if (packed)
+        return mask[pixel / 8] & (0x80u >> (pixel & 7)) ? 255 : 0;
+    return mask[pixel];
+}
+
+static unsigned icon_composite_size(IconFamilyView back, IconFamilyView front, const IconRGBFormat* format,
+                                    Byte* family, Byte* pixels, Byte* overlay)
+{
+    const uint32 rgb = format->type, mask = format->mask, mono = format->monochrome;
+    const unsigned width = format->width, count = width * width;
+    const uint32 back_rgb = icon_family_element(back.bytes, back.size, rgb);
+    const uint32 front_rgb = icon_family_element(front.bytes, front.size, rgb);
+    const Byte *background_alpha, *foreground_alpha;
+    boolean_t background_packed, foreground_packed;
+    if (back_rgb == back.size || front_rgb == front.size ||
+        icon_family_mask(back, count, mask, mono, &background_alpha, &background_packed) ||
+        icon_family_mask(front, count, mask, mono, &foreground_alpha, &foreground_packed) ||
+        !icon_rgb_decode(back.bytes + back_rgb + 8, icon_read_word(back.bytes + back_rgb + 4) - 8, width, pixels) ||
+        !icon_rgb_decode(front.bytes + front_rgb + 8, icon_read_word(front.bytes + front_rgb + 4) - 8, width, overlay))
+        return 0;
+
+    for (unsigned i = 0; i < count; ++i) {
+        const unsigned foreground = icon_mask_alpha(foreground_alpha, foreground_packed, i);
+        const unsigned fg = foreground * 255u;
+        const unsigned bg = icon_mask_alpha(background_alpha, background_packed, i) * (255u - foreground);
+        const unsigned alpha = fg + bg;
+        pixels[4 * i] = (alpha + 127) / 255;
+        for (unsigned channel = 1; alpha && channel <= 3; ++channel) {
+            const unsigned pos = 4 * i + channel;
+            pixels[pos] = (overlay[pos] * fg + pixels[pos] * bg + alpha / 2) / alpha;
+        }
+    }
+
+    const unsigned color_size = icon_rgb_encode(pixels, width, family + 8);
+    icon_write_word(family, rgb);
+    icon_write_word(family + 4, color_size + 8);
+    Byte* alpha_element = family + color_size + 8;
+    icon_write_word(alpha_element, mask);
+    icon_write_word(alpha_element + 4, count + 8);
+    for (unsigned i = 0; i < count; ++i)
+        alpha_element[8 + i] = pixels[4 * i];
+    return color_size + count + 16;
+}
+
+static unsigned icon_composite_classic(IconFamilyView back, IconFamilyView front, unsigned first, Byte* family)
+{
+    const uint32 mono_type = classic_icon_elements[first].type;
+    const unsigned plane = classic_icon_elements[first].size / 2;
+    const uint32 back_mono = icon_family_element(back.bytes, back.size, mono_type);
+    const uint32 front_mono = icon_family_element(front.bytes, front.size, mono_type);
+    if (back_mono == back.size || front_mono == front.size ||
+        icon_read_word(back.bytes + back_mono + 4) != 2 * plane + 8 ||
+        icon_read_word(front.bytes + front_mono + 4) != 2 * plane + 8)
+        return 0;
+
+    const Byte* background = back.bytes + back_mono + 8;
+    const Byte* foreground = front.bytes + front_mono + 8;
+    const Byte* background_mask = background + plane;
+    const Byte* foreground_mask = foreground + plane;
+    icon_write_word(family, mono_type);
+    icon_write_word(family + 4, 2 * plane + 8);
+    for (unsigned i = 0; i < plane; ++i) {
+        family[8 + i] = (foreground[i] & foreground_mask[i]) |
+                        (background[i] & background_mask[i] & ~foreground_mask[i]);
+        family[8 + plane + i] = background_mask[i] | foreground_mask[i];
+    }
+
+    unsigned size = 2 * plane + 8;
+    for (unsigned depth = 4, row = first + 1; depth <= 8; depth *= 2, ++row) {
+        const uint32 type = classic_icon_elements[row].type;
+        const unsigned length = classic_icon_elements[row].size;
+        const uint32 back_indexed = icon_family_element(back.bytes, back.size, type);
+        const uint32 front_indexed = icon_family_element(front.bytes, front.size, type);
+        if (back_indexed == back.size || front_indexed == front.size ||
+            icon_read_word(back.bytes + back_indexed + 4) != length + 8 ||
+            icon_read_word(front.bytes + front_indexed + 4) != length + 8)
+            continue;
+
+        icon_write_word(family + size, type);
+        icon_write_word(family + size + 4, length + 8);
+        Byte* output = family + size + 8;
+        const Byte* back_color = back.bytes + back_indexed + 8;
+        const Byte* front_color = front.bytes + front_indexed + 8;
+        const unsigned pixels_per_byte = 8 / depth;
+        for (unsigned i = 0; i < length; ++i) {
+            const unsigned pixel = i * pixels_per_byte;
+            const Byte flags = foreground_mask[pixel / 8];
+            unsigned selection = 0;
+            for (unsigned p = 0; p < pixels_per_byte; ++p) {
+                if (flags & (0x80u >> ((pixel + p) % 8)))
+                    selection |= ((1u << depth) - 1) << (8 - depth * (p + 1));
+            }
+            output[i] = (front_color[i] & selection) | (back_color[i] & ~selection);
+        }
+        size += length + 8;
+    }
+    return size;
+}
+
+static OSErr icon_composite_native(IconReference* back, IconReference* front, void* output)
+{
+    IconFamilyView background, foreground;
+    OSErr error = icon_family_view(back, &background);
+    if (!error)
+        error = icon_family_view(front, &foreground);
+    if (error)
+        return error;
+    if (back->owners == UINT16_MAX || front->owners == UINT16_MAX ||
+        (back == front && back->owners == UINT16_MAX - 1))
+        return memFullErr;
+
+    enum {
+        max_pixels = 128 * 128,
+        family_capacity = classic_icon_family_capacity + 4 + 16 * 4 + 4 * (16 * 16 + 32 * 32 + 48 * 48 + max_pixels)
+    };
+    Byte* bytes = malloc(family_capacity);
+    Byte* scratch = malloc(8 * max_pixels);
+    if (!bytes || !scratch) {
+        free(bytes);
+        free(scratch);
+        return memFullErr;
+    }
+    unsigned size = 8;
+    size += icon_composite_classic(background, foreground, 0, bytes + size);
+    size += icon_composite_classic(background, foreground, 3, bytes + size);
+    for (unsigned i = 0; i < NELEM(icon_rgb_formats); ++i)
+        size += icon_composite_size(background, foreground, &icon_rgb_formats[i], bytes + size,
+                                    scratch, scratch + 4 * max_pixels);
+    free(scratch);
+    if (size == 8) {
+        free(bytes);
+        return -4;
+    }
+
+    IconReference* result = calloc(1, sizeof *result);
+    if (!result || !(result->identity = NewHandleSys(0))) {
+        free(result);
+        free(bytes);
+        return memFullErr;
+    }
+    icon_write_word(bytes, TICK("icns"));
+    icon_write_word(bytes + 4, size);
+    Byte* exact_size = realloc(bytes, size);
+    result->bytes = exact_size ? exact_size : bytes;
+    result->size = size;
+    result->owners = 1;
+    result->background = back;
+    result->foreground = front;
+    ++back->owners;
+    ++front->owners;
+    result->next = icon_references;
+    icon_references = result;
+    icon_write_word(output, US_TO_SYN68K(result->identity));
+    return noErr;
+}
+
+static int carbon_CompositeIconRef(ROMlib_carbon_ppc_frame* call)
+{
+    void* output = call->words[2] ? ROMlib_carbon_try_guest_memory(call->words[2], 4, 1) : NULL;
+    if (!output)
+        return icon_status(call, paramErr);
+    icon_write_word(output, 0);
+    if (!call->words[0] || !call->words[1])
+        return icon_status(call, invalid_icon_ref);
+    IconReference* back = icon_find(call->words[0]);
+    IconReference* front = icon_find(call->words[1]);
+    if (back && front) {
+        const OSErr status = icon_composite_native(back, front, output);
+        if (status != -4)
+            return icon_status(call, status);
+    }
+    return icon_variant_dispatch(call, "CompositeIconRef", 0x14, 0x3fe8, -4);
+}
+
+static int carbon_IsIconRefComposite(ROMlib_carbon_ppc_frame* call)
+{
+    const IconReference* icon = icon_find(call->words[0]);
+    if (!icon)
+        return icon_variant_dispatch(call, "IsIconRefComposite", 0x1a, 0x3fe8, invalid_icon_ref);
+
+    void* back = call->words[1] ? ROMlib_carbon_try_guest_memory(call->words[1], 4, 1) : NULL;
+    void* front = call->words[2] ? ROMlib_carbon_try_guest_memory(call->words[2], 4, 1) : NULL;
+    if ((call->words[1] && !back) || (call->words[2] && !front))
+        return icon_status(call, paramErr);
+
+    if (back)
+        icon_write_word(back, icon->background ? US_TO_SYN68K(icon->background->identity) : 0);
+    if (front)
+        icon_write_word(front, icon->foreground ? US_TO_SYN68K(icon->foreground->identity) : 0);
+    return icon_status(call, noErr);
+}
+
+static int carbon_GetIconRefVariant(ROMlib_carbon_ppc_frame* call)
+{
+    IconReference* icon = icon_find(call->words[0]);
+    if (!icon)
+        return icon_variant_dispatch(call, "GetIconRefVariant", 0x34, 0x3ff8, 0);
+
+    unsigned index = 0;
+    while (index < NELEM(icon_variant_types) && icon_variant_types[index] != call->words[1])
+        ++index;
+    IconFamilyView family;
+    if (index == NELEM(icon_variant_types) || icon_family_view(icon, &family))
+        return icon_variant_dispatch(call, "GetIconRefVariant", 0x34, 0x3ff8, 0);
+    const uint32 offset = icon_family_element(family.bytes, family.size, icon_variant_types[index]);
+    void* transform = call->words[2] ? ROMlib_carbon_try_guest_memory(call->words[2], 2, 1) : NULL;
+    if (call->words[2] && !transform)
+        return icon_status(call, 0);
+
+    if (offset == family.size) {
+        /* QuickDraw can draw these states directly from the base image. */
+        uint16 state;
+        switch (call->words[1]) {
+        case T('o', 'p', 'e', 'n'):
+            state = ttOpen;
+            break;
+        case T('d', 'r', 'o', 'p'):
+            state = ttSelected;
+            break;
+        case T('o', 'd', 'r', 'p'):
+            state = ttSelectedOpen;
+            break;
+        default:
+            return icon_status(call, 0);
+        }
+        if (transform) {
+            const uint16 encoded = CW(state);
+            memcpy(transform, &encoded, sizeof encoded);
+        }
+        return icon_status(call, US_TO_SYN68K(icon->identity));
+    }
+
+    const uint32 size = icon_read_word(family.bytes + offset + 4);
+    const Byte* element = family.bytes + offset;
+    if (size <= icon_family_header_size)
+        return icon_status(call, 0);
+
+    IconReference* variant = icon->variants[index];
+    if (!variant || size != variant->size ||
+        memcmp(variant->bytes + icon_family_header_size, element + icon_family_header_size,
+               size - icon_family_header_size)) {
+        Byte* bytes = malloc(size);
+        if (!bytes)
+            return icon_status(call, 0);
+        memcpy(bytes, element, size);
+        icon_write_word(bytes, TICK("icns"));
+        if (!icon_family_valid(bytes, size)) {
+            free(bytes);
+            return icon_status(call, 0);
+        }
+
+        IconReference* created = calloc(1, sizeof *created);
+        if (!created || !(created->identity = NewHandleSys(0))) {
+            free(bytes);
+            free(created);
+            return icon_status(call, 0);
+        }
+        created->owners = 1;
+        created->variant_cached = TRUE;
+        created->bytes = bytes;
+        created->size = size;
+        created->next = icon_references;
+        icon_references = created;
+        icon->variants[index] = created;
+        if (variant) {
+            variant->variant_cached = FALSE;
+            if (--variant->owners == 0)
+                icon_destroy(variant);
+        }
+        variant = created;
+    }
+    if (transform) {
+        const uint16 encoded = CW(ttNone);
+        memcpy(transform, &encoded, sizeof encoded);
+    }
+    return icon_status(call, US_TO_SYN68K(variant->identity));
+}
+
 static int carbon_IsValidIconRef(ROMlib_carbon_ppc_frame* call)
 {
     if (icon_find(call->words[0]))
@@ -1033,7 +1429,7 @@ static int carbon_ReleaseIconRef(ROMlib_carbon_ppc_frame* call)
     IconReference* icon = icon_find(call->words[0]);
     if (!icon)
         return icon_fallback(call, "ReleaseIconRef", invalid_icon_ref);
-    if (!icon->owners)
+    if (icon->owners <= (unsigned)icon->variant_cached)
         return icon_status(call, invalid_icon_ref);
     if (!--icon->owners && !icon->registered)
         icon_destroy(icon);

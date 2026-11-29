@@ -1665,30 +1665,6 @@ PRIVATE int ppc_get_views_font(ROMlib_carbon_ppc_frame* call)
     return 1;
 }
 
-PRIVATE int ppc_composite_icon_ref(ROMlib_carbon_ppc_frame* call)
-{
-    void* output = call->words[2] ? ppc_memory(ppc_active_context, call->words[2], 4, TRUE) : NULL;
-    if (!output) {
-        call->words[0] = (uint32)(int32)paramErr;
-        return 1;
-    }
-    memset(output, 0, 4);
-    if (!call->words[0] || !call->words[1]) {
-        call->words[0] = (uint32)(int32)-2580; /* invalidIconRefErr. */
-        return 1;
-    }
-    ROMlib_carbon_reference saved;
-    if (ROMlib_carbon_probe_reference("IconServicesLib", "CompositeIconRef", &saved)) {
-        /* The audited System 9 forwarder needs the real installed IconDispatch
-           vector, exactly like the existing Icon Services fallback adapters. */
-        uint32* dispatch = ppc_memory(ppc_active_context, 0x17d4, 4, FALSE);
-        if (saved.code_size != 0x16fd0 || (dispatch && CL(*dispatch)))
-            return ROMlib_carbon_invoke_frame(saved.function, call);
-    }
-    call->words[0] = (uint32)(int32)-4; /* unimpErr: no compositor is available. */
-    return 1;
-}
-
 PRIVATE int ppc_get_icon_ref_by_name(ROMlib_carbon_ppc_frame* call)
 {
     /* Name lookup uses the same registered creator/type identity and ownership
@@ -4187,15 +4163,10 @@ PRIVATE int ppc_resolve(void* opaque, const char* library, const char* name, uns
             binding.magic = ROMLIB_CARBON_PPC_FRAME;
         }
     }
-    if (!strcmp(library, "IconServicesLib") && cfm_architecture(ctx) == kPowerPCArch) {
-        if (!strcmp(name, "GetIconRefByName")) {
-            binding.function = ppc_get_icon_ref_by_name;
-            binding.magic = ROMLIB_CARBON_PPC_FRAME;
-        }
-        else if (!strcmp(name, "CompositeIconRef")) {
-            binding.function = ppc_composite_icon_ref;
-            binding.magic = ROMLIB_CARBON_PPC_FRAME;
-        }
+    if (!strcmp(library, "IconServicesLib") && cfm_architecture(ctx) == kPowerPCArch &&
+        !strcmp(name, "GetIconRefByName")) {
+        binding.function = ppc_get_icon_ref_by_name;
+        binding.magic = ROMLIB_CARBON_PPC_FRAME;
     }
     if (!strcmp(library, "WindowsLib"))
         for (i = 0; i < NELEM(windows_imports); ++i)
@@ -4554,6 +4525,7 @@ PRIVATE void ppc_thread_switch(void* opaque, void (*switch_host)(void*), void* t
     ppc_context* ctx = opaque;
     __typeof__(cpu_state) saved;
     ppc_fragment* requester = ctx->requester;
+    const ROMlib_ppc_registers* native_caller = ctx->native_caller;
     ppc_closure* initializing = ctx->initializing_closure;
     /* Registers and FP state belong to the suspended thread. Interrupt
        flags, trap vectors and translator continuation/cache state remain
@@ -4566,7 +4538,9 @@ PRIVATE void ppc_thread_switch(void* opaque, void (*switch_host)(void*), void* t
     saved.msp = cpu_state.msp;
     saved.isp = cpu_state.isp;
     saved.fpu = cpu_state.fpu;
+    ctx->native_caller = NULL;
     ROMlib_ppc_switch_host(switch_host, target);
+    ctx->native_caller = native_caller;
     memcpy(&cpu_state, &saved, registers);
     cpu_state.sr = saved.sr;
     cpu_state.usp = saved.usp;
@@ -4636,7 +4610,8 @@ PRIVATE int ppc_thread_service(ppc_context* ctx, const char* name, ROMlib_ppc_re
                                          ppc_thread_switch,
                                          ppc_thread_exiting,
                                          ppc_thread_stack_space,
-                                         ppc_thread_invoke};
+                                         ppc_thread_invoke,
+                                         ROMlib_carbon_mp_task_storage_reset};
     int result = ROMlib_ppc_threads_service(&ctx->threads, &env, name, r, !ctx->callback_depth);
     if (result == 2 || ctx->exited)
         r->lr = ctx->halt;
@@ -5276,6 +5251,7 @@ PRIVATE int ppc_service(void* opaque, uint32 id, ROMlib_ppc_registers* r)
     ppc_import snapshot, *binding;
     if (!id || id > ctx->n_imports)
         return 0;
+    ROMlib_carbon_mp_poll_timers(ctx);
     snapshot = ctx->imports[id - 1];
     binding = &snapshot;
     if (!(binding->magic & ROMLIB_CARBON_PPC_FRAME)) {
@@ -5392,7 +5368,7 @@ PRIVATE int ppc_service(void* opaque, uint32 id, ROMlib_ppc_registers* r)
         int ok = ROMlib_carbon_dispatch_frame((ROMlib_carbon_frame_entry)binding->function, r->gpr + 3, r->fpr + 1,
                                               r->gpr[1], &r->fpscr);
         ctx->native_caller = saved_caller;
-        if (!already_exiting && ctx->exited)
+        if ((!already_exiting && ctx->exited) || ROMlib_ppc_threads_cancelled(ctx->threads))
             r->lr = ctx->halt;
         if (!ok && !ctx->error[0])
             snprintf(ctx->error, sizeof ctx->error, "Native Carbon PPC frame call failed: %s", binding->name);
@@ -5488,8 +5464,10 @@ PRIVATE void ppc_poll(void* opaque)
         ppc_advance_system_clock(ctx, now);
     }
     check_virtual_interrupt();
-    if (!ctx->callback_depth && !ctx->exited && !ctx->error[0])
+    if (!ctx->callback_depth && !ctx->exited && !ctx->error[0]) {
+        ROMlib_carbon_mp_poll_timers(ctx);
         ROMlib_carbon_sound_input_poll();
+    }
 }
 
 PRIVATE int ppc_physical_transfer(void* opaque, uint32 address, void* bytes, unsigned size, unsigned access,
@@ -6471,6 +6449,21 @@ PRIVATE int ppc_reference_section(ppc_context* ctx, uint32 address, uint32 lengt
 PUBLIC const void* ROMlib_carbon_mp_context(void)
 {
     return ppc_active_context;
+}
+
+PUBLIC int ROMlib_carbon_mp_yield(uint32_t stack)
+{
+    ppc_context* ctx = ppc_active_context;
+    if (!ctx || ctx->exited || ctx->error[0])
+        return -1;
+    if (ctx->callback_depth || !ctx->native_caller)
+        return 0;
+    return ROMlib_ppc_threads_yield(ctx->threads, stack);
+}
+
+PUBLIC uint32_t ROMlib_carbon_mp_current_task(void)
+{
+    return ppc_active_context ? ROMlib_ppc_threads_current_id(ppc_active_context->threads) : 0;
 }
 
 PUBLIC int ROMlib_carbon_probe_reference(const char* library, const char* name, ROMlib_carbon_reference* reference)
@@ -9986,6 +9979,7 @@ done: {
     ROMlib_carbon_icon_services_reset();
     ROMlib_carbon_drag_reset();
     ROMlib_carbon_mp_memory_reset(&ctx);
+    ROMlib_carbon_mp_sync_reset(&ctx);
     ROMlib_tsm_dispose_documents();
     ROMlib_ppc_threads_destroy(ctx.threads);
     ctx.threads = NULL;

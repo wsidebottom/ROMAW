@@ -3251,6 +3251,8 @@ STUB(IMVI_IdleUpdate)
         ROMlib_power_note_activity(ROMlib_power_overall_activity, ticks);
         EM_D0 = ticks;
     }
+    else if (EM_D1 == 0xa485 && (int32)EM_D0 < 0)
+        EM_D0 = ROMLIB_PPC_CORE_MHZ;
     else
         EM_D0 = power_unimplemented;
     RTS();

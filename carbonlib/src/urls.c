@@ -28,6 +28,7 @@
 
 /* CarbonLib 1.4 URL record access, components and path append control flow. */
 #include "internal.h"
+#include "fs_refs.h"
 
 static uint32 url_word(const void* memory, unsigned offset)
 {
@@ -1428,6 +1429,201 @@ static int url_append_required_formatted(const ROMlib_carbon_reference* referenc
 {
     return url_append_formatted(reference, destination, offset, component) &&
            url_call("CFRelease", &component, 1, NULL);
+}
+
+enum { html_fsref_size = 80 };
+
+static int html_url_status(ROMlib_carbon_ppc_frame* call, int32 status)
+{
+    call->words[0] = status;
+    return 1;
+}
+
+static int html_url_fallback(ROMlib_carbon_ppc_frame* call, const char* name, int32 status)
+{
+    ROMlib_carbon_reference saved;
+    if (ROMlib_carbon_probe_reference("HTMLRenderingLib.CL", name, &saved) && saved.function)
+        return ROMlib_carbon_invoke_frame(saved.function, call);
+    if (ROMlib_carbon_probe_reference("CarbonLib", name, &saved) && saved.function)
+        return ROMlib_carbon_invoke_frame(saved.function, call);
+    return html_url_status(call, status);
+}
+
+static void* html_create_full_url(uint32 root, uint32 link)
+{
+    const void* root_string = root ? ROMlib_carbon_try_guest_memory(root, 1, 0) : NULL;
+    const void* link_string = link ? ROMlib_carbon_try_guest_memory(link, 1, 0) : NULL;
+    if ((root && !root_string) || (link && !link_string))
+        return NULL;
+
+    void* base = root_string ? ROMlib_carbon_cf_url_create_string(0, root_string, NULL) : NULL;
+    if (root_string && !base)
+        return NULL;
+    if (!link_string)
+        return base;
+    void* relative = ROMlib_carbon_cf_url_create_string(0, link_string, base);
+    if (base)
+        ROMlib_carbon_cf_release(base);
+    if (!relative)
+        return NULL;
+
+    void* result = ROMlib_carbon_cf_url_absolute(relative);
+    ROMlib_carbon_cf_release(relative);
+    return result;
+}
+
+static bool html_c_string(uint32 address, uint32* string)
+{
+    *string = 0;
+    if (!address)
+        return true;
+    for (uint32 length = 0; length <= INT16_MAX && address <= UINT32_MAX - length; ++length) {
+        const Byte* byte = ROMlib_carbon_try_guest_memory(address + length, 1, 0);
+        if (!byte)
+            return false;
+        if (!*byte) {
+            const uint32 arguments[] = {0, address, length, 0, 0};
+            return url_call("CFStringCreateWithBytes", arguments, NELEM(arguments), string) && *string;
+        }
+    }
+    return false;
+}
+
+static void* html_resolve_classic_url(uint32 root, uint32 link)
+{
+    uint32 root_string, link_string = 0;
+    const bool converted = html_c_string(root, &root_string) && html_c_string(link, &link_string);
+    void* url = converted ? html_create_full_url(root_string, link_string) : NULL;
+    if (root_string)
+        ROMlib_carbon_cf_release(SYN68K_TO_US(root_string));
+    if (link_string)
+        ROMlib_carbon_cf_release(SYN68K_TO_US(link_string));
+    return url;
+}
+
+static OSErr html_write_url_handle(void* url, Handle output)
+{
+    const int html_rendering_memory_error = -5362;
+    const void* string = ROMlib_carbon_cf_url_string(url);
+    if (!string)
+        return paramErr;
+    const uint32 object = US_TO_SYN68K(string);
+    uint32 length;
+    if (!url_call("CFStringGetLength", &object, 1, &length) || length >= INT32_MAX)
+        return paramErr;
+    Ptr text = NewPtr(length + 1);
+    if (!text)
+        return html_rendering_memory_error;
+    const uint32 arguments[] = {object, US_TO_SYN68K(text), length + 1, 0};
+    uint32 converted = 0;
+    OSErr error = paramErr;
+    if (url_call("CFStringGetCString", arguments, NELEM(arguments), &converted) && (uint8)converted) {
+        const Size size = strlen(text) + 1;
+        SetHandleSize(output, size);
+        if (MemError() == noErr && STARH(output)) {
+            memcpy(STARH(output), text, size);
+            error = noErr;
+        }
+        else
+            error = html_rendering_memory_error;
+    }
+    DisposPtr(text);
+    return error;
+}
+
+int ROMlib_carbon_html_create_full_url(ROMlib_carbon_ppc_frame* call)
+{
+    Handle output = call->words[2] ? ROMlib_carbon_try_guest_memory(call->words[2], sizeof(uint32), 1) : NULL;
+    if (!output)
+        return html_url_status(call, paramErr);
+    void* url = html_resolve_classic_url(call->words[0], call->words[1]);
+    if (!url)
+        return html_url_fallback(call, "HRUtilCreateFullURL", paramErr);
+    const OSErr error = html_write_url_handle(url, output);
+    ROMlib_carbon_cf_release(url);
+    return html_url_status(call, error);
+}
+
+int ROMlib_carbon_html_get_fsspec_from_url(ROMlib_carbon_ppc_frame* call)
+{
+    if (!call->words[2] || !ROMlib_carbon_try_guest_memory(call->words[2], sizeof(FSSpec), 1))
+        return html_url_status(call, paramErr);
+    void* url = html_resolve_classic_url(call->words[0], call->words[1]);
+    if (!url)
+        return html_url_fallback(call, "HRUtilGetFSSpecFromURL", paramErr);
+
+    _Alignas(16) Byte file[html_fsref_size];
+    const uint32 found = ROMlib_carbon_cf_url_get_fsref(url, file);
+    ROMlib_carbon_cf_release(url);
+    if (!found)
+        return html_url_fallback(call, "HRUtilGetFSSpecFromURL", fnfErr);
+    ROMlib_carbon_ppc_frame catalog = {.words = {US_TO_SYN68K(file), 0, 0, 0, call->words[2], 0}};
+    if (!ROMlib_carbon_fs_ref(&catalog, carbon_fs_get_catalog))
+        return 0;
+    return html_url_status(call, (int16)catalog.words[0]);
+}
+
+int ROMlib_carbon_html_get_url_from_fsspec(ROMlib_carbon_ppc_frame* call)
+{
+    Handle output = call->words[1] ? ROMlib_carbon_try_guest_memory(call->words[1], sizeof(uint32), 1) : NULL;
+    if (!output || !STARH(output) || !call->words[0] || !ROMlib_carbon_try_guest_memory(call->words[0], sizeof(FSSpec), 0))
+        return html_url_status(call, paramErr);
+
+    _Alignas(16) Byte file[html_fsref_size];
+    ROMlib_carbon_ppc_frame make_ref = {.words = {call->words[0], US_TO_SYN68K(file)}};
+    if (!ROMlib_carbon_fs_ref(&make_ref, carbon_fs_make_ref_from_spec))
+        return 0;
+    if ((int16)make_ref.words[0] != noErr)
+        return html_url_fallback(call, "HRUtilGetURLFromFSSpec", (int16)make_ref.words[0]);
+    void* url = ROMlib_carbon_cf_url_from_fsref(0, file);
+    if (!url)
+        return html_url_fallback(call, "HRUtilGetURLFromFSSpec", fnfErr);
+    const OSErr error = html_write_url_handle(url, output);
+    ROMlib_carbon_cf_release(url);
+    return html_url_status(call, error);
+}
+
+int ROMlib_carbon_html_create_full_cfurl(ROMlib_carbon_ppc_frame* call)
+{
+    void* output = call->words[2] ? ROMlib_carbon_try_guest_memory(call->words[2], sizeof(uint32), 1) : NULL;
+    if (!output || (!call->words[0] && !call->words[1]))
+        return html_url_status(call, paramErr);
+    void* result = html_create_full_url(call->words[0], call->words[1]);
+    if (!result)
+        return html_url_fallback(call, "HRUtilCreateFullCFURL", paramErr);
+    url_store(output, 0, US_TO_SYN68K(result));
+    return html_url_status(call, noErr);
+}
+
+int ROMlib_carbon_html_get_fsref_from_url(ROMlib_carbon_ppc_frame* call)
+{
+    void* output = call->words[2] ? ROMlib_carbon_try_guest_memory(call->words[2], html_fsref_size, 1) : NULL;
+    if (!output || (!call->words[0] && !call->words[1]))
+        return html_url_status(call, paramErr);
+    void* url = html_create_full_url(call->words[0], call->words[1]);
+    if (!url)
+        return html_url_fallback(call, "HRUtilGetFSRefFromURL", paramErr);
+
+    _Alignas(16) Byte file[html_fsref_size];
+    const uint32 found = ROMlib_carbon_cf_url_get_fsref(url, file);
+    ROMlib_carbon_cf_release(url);
+    if (!found)
+        return html_url_fallback(call, "HRUtilGetFSRefFromURL", fnfErr);
+    memcpy(output, file, sizeof file);
+    return html_url_status(call, noErr);
+}
+
+int ROMlib_carbon_html_get_url_from_fsref(ROMlib_carbon_ppc_frame* call)
+{
+    const void* file = call->words[0] ? ROMlib_carbon_try_guest_memory(call->words[0], html_fsref_size, 0) : NULL;
+    void* output = call->words[1] ? ROMlib_carbon_try_guest_memory(call->words[1], sizeof(uint32), 1) : NULL;
+    if (!file || !output)
+        return html_url_status(call, paramErr);
+    void* url = ROMlib_carbon_cf_url_from_fsref(0, file);
+    if (!url)
+        return html_url_fallback(call, "HRUtilGetURLFromFSRef", fnfErr);
+    url_store(output, 0, US_TO_SYN68K(url));
+    return html_url_status(call, noErr);
 }
 
 void* ROMlib_carbon_cf_url_absolute(void* url)

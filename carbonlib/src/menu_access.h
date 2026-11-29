@@ -93,6 +93,23 @@ static int carbon_SetMenuBarHeight(ROMlib_carbon_ppc_frame* call)
     return 1;
 }
 
+static int carbon_AdjustDesktopRgnForMenuBar(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference = {0};
+    if (ROMlib_carbon_probe_reference("MenusLib", "AdjustDesktopRgnForMenuBar", &reference) && reference.function)
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+
+    uint32 address = call->words[0];
+    const uint32* master = address ? ROMlib_carbon_guest_memory(address, sizeof(uint32), 0) : NULL;
+    if (!master || !*master)
+        return 1;
+    uint32 record = CL(*master);
+    const uint16* size = ROMlib_carbon_guest_memory(record, sizeof(uint16), 0);
+    if (size && CW(*size) >= 10 && !(CW(*size) & 1) && ROMlib_carbon_guest_memory(record, CW(*size), 0))
+        ROMlib_menu_adjust_desktop_region((RgnHandle)master);
+    return 1;
+}
+
 enum menu_clock_action { clock_is_enabled, clock_enable, clock_disable, clock_get, clock_set, clock_refresh };
 
 enum {
@@ -243,6 +260,26 @@ static MenuHandle carbon_menu_handle(uint32_t address)
     return (MenuHandle)master;
 }
 
+static int carbon_CacheMenuPixels(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference = {0};
+    if (ROMlib_carbon_probe_reference("MenusLib", "CacheMenuPixels", &reference) && reference.function)
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+    MenuHandle menu = carbon_menu_handle(call->words[0]);
+    const Rect* bounds = call->words[1] ? ROMlib_carbon_guest_memory(call->words[1], sizeof(Rect), 0) : NULL;
+    return menu_result(call, ROMlib_menu_cache_pixels(menu, bounds));
+}
+
+static int carbon_RedrawCachedMenuPixels(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference = {0};
+    if (ROMlib_carbon_probe_reference("MenusLib", "RedrawCachedMenuPixels", &reference) && reference.function)
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+    MenuHandle menu = carbon_menu_handle(call->words[0]);
+    const Rect* bounds = call->words[1] ? ROMlib_carbon_guest_memory(call->words[1], sizeof(Rect), 0) : NULL;
+    return menu_result(call, (!call->words[1] || bounds) && ROMlib_menu_redraw_pixels(menu, bounds));
+}
+
 static int menu_forget_saved_pixels(const ROMlib_carbon_reference* reference, uint32 menu_record)
 {
     uint32 cache, snapshot;
@@ -258,10 +295,13 @@ static int menu_forget_saved_pixels(const ROMlib_carbon_reference* reference, ui
 
 static int carbon_InvalidateCachedMenuPixels(ROMlib_carbon_ppc_frame* call)
 {
-    ROMlib_carbon_reference reference;
+    ROMlib_carbon_reference reference = {0};
+    MenuHandle menu = carbon_menu_handle(call->words[0]);
+    if (menu)
+        ROMlib_menu_invalidate_pixels(menu);
     if (!menu_live_reference("InvalidateCachedMenuPixels", 0x1114, &reference))
-        return reference.function ? ROMlib_carbon_invoke_frame(reference.function, call) : 0;
-    if (!carbon_menu_handle(call->words[0]))
+        return reference.function ? ROMlib_carbon_invoke_frame(reference.function, call) : menu_result(call, noErr);
+    if (!menu)
         return menu_result(call, noErr);
     uint32 record, list, cache;
     if (!cfp_private(&reference, 0x500, call->words, 1, &record))
@@ -289,9 +329,10 @@ static int carbon_InvalidateCachedMenuPixels(ROMlib_carbon_ppc_frame* call)
 
 static int carbon_InvalidateAllCachedMenuPixels(ROMlib_carbon_ppc_frame* call)
 {
-    ROMlib_carbon_reference reference;
+    ROMlib_carbon_reference reference = {0};
+    ROMlib_menu_invalidate_pixels(NULL);
     if (!menu_live_reference("InvalidateAllCachedMenuPixels", 0x11b8, &reference))
-        return reference.function ? ROMlib_carbon_invoke_frame(reference.function, call) : 0;
+        return reference.function ? ROMlib_carbon_invoke_frame(reference.function, call) : menu_result(call, noErr);
     uint32 list;
     if (!cfp_get(US_TO_SYN68K(reference.toc) + 0x608, &list))
         return 0;
@@ -566,6 +607,51 @@ static int menu_get_reference(const char* name, uint32 offset, ROMlib_carbon_ppc
     if (!menu_reference_matches(reference, offset))
         return ROMlib_carbon_invoke_frame(reference->function, call) ? 2 : 0;
     return 1;
+}
+
+static int carbon_DuplicateMenu(ROMlib_carbon_ppc_frame* call)
+{
+    const uint32_t source = call->words[0], output = call->words[1];
+    MenuHandle menu = carbon_menu_handle(source);
+    if (!menu)
+        return menu_result(call, menu_invalid);
+    if (!output || !ROMlib_carbon_try_guest_memory(output, 4, 1))
+        return menu_result(call, paramErr);
+    ROMlib_carbon_reference ref;
+    if (ROMlib_carbon_load_reference("CarbonLib", "DuplicateMenu", &ref)) {
+        if (!ROMlib_carbon_invoke_frame(ref.function, call))
+            return 0;
+        if (call->words[0])
+            return 1;
+
+        uint32_t saved_copy;
+        if (!cfp_get(output, &saved_copy))
+            return 0;
+        MenuHandle destination = carbon_menu_handle(saved_copy);
+        if (!destination || destination == menu)
+            return menu_result(call, menu_invalid);
+        const MenuHandle original = carbon_menu_handle(source);
+        if (original) {
+            const OSErr error = ROMlib_copy_menu_item_state(original, destination);
+            if (error) {
+                ROMlib_carbon_ppc_frame dispose = *call;
+                dispose.words[0] = saved_copy;
+                return carbon_DisposeMenu(&dispose) && cfp_write(output, 0) && menu_result(call, error);
+            }
+        }
+        return 1;
+    }
+
+    Handle copy = (Handle)menu;
+    OSErr error = HandToHand(&copy);
+    if (!error) {
+        error = ROMlib_copy_menu_item_state(menu, (MenuHandle)copy);
+        if (error)
+            DisposHandle(copy);
+    }
+    if (!cfp_write(output, error ? 0 : US_TO_SYN68K(copy)))
+        return 0;
+    return menu_result(call, error);
 }
 
 static int carbon_DuplicateMenuBar(ROMlib_carbon_ppc_frame* call)
@@ -2402,6 +2488,27 @@ static int carbon_GetMenuItemCommandID(ROMlib_carbon_ppc_frame* call)
            menu_result(call, status);
 }
 
+static int carbon_GetMenuItemPencilGlyph(ROMlib_carbon_ppc_frame* call)
+{
+    enum { menu_dispatch_vector = 0x0e94, menu_dispatch_slot = 0x25 };
+    uint32 vector;
+    if (!cfp_get(menu_dispatch_vector, &vector))
+        return 0;
+    if (vector && vector != (uint32)(uintptr_t)toolstuff[menu_dispatch_slot].orig) {
+        ROMlib_carbon_ppc_frame args = *call;
+        args.words[1] = (int16)call->words[1];
+        uint32 result;
+        return ROMlib_carbon_call_toolbox_vector(menu_dispatch_vector, 0x3ba8, 0x0517, &args, &result) &&
+               menu_result(call, (int16)result);
+    }
+
+    ROMlib_carbon_reference reference;
+    if (ROMlib_carbon_probe_reference("AppearanceLib", "GetMenuItemPencilGlyph", &reference) &&
+        reference.code_offset != 0x39bcc)
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+    return menu_result(call, -4);
+}
+
 static int appearance_SetMenuItemCommandID(ROMlib_carbon_ppc_frame* call)
 {
     uint32_t status;
@@ -2446,7 +2553,7 @@ static int search_menu_commands(const ROMlib_carbon_reference* ref, uint32_t men
         }
         _Alignas(8) uint32_t submenu = 0;
         const uint32_t child[] = {menu, item, US_TO_SYN68K(&submenu), 0};
-        if (!cfp_private(ref, 0x14eb4, child, 4, NULL))
+        if (ref && !cfp_private(ref, 0x14eb4, child, 4, NULL))
             return 0;
         uint32_t child_menu = CL(submenu);
         if (!child_menu) {
@@ -2461,6 +2568,105 @@ static int search_menu_commands(const ROMlib_carbon_reference* ref, uint32_t men
             return 0;
     }
     return 1;
+}
+
+static int search_menu_roots(const ROMlib_carbon_reference* ref, uint32_t root, menu_command_search* search)
+{
+    if (root)
+        return search_menu_commands(ref, root, search, NULL, 0);
+    MenuHandle menu;
+    for (unsigned i = 0; !search->menu && search->remaining && (menu = ROMlib_menu_bar_item(i)); ++i)
+        if (!search_menu_commands(ref, US_TO_SYN68K(menu), search, NULL, 0))
+            return 0;
+    return 1;
+}
+
+static int menu_item_data_fallback(ROMlib_carbon_ppc_frame* call, bool setting)
+{
+    ROMlib_carbon_reference reference;
+    if (ROMlib_carbon_load_reference("CarbonLib", setting ? "SetMenuItemData" : "CopyMenuItemData", &reference))
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+    return menu_result(call, -4);
+}
+
+static int menu_item_scalar_data(ROMlib_carbon_ppc_frame* call, bool setting)
+{
+    const uint32 address = call->words[3];
+    const void* flags_input = address ? ROMlib_carbon_try_guest_memory(address, 8, 0) : NULL;
+    if (!flags_input)
+        return menu_result(call, paramErr);
+
+    const uint32 root = call->words[0];
+    MenuHandle menu = carbon_menu_handle(root);
+    uint32 item = call->words[1];
+    if ((uint8)call->words[2]) {
+        if (!item || (root && !menu))
+            return menu_result(call, paramErr);
+        menu_command_search match = {.command = item, .index = 1, .remaining = UINT16_MAX};
+        if (!search_menu_roots(NULL, root, &match))
+            return 0;
+        if (!match.menu)
+            return menu_result(call, -5622);
+        menu = carbon_menu_handle(match.menu);
+        item = match.item;
+    }
+    if (!menu)
+        return menu_result(call, menu_invalid);
+    if (item > INT16_MAX)
+        return menu_result(call, paramErr);
+    /* Byte extents in the two-byte-aligned PowerPC MenuItemDataRec. A zero
+       entry denotes a field outside the native Classic record handler. */
+    static const uint8 field_end[] = {
+        0x0c, 0x0e, 0x10, 0x14, 0x18, 0x19, 0x1a, 0,
+        0x20, 0, 0x2c, 0x30, 0x32, 0x36, 0x3a, 0x3e,
+    };
+    uint32 encoded[2];
+    memcpy(encoded, flags_input, sizeof encoded);
+    const uint32 flags = CL(encoded[1]);
+    if (encoded[0] || flags >> NELEM(field_end))
+        return menu_item_data_fallback(call, setting);
+    unsigned size = sizeof encoded;
+    for (unsigned bit = 0; bit < NELEM(field_end); ++bit) {
+        if (!(flags & (1u << bit)))
+            continue;
+        if (!field_end[bit])
+            return menu_item_data_fallback(call, setting);
+        size = MAX(size, field_end[bit]);
+    }
+    unsigned char* record = ROMlib_carbon_try_guest_memory(address, size, !setting);
+    if (!record)
+        return menu_result(call, paramErr);
+    StringPtr text = NULL;
+    if (flags & 1) {
+        uint32 text_address;
+        memcpy(&text_address, record + 8, sizeof text_address);
+        text_address = CL(text_address);
+        text = text_address ? ROMlib_carbon_try_guest_memory(text_address, setting ? 1 : 256, !setting) : NULL;
+        if (!text || (setting && !ROMlib_carbon_try_guest_memory(text_address, (unsigned char)text[0] + 1, 0)))
+            return menu_result(call, paramErr);
+    }
+    MenuHandle submenu = NULL;
+    if (setting && (flags & (1u << 13))) {
+        uint32 encoded_submenu;
+        memcpy(&encoded_submenu, record + 0x32, sizeof encoded_submenu);
+        if (encoded_submenu) {
+            submenu = carbon_menu_handle(CL(encoded_submenu));
+            if (!submenu)
+                return menu_result(call, menu_invalid);
+        }
+    }
+    const OSErr status = ROMlib_menu_item_scalar_data(menu, (INTEGER)item, record, text, submenu, setting);
+    return status == -4 ? menu_item_data_fallback(call, setting) : menu_result(call, status);
+}
+
+static int carbon_CopyMenuItemData(ROMlib_carbon_ppc_frame* call)
+{
+    return menu_item_scalar_data(call, false);
+}
+
+static int carbon_SetMenuItemData(ROMlib_carbon_ppc_frame* call)
+{
+    return menu_item_scalar_data(call, true);
 }
 
 static int carbon_menu_command(const char* name, uint32_t offset, enum carbon_menu_command_operation operation,
@@ -2496,14 +2702,8 @@ static int carbon_menu_command(const char* name, uint32_t offset, enum carbon_me
     const int needs_match = operation == command_find || operation >= command_get_property;
     const int invalid = !words[1] || (operation == command_find && !index);
     menu_command_search search = {.command = words[1], .index = index, .remaining = UINT16_MAX};
-    if (!invalid && words[0] && !search_menu_commands(&ref, words[0], &search, NULL, 0))
+    if (!invalid && !search_menu_roots(&ref, words[0], &search))
         return 0;
-    if (!invalid && !words[0]) {
-        MenuHandle menu;
-        for (unsigned i = 0; !search.menu && search.remaining && (menu = ROMlib_menu_bar_item(i)); ++i)
-            if (!search_menu_commands(&ref, US_TO_SYN68K(menu), &search, NULL, 0))
-                return 0;
-    }
     if (operation == command_count) {
         call->words[0] = search.count;
         return 1;

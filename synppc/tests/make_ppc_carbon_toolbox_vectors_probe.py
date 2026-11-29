@@ -2513,6 +2513,24 @@ def fsref_operations(probe):
         p.emit(0xA07E0000 | (base + 0x710), 0xA09E0000 | (base + expected))
         p.equal("insertion places the file next to its resource map anchor")
 
+    # The last insertion put the fixture below the system map. Both override
+    # entry points must move it ahead of that map, preserving the current file.
+    probe.call("CurResFile")
+    p.emit(0x907E0000 | (base + 0x730))
+    call("InsertOverrideFile", [-1, slot(0x72C)], -193)
+    call("InsertOverrideFile", [slot(0x728), slot(0x728)], -50)
+    call("InsertOverrideFile", [slot(0x728), slot(0x72C)])
+    call("GetNextResourceFile", [slot(0x728), res_ref])
+    p.emit(0xA07E0000 | (base + 0x710), 0xA09E0000 | (base + 0x72E))
+    p.equal("the override precedes its target map")
+    call("InsertSystemOverrideFile", [slot(0x728)])
+    call("GetNextResourceFile", [slot(0x728), res_ref])
+    p.emit(0xA07E0000 | (base + 0x710), 0xA09E0000 | (base + 0x72E))
+    p.equal("reinserting the same system override preserves the map chain")
+    probe.call("CurResFile")
+    p.emit(0x809E0000 | (base + 0x730))
+    p.equal("override insertion preserves the current resource file")
+
     call("DetachResourceFile", [slot(0x728)])
     probe.call("CloseResFile", [slot(0x728)])
     call("ResError", [])
@@ -3407,7 +3425,7 @@ def apple_event_operations(probe):
     call("AECreateDesc", [0x70736E20, psn, 8, target])
     call("AECreateAppleEvent", [event_class, event_id, target, -1, 0, event])
     call("AEPutParamDesc", [event, key, descriptor])
-    packed_event = probe.raw(bytes(320))
+    packed_event = probe.far_raw(bytes(320))
     call("AEFlattenDesc", [event, packed_event, 320, actual])
     call("AEUnflattenDesc", [packed_event, decoded])
     call("AEGetParamPtr", [decoded, key, wildcard, dtype, output, 4, length])
@@ -3424,7 +3442,7 @@ def apple_event_operations(probe):
     call("AEPutParamDesc", [event, key, descriptor])
 
     _, current = probe.raw(bytes(12))
-    saved = packed_event[1]
+    _, saved = probe.raw(bytes(24))
     saved_event, saved_reply = ptr(saved), ptr(saved + 8)
     suspend_mode, suspend_status = saved + 16, saved + 20
     call("AEManagerInfo", [0x76657273, output])
@@ -3995,6 +4013,26 @@ def classic_utility_operations(probe):
     expected("UnholdMemory", [ptr(base), 128], 0)
     expected("HoldMemory", [0xFFFFFFF0, 128], -50)
     expected("UnholdMemory", [0xFFFFFFF0, 128], -50)
+
+    # The 68K handler returns the selector in D0 if both address arguments
+    # arrived in A0/A1, or paramErr otherwise.
+    handler = probe.far_raw(
+        struct.pack(">11H", 0xB1FC, 0, 0x1234, 0x660A, 0xB3FC, 0, 64, 0x6602, 0x4E75, 0x70CE, 0x4E75)
+    )
+    vector = base + 124
+    p.emit(0x80600570, 0x907E0000 | vector)
+    probe.arguments([handler], 0)
+    p.emit(0x90600570)
+    for name, selector in (
+        ("MakeMemoryResident", 11),
+        ("ReleaseMemoryData", 12),
+        ("MakeMemoryNonResident", 13),
+        ("FlushMemory", 14),
+    ):
+        expected(name, [0x1234, 64], selector)
+        expected(name, [0x1234, 65], -50)
+    probe.arguments([slot(vector)], 0)
+    p.emit(0x90600570)
     probe.call("NewHandleClear", [67])
     p.nonzero("allocate a real handle to query its logical size")
     p.emit(0x907E0000 | base)
@@ -5970,6 +6008,8 @@ def sound_input_operations(probe):
         p.emit(0x807E0000 | (base + offset))
         p.expect(value, "sound input result at field " + str(offset))
 
+    probe.call("SPBVersion", [value])
+    expect(36, 0x01008000)
     call("SPBGetIndexedDevice", [2, probe.ptr(base), 0], -221)
     call("SPBGetIndexedDevice", [1, probe.ptr(base), probe.ptr(base + 40)])
     expect(40, 0)
@@ -6393,6 +6433,7 @@ def power_activity_operations(probe):
 
     for name, arguments, expected in (
         ("PMFeatures", [], 0),
+        ("GetCPUSpeed", [], 250),
         ("MaximumProcessorSpeed", [], 250),
         ("MinimumProcessorSpeed", [], 250),
         ("CurrentProcessorSpeed", [], 250),
@@ -6994,6 +7035,52 @@ def url_access_operations(probe, destination):
         call("URLGetCurrentState", [url_ref, probe.ptr(base + 12)])
         word(12, expected, "URL transfer reports the expected state")
 
+    call("HRGetHTMLRenderingLibVersion", [probe.ptr(base + 24)])
+    word(24, 0x010A8000, "HRGetHTMLRenderingLibVersion writes the companion version record")
+    call("HRGetHTMLRenderingLibVersion", [0], -50)
+
+    probe.call("CFStringCreateWithCString", [0, probe.far_raw(b"https://example.invalid/a/b/\0"), 0])
+    p.nonzero("create the HTML URL base string")
+    p.emit(0x907E0000 | base)
+    probe.call("CFStringCreateWithCString", [0, probe.far_raw(b"../index.html\0"), 0])
+    p.nonzero("create the HTML relative link")
+    p.emit(0x907E0000 | (base + 4))
+    call("HRUtilCreateFullCFURL", [probe.slot(base), probe.slot(base + 4), probe.ptr(base + 24)])
+    probe.call("CFURLGetString", [probe.slot(base + 24)])
+    p.emit(0x907E0000 | (base + 28))
+    probe.call(
+        "CFStringCreateWithCString",
+        [0, probe.far_raw(b"https://example.invalid/a/index.html\0"), 0],
+    )
+    p.emit(0x907E0000 | (base + 20))
+    probe.call("CFEqual", [probe.slot(base + 28), probe.slot(base + 20)])
+    p.expect(1, "HRUtilCreateFullCFURL resolves relative path components")
+    for offset in (0, 4, 20, 24):
+        probe.call("CFRelease", [probe.slot(base + offset)])
+    probe.call("NewHandle", [1])
+    p.nonzero("allocate a classic HTML URL output handle")
+    p.emit(0x907E0000 | (base + 24))
+    call(
+        "HRUtilCreateFullURL",
+        [
+            probe.far_raw(b"https://example.invalid/a/b/\0"),
+            probe.far_raw(b"../index.html\0"),
+            probe.slot(base + 24),
+        ],
+    )
+    probe.call("GetHandleSize", [probe.slot(base + 24)])
+    p.expect(37, "HRUtilCreateFullURL includes the C string terminator in the handle")
+    p.emit(0x807E0000 | (base + 24), 0x80630000, 0x80630020)
+    p.expect(0x68746D6C, "HRUtilCreateFullURL writes the resolved link into the handle")
+    p.emit(0x807E0000 | (base + 24), 0x80630000, 0x88630024)
+    p.expect(0, "HRUtilCreateFullURL terminates the link")
+    probe.call("DisposeHandle", [probe.slot(base + 24)])
+    call("HRUtilGetFSSpecFromURL", [0, 0, 0], -50)
+    call("HRUtilGetURLFromFSSpec", [0, 0], -50)
+    call("HRUtilCreateFullCFURL", [0, 0, 0], -50)
+    call("HRUtilGetFSRefFromURL", [0, 0, 0], -50)
+    call("HRUtilGetURLFromFSRef", [0, 0], -50)
+
     probe.call("CFStringCreateWithCString", [0, path, 0])
     p.nonzero("create the fixture's HFS path")
     p.emit(0x907E0000 | (base + 16))
@@ -7218,11 +7305,38 @@ def classic_state_operations(probe):
     p.expect(13, "TextEdit reads the shared scrap length")
     probe.call("TESetScrapLength", [slot(base + 12)])
 
+    leap_day = probe.far_raw(struct.pack(">14h", 0, 2000, 2, 29, *([0] * 10)))
+    non_leap_day = probe.far_raw(struct.pack(">14h", 0, 2001, 2, 29, *([0] * 10)))
+    probe.call("ValidDate", [leap_day, 0x8000007F, ptr(base + 64)])
+    p.expect(-1, "ValidDate accepts February 29 in a Gregorian leap year")
+    word(64, 0, "a date in 2000 has a zero high seconds word")
+    word(68, 3034627200, "ValidDate writes seconds since the Macintosh epoch")
+    toggle_parameters = probe.far_raw(struct.pack(">I24x", 0x8000007F))
+    probe.call("ToggleDate", [ptr(base + 64), 4, 1, 0, toggle_parameters])
+    p.expect(1, "ToggleDate advances the Gregorian hour")
+    word(68, 3034630800, "an hour step adds exactly 3600 seconds")
+    probe.call("ToggleDate", [ptr(base + 64), 4, -1, 0, toggle_parameters])
+    p.expect(1, "ToggleDate decreases the Gregorian hour")
+    word(68, 3034627200, "the inverse hour step restores the original timestamp")
+    probe.call("ValidDate", [non_leap_day, 0x7F, ptr(base + 64)])
+    p.expect(3, "ValidDate identifies the invalid day field")
+
+    script_text = probe.far_raw(b"hello")
+    probe.call("FindScriptRun", [ptr(base + 76), script_text, 5, ptr(base + 80)])
+    p.emit(0xA07E0000 | (base + 76))
+    p.expect(0, "FindScriptRun writes the Roman script and variant to its CFM result buffer")
+    word(80, 5, "FindScriptRun consumes the entire Roman text run")
+
     text_rect = probe.raw(struct.pack(">4h", 4, 4, 64, 144))
     probe.call("TENew", [text_rect, text_rect])
     p.nonzero("allocate a classic TextEdit record")
     p.emit(0x907E0000 | (base + 80))
     text_edit = slot(base + 80)
+    p.emit(0x807E0000 | (base + 80), 0x80630000, 0x8063002A, 0x907E0000 | (base + 84))
+    probe.call("TESetClickLoop", [ptr(base + 16), text_edit])
+    p.emit(0x807E0000 | (base + 80), 0x80630000, 0x8063002A)
+    p.pointer(base + 16, "TESetClickLoop updates the callback in the TextEdit record")
+    probe.call("TESetClickLoop", [slot(base + 84), text_edit])
     for action, state in ((1, 1), (0, 0)):
         probe.call("TEFeatureFlag", [0, action, text_edit])
         probe.call("TEFeatureFlag", [0, -1, text_edit])
@@ -10363,6 +10477,62 @@ def icon_rgb_operations(probe):
         compare(raw, output_pixels, "failed decode leaves the caller's output intact")
         probe.call("DisposeHandle", [probe.slot(family)])
     probe.call("DisposeHandle", [probe.slot(output_pixels)])
+
+    # Use disjoint, overlapping, and transparent pixels in the same mask bytes.
+    type_code = int.from_bytes(b"ics#", "big")
+    creator = int.from_bytes(b"cmpT", "big")
+    for slot, kind, pattern, mask in (
+        (input_pixels, 1, 0xAA, 0xF0),
+        (output_pixels, 2, 0x55, 0x3C),
+    ):
+        load(packed_family(b"ics#", bytes([pattern]) * 32 + bytes([mask]) * 32), family)
+        probe.call("RegisterIconRefFromIconFamily", [creator, kind, probe.slot(family), probe.ptr(slot)])
+        p.expect(0, "register the classic composite component")
+        probe.call("DisposeHandle", [probe.slot(family)])
+    probe.call("CompositeIconRef", [probe.slot(input_pixels), probe.slot(output_pixels), probe.ptr(family)])
+    p.expect(0, "composite two monochrome icon references")
+    for slot, kind in ((input_pixels, 1), (output_pixels, 2)):
+        probe.call("ReleaseIconRef", [probe.slot(slot)])
+        p.expect(0, "release the caller's component reference")
+        probe.call("UnregisterIconRef", [creator, kind])
+        p.expect(0, "composite retains the unregistered component")
+    probe.call("IconRefToIconFamily", [probe.slot(family), 0x100, probe.ptr(input_pixels)])
+    p.expect(0, "copy the classic composite family")
+    load(b"", output_pixels)
+    probe.call("GetIconFamilyData", [probe.slot(input_pixels), type_code, probe.slot(output_pixels)])
+    p.expect(0, "read the composite image and mask planes")
+    compare(b"\x94" * 32 + b"\xfc" * 32, output_pixels, "composite monochrome planes")
+    probe.call("DisposeHandle", [probe.slot(input_pixels)])
+    probe.call("DisposeHandle", [probe.slot(output_pixels)])
+    probe.call("ReleaseIconRef", [probe.slot(family)])
+    p.expect(0, "release the monochrome composite")
+
+    variant_kind = int.from_bytes(b"open", "big")
+    variant_family = packed_family(b"ics#", b"\xcd" * 32 + b"\xff" * 32)
+    load(packed_family(b"open", variant_family[8:]), family)
+    probe.call("RegisterIconRefFromIconFamily", [creator, 3, probe.slot(family), probe.ptr(input_pixels)])
+    p.expect(0, "register the icon that contains an embedded variant")
+    probe.call("DisposeHandle", [probe.slot(family)])
+    p.emit(0x3800FFFF, 0xB01E0000 | output_pixels)
+    probe.call("GetIconRefVariant", [probe.slot(input_pixels), variant_kind, probe.ptr(output_pixels)])
+    p.nonzero("find the embedded open variant")
+    p.emit(0x907E0000 | family, 0xA07E0000 | output_pixels)
+    p.expect(0, "the embedded image needs no additional transform")
+    probe.call("GetIconRefVariant", [probe.slot(input_pixels), variant_kind, 0])
+    p.emit(0x809E0000 | family)
+    p.equal("the second lookup reuses the cached variant")
+    probe.call("AcquireIconRef", [probe.slot(family)])
+    p.expect(0, "acquire an independent owner of the variant")
+    probe.call("UnregisterIconRef", [creator, 3])
+    p.expect(0, "unregister the parent icon")
+    probe.call("ReleaseIconRef", [probe.slot(input_pixels)])
+    p.expect(0, "release the parent icon")
+    probe.call("IconRefToIconFamily", [probe.slot(family), 0x100, probe.ptr(output_pixels)])
+    p.expect(0, "an acquired variant survives its parent")
+    compare(variant_family, output_pixels, "cached open variant")
+    probe.call("DisposeHandle", [probe.slot(output_pixels)])
+    probe.call("ReleaseIconRef", [probe.slot(family)])
+    p.expect(0, "release the independently acquired variant")
     probe.call("BlockMoveData", [saved, probe.ptr(base), 12])
 
 
@@ -10415,6 +10585,38 @@ def icon_rgb_draw_operations(probe):
         probe.call("GetCPixel", [x, 3, probe.ptr(result)])
         p.emit(0x807E0000 | result)
         p.expect(expected, "RGB drawing distinguishes opaque, partial and zero alpha")
+    store(base + 56, 0x11111111)
+    store(base + 60, 0x22222222)
+    probe.call("IsIconRefComposite", [probe.slot(icon), probe.ptr(base + 56), probe.ptr(base + 60)])
+    p.expect(0, "querying a valid uncomposited icon succeeds")
+    for component in (base + 56, base + 60):
+        p.emit(0x807E0000 | component)
+        p.expect(0, "uncomposited icons have no component reference")
+
+    for variant, flags in ((b"open", 3), (b"drop", 0x4000), (b"odrp", 0x4003)):
+        probe.call("GetIconRefVariant", [probe.slot(icon), int.from_bytes(variant, "big"), probe.ptr(base + 56)])
+        p.emit(0x809E0000 | icon)
+        p.equal("a transform-backed variant uses the base icon")
+        p.emit(0xA07E0000 | (base + 56))
+        p.expect(flags, "the fallback reports the QuickDraw state transform")
+
+    composite = probe.slot(family)
+    probe.call("CompositeIconRef", [probe.slot(icon), probe.slot(icon), probe.ptr(family)])
+    p.expect(0, "create a composite of two RGB icon references")
+    probe.call("IsIconRefComposite", [composite, probe.ptr(base + 56), probe.ptr(base + 60)])
+    p.expect(0, "the composite exposes both original references")
+    for component in (base + 56, base + 60):
+        p.emit(0x807E0000 | component, 0x809E0000 | icon)
+        p.equal("the component is the original icon")
+    probe.call("EraseRect", [probe.ptr(bounds)])
+    probe.call("PlotIconRef", [probe.ptr(target), 0, 0, 0, composite])
+    p.expect(0, "plot the composite into a white GWorld")
+    probe.call("GetCPixel", [7, 3, probe.ptr(result)])
+    p.emit(0x807E0000 | result)
+    p.expect(0xFFFF3F3F, "two half-alpha layers combine before drawing")
+    probe.call("ReleaseIconRef", [composite])
+    p.expect(0, "release the composite and its component ownership")
+
     clip = probe.far_raw(struct.pack(">4h", 0, 0, 32, 6))
     probe.call("EraseRect", [probe.ptr(bounds)])
     probe.call("ClipRect", [clip])
@@ -10871,8 +11073,11 @@ def data_browser_control_operations(probe, cases):
     probe.call("GetIconRefOwners", [probe.slot(icon), probe.ptr(owners)])
     p.expect(0, "query ownership after unregister")
     p.emit(0xA07E0000 | owners)
-    p.expect(2, "unregister releases the registration owner")
-    for _ in range(2):
+    # The saved fixture releases its registration owner when it removes the key.
+    # Native registration returns a caller-owned IconRef, which requires ReleaseIconRef.
+    remaining = 2 if probe.original_only else 3
+    p.expect(remaining, "unregister preserves outstanding callers of the icon")
+    for _ in range(remaining):
         probe.call("ReleaseIconRef", [probe.slot(icon)])
         p.expect(0, "release a reference retained across unregister")
     probe.call("IsValidIconRef", [probe.slot(icon)])
@@ -11892,6 +12097,47 @@ def menu_command_operations(probe):
     word(8, 0x41424344, "the command property returns its payload")
     call("GetMenuItemProperty", [menu, 1, creator, tag, 4, size, output])
     word(8, 0x41424344, "command and item property calls share storage")
+
+    flags = (1 << 1) | (1 << 2) | (1 << 5) | (1 << 6)
+    menu_data = bytearray(80)
+    struct.pack_into(">Q", menu_data, 0, flags)
+    struct.pack_into(">HH", menu_data, 12, 0x00E9, ord("K"))
+    menu_data[24] = 1
+    menu_data[25] = 1
+    to_set = probe.far_raw(menu_data)
+    to_copy = probe.far_raw(struct.pack(">Q", flags) + bytes(72))
+    call("SetMenuItemData", [menu, command, 1, to_set])
+    call("CopyMenuItemData", [menu, 1, 0, to_copy])
+    probe.arguments([to_copy], 0)
+    p.emit(0x8063000C)
+    p.expect(0x00E9004B, "menu item data round-trips a MacRoman mark and command key")
+    probe.arguments([to_copy], 0)
+    p.emit(0xA0630018)
+    p.expect(0x0101, "menu item data round-trips style and enabled state")
+
+    cache_bounds = probe.far_raw(struct.pack(">hhhh", 24, 24, 40, 56))
+    probe.call("NewRgn")
+    p.nonzero("allocate a desktop region for the menu bar adjustment")
+    p.emit(0x907E0000 | (base + 24))
+    desktop = probe.slot(base + 24)
+    probe.call("RectRgn", [desktop, cache_bounds])
+    probe.call("AdjustDesktopRgnForMenuBar", [desktop, 0])
+    probe.call("DisposeRgn", [desktop])
+    probe.call("GetMenuItemPencilGlyph", [menu, 1, index])
+    call("CacheMenuPixels", [menu, cache_bounds], -108)
+    call("RedrawCachedMenuPixels", [menu, 0])
+    probe.call("InvalidateCachedMenuPixels", [menu])
+
+    duplicate = probe.slot(base + 24)
+    call("DuplicateMenu", [menu, probe.ptr(base + 24)])
+    call("CountMenuItems", [duplicate], 3)
+    call("GetMenuItemProperty", [duplicate, 1, creator, tag, 4, size, output])
+    word(8, 0x41424344, "duplicate menu has its own copy of the item property")
+    call("RemoveMenuItemProperty", [duplicate, 1, creator, tag])
+    call("GetMenuItemPropertySize", [duplicate, 1, creator, tag, size], -5604)
+    call("GetMenuItemProperty", [menu, 1, creator, tag, 4, size, output])
+    word(8, 0x41424344, "changing the duplicate leaves the original property intact")
+    probe.call("DisposeMenu", [duplicate])
     call("RemoveMenuCommandProperty", key)
     call("GetMenuItemPropertySize", [menu, 1, creator, tag, size], -5604)
     call("SetMenuItemCommandID", [menu, 1, 0])
@@ -12452,6 +12698,124 @@ def collection_manager_operations(probe):
     probe.call("DisposeCollection", [copy])
     call("GetNewCollection", [183], 0)
     call("GetNewCollection", [184], 0)
+
+
+MP_SYNC_FUNCTIONS = (
+    "MPCurrentTaskID",
+    "MPYield",
+    "MPRemoteCall",
+    "MPDelayUntil",
+    "MPAllocateTaskStorageIndex",
+    "MPDeallocateTaskStorageIndex",
+    "MPGetTaskStorageValue",
+    "MPSetTaskStorageValue",
+    "MPCreateEvent",
+    "MPDeleteEvent",
+    "MPSetEvent",
+    "MPWaitForEvent",
+    "MPCreateQueue",
+    "MPDeleteQueue",
+    "MPNotifyQueue",
+    "MPWaitOnQueue",
+    "MPSetQueueReserve",
+    "MPCreateSemaphore",
+    "MPDeleteSemaphore",
+    "MPSignalSemaphore",
+    "MPWaitOnSemaphore",
+    "MPCreateTimer",
+    "MPDeleteTimer",
+    "MPSetTimerNotify",
+    "MPArmTimer",
+)
+
+
+def multiprocessing_sync_operations(probe):
+    p = probe.p
+    _, base = probe.raw(bytes(16))
+    ptr, slot = probe.ptr, probe.slot
+    object_id = slot(base)
+    immediate = 0
+    timeout = -29296
+
+    def call(name, arguments, expected=0):
+        probe.call(name, arguments)
+        p.expect(expected, name + " returns the expected result")
+
+    def output(offset, expected):
+        probe.arguments([slot(base + offset)], 0)
+        p.expect(expected, "Multiprocessing Services writes the expected value")
+
+    probe.call("MPCurrentTaskID")
+    p.nonzero("the cooperative guest has a current task ID")
+    p.emit(0x907E0000 | (base + 12))
+    probe.call("MPYield")
+    probe.call("MPCurrentTaskID")
+    p.emit(0x809E0000 | (base + 12))
+    p.equal("yielding without a ready thread preserves the current task")
+
+    callback = probe.far_raw(bytes(8))
+    p.routines.append((callback[1], [0x38630011, 0x4E800020]))  # addi r3,r3,17; blr
+    for context in (0, 1):
+        call("MPRemoteCall", [callback, 0x12345670, context], 0x12345681)
+
+    call("MPAllocateTaskStorageIndex", [ptr(base)])
+    call("MPGetTaskStorageValue", [object_id])
+    call("MPSetTaskStorageValue", [object_id, 0x12345678])
+    call("MPGetTaskStorageValue", [object_id], 0x12345678)
+
+    timer, event = slot(base + 4), slot(base + 8)
+    deadline = probe.far_raw(bytes(8))
+    call("MPCreateTimer", [ptr(base + 4)])
+    call("MPCreateEvent", [ptr(base + 8)])
+    call("MPSetTimerNotify", [timer, event, 0x100, 0, 0])
+    call("MPArmTimer", [timer, deadline, 1])
+    call("MPDelayUntil", [deadline])
+    call("MPGetTaskStorageValue", [object_id], 0x12345678)
+    call("MPWaitForEvent", [event, ptr(base + 12), immediate])
+    output(12, 0x100)
+
+    # Adding this sampled time to the previous zero deadline should
+    # expire immediately. Adding it to the current clock would not.
+    probe.call("UpTime", [deadline])
+    call("MPArmTimer", [timer, deadline, 3])
+    call("MPWaitForEvent", [event, ptr(base + 12), immediate])
+    output(12, 0x100)
+    call("MPDeleteTimer", [timer])
+    call("MPDeleteEvent", [event])
+    call("MPSetTaskStorageValue", [object_id, 0])
+    call("MPGetTaskStorageValue", [object_id])
+    call("MPDeallocateTaskStorageIndex", [object_id])
+
+    call("MPCreateEvent", [ptr(base)])
+    call("MPWaitForEvent", [object_id, 0, immediate], timeout)
+    call("MPSetEvent", [object_id, 0x10])
+    call("MPSetEvent", [object_id, 0x400])
+    call("MPWaitForEvent", [object_id, ptr(base + 4), immediate])
+    output(4, 0x410)
+    call("MPWaitForEvent", [object_id, 0, immediate], timeout)
+    call("MPDeleteEvent", [object_id])
+
+    call("MPCreateQueue", [ptr(base)])
+    call("MPSetQueueReserve", [object_id, 4])
+    call("MPNotifyQueue", [object_id, 13, 21, 34])
+    call("MPNotifyQueue", [object_id, 55, 89, 144])
+    call("MPSetQueueReserve", [object_id, 0xFFFFFFFF], -108)
+    call("MPSetQueueReserve", [object_id, 1])
+    call("MPWaitOnQueue", [object_id, ptr(base + 4), ptr(base + 8), ptr(base + 12), immediate])
+    output(4, 13)
+    output(8, 21)
+    output(12, 34)
+    call("MPWaitOnQueue", [object_id, 0, 0, ptr(base + 12), immediate])
+    output(12, 144)
+    call("MPWaitOnQueue", [object_id, 0, 0, 0, immediate], timeout)
+    call("MPDeleteQueue", [object_id])
+
+    call("MPCreateSemaphore", [2, 1, ptr(base)])
+    call("MPWaitOnSemaphore", [object_id, immediate])
+    call("MPWaitOnSemaphore", [object_id, immediate], timeout)
+    call("MPSignalSemaphore", [object_id])
+    call("MPWaitOnSemaphore", [object_id, immediate])
+    call("MPDeleteSemaphore", [object_id])
 
 
 def internet_config_operations(probe, messages, typed_messages):
@@ -15527,7 +15891,7 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
                 ("SetDialogTracksCursor", 0x7A8, 0x306),
             )
         )
-    manager_rows = vector_cases("manager_vectors.h", 176) if file_entries else []
+    manager_rows = vector_cases("manager_vectors.h", 177) if file_entries else []
     browser_control_rows = data_browser_control_cases() if file_entries else []
 
     native_names = file_names | {row["name"] for row in interface_rows + manager_rows}
@@ -15697,6 +16061,10 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
                 "SetUTCDateTime",
                 "InitUtil",
                 "HoldMemory",
+                "MakeMemoryResident",
+                "ReleaseMemoryData",
+                "MakeMemoryNonResident",
+                "FlushMemory",
                 "Long2Fix",
                 "MemError",
                 "MPBlockClear",
@@ -15885,6 +16253,23 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
         native_names.update(name for name, _, _ in typed_messages)
         native_names.update(("ICStart", "ICStop"))
         native_names.add("DelegateComponentCall")
+        native_names.update(MP_SYNC_FUNCTIONS)
+        native_names.update(
+            (
+                "HRGetHTMLRenderingLibVersion",
+                "HRUtilCreateFullCFURL",
+                "HRUtilCreateFullURL",
+                "HRUtilGetFSRefFromURL",
+                "HRUtilGetFSSpecFromURL",
+                "HRUtilGetURLFromFSRef",
+                "HRUtilGetURLFromFSSpec",
+            )
+        )
+        native_names.update(("FindScriptRun", "TESetClickLoop", "ToggleDate", "ValidDate"))
+        native_names.update(("CompositeIconRef", "GetIconRefVariant", "IsIconRefComposite"))
+        native_names.update(("CacheMenuPixels", "CopyMenuItemData", "DuplicateMenu", "InvalidateCachedMenuPixels",
+                             "RedrawCachedMenuPixels", "SetMenuItemData"))
+        native_names.update(("CurResFile", "InsertOverrideFile", "InsertSystemOverrideFile"))
         geometry = (ROOT / "carbonlib/src/geometry.h").read_text()
         native_names.update(re.findall(r"^static int carbon_([A-Z]\w*)\(", geometry, re.M))
         native_names.update(
@@ -16425,6 +16810,7 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
         )
         text_scrap_sections(probe)
         probe.section("Classic Collection Manager", lambda: collection_manager_operations(probe))
+        probe.section("Multiprocessing Services storage and synchronization", lambda: multiprocessing_sync_operations(probe))
         probe.section("Classic Component Manager", lambda: component_operations(probe))
         probe.section(
             "Component manager message selectors and payloads",

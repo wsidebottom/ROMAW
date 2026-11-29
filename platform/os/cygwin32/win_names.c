@@ -113,6 +113,28 @@ char* ROMlib_host_locate_file_id(const char* volume_path, const ROMlib_host_file
     return path;
 }
 
+uint16_t ROMlib_macroman_character_to_unicode(uint8_t value)
+{
+    if (value < 0x80)
+        return value;
+    const char encoded = (char)value;
+    WCHAR wide;
+    return MultiByteToWideChar(10000, 0, &encoded, 1, &wide, 1) == 1 ? wide : 0xfffd;
+}
+
+int ROMlib_unicode_character_to_macroman(uint16_t value)
+{
+    if (value < 0x80)
+        return value;
+    const WCHAR wide = value;
+    char encoded;
+    BOOL substituted = FALSE;
+    if (WideCharToMultiByte(10000, 0, &wide, 1, &encoded, 1, NULL, &substituted) != 1 || substituted ||
+        ROMlib_macroman_character_to_unicode((uint8_t)encoded) != value)
+        return -1;
+    return (uint8_t)encoded;
+}
+
 int ROMlib_mac_name_to_utf8(const char* input, int length, char* output, int capacity)
 {
     if (!input || length < 0 || length > 255 || !output || capacity <= 0)

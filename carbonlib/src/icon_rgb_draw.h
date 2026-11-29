@@ -28,60 +28,32 @@ typedef struct {
 
 static OSErr icon_rgb_find_image(IconFamilyView view, const Rect* bounds, IconRGBImage* image)
 {
-    static const struct {
-        uint32 type, mask, monochrome;
-        unsigned width;
-    } formats[] = {
-        {TICK("is32"), TICK("s8mk"), small1BitMask, 16},
-        {TICK("il32"), TICK("l8mk"), large1BitMask, 32},
-        {TICK("ih32"), TICK("h8mk"), TICK("ich#"), 48},
-        {TICK("it32"), TICK("t8mk"), 0, 128},
-    };
-
     const int target = MAX(RECT_WIDTH(bounds), RECT_HEIGHT(bounds));
     int selected = -1;
     uint32 offset = 0;
-    for (unsigned i = 0; i < NELEM(formats); ++i) {
-        uint32 element = icon_family_element(view.bytes, view.size, formats[i].type);
+    for (unsigned i = 0; i < NELEM(icon_rgb_formats); ++i) {
+        uint32 element = icon_family_element(view.bytes, view.size, icon_rgb_formats[i].type);
         if (element == view.size || icon_read_word(view.bytes + element + 4) == icon_family_header_size)
             continue;
         selected = i;
         offset = element;
-        if ((int)formats[i].width >= target)
+        if ((int)icon_rgb_formats[i].width >= target)
             break;
     }
     if (selected < 0)
         return no_such_icon;
 
-    const unsigned width = formats[selected].width;
+    const unsigned width = icon_rgb_formats[selected].width;
     const unsigned count = width * width;
     *image = (IconRGBImage){width, view.bytes + offset + icon_family_header_size,
                             icon_read_word(view.bytes + offset + 4) - icon_family_header_size, NULL, FALSE};
-    uint32 mask = icon_family_element(view.bytes, view.size, formats[selected].mask);
-    if (mask < view.size) {
-        if (icon_read_word(view.bytes + mask + 4) != count + icon_family_header_size)
-            return paramErr;
-        image->mask = view.bytes + mask + icon_family_header_size;
-    }
-    else if (formats[selected].monochrome) {
-        mask = icon_family_element(view.bytes, view.size, formats[selected].monochrome);
-        if (mask < view.size) {
-            if (icon_read_word(view.bytes + mask + 4) != count / 4 + icon_family_header_size)
-                return paramErr;
-            image->mask = view.bytes + mask + icon_family_header_size + count / 8;
-            image->packed_mask = TRUE;
-        }
-    }
-    return noErr;
+    return icon_family_mask(view, count, icon_rgb_formats[selected].mask, icon_rgb_formats[selected].monochrome, &image->mask,
+                            &image->packed_mask);
 }
 
 static unsigned icon_rgb_alpha(const IconRGBImage* image, unsigned pixel)
 {
-    if (!image->mask)
-        return 255;
-    if (image->packed_mask)
-        return image->mask[pixel / 8] & (0x80 >> (pixel & 7)) ? 255 : 0;
-    return image->mask[pixel];
+    return icon_mask_alpha(image->mask, image->packed_mask, pixel);
 }
 
 static OSErr icon_rgb_map_mask(const IconRGBImage* image, int16 alignment, Rect* destination, RgnHandle region)

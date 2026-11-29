@@ -28,7 +28,8 @@ enum sound_input_operation {
     input_resume,
     input_status,
     input_to_bytes,
-    input_to_ms
+    input_to_ms,
+    input_version
 };
 
 int ROMlib_carbon_sound_input(ROMlib_carbon_ppc_frame* call, enum sound_input_operation operation);

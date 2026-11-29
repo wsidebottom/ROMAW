@@ -54,6 +54,42 @@ LONGINT C_KeyTrans(Ptr map, unsigned short code, LONGINT* state)
     unexpected_toolbox_call("KeyTrans");
 }
 
+long long ROMlib_long_long_secs(INTEGER year, INTEGER month, INTEGER day, INTEGER hour, INTEGER minute, INTEGER second)
+{
+    (void)year;
+    (void)month;
+    (void)day;
+    (void)hour;
+    (void)minute;
+    (void)second;
+    unexpected_toolbox_call("ROMlib_long_long_secs");
+}
+
+void date_to_swapped_fields(long long seconds, INTEGER* year, INTEGER* month, INTEGER* day, INTEGER* hour,
+                           INTEGER* minute, INTEGER* second, INTEGER* weekday, INTEGER* yearday, INTEGER* week)
+{
+    (void)seconds;
+    (void)year;
+    (void)month;
+    (void)day;
+    (void)hour;
+    (void)minute;
+    (void)second;
+    (void)weekday;
+    (void)yearday;
+    (void)week;
+    unexpected_toolbox_call("date_to_swapped_fields");
+}
+
+ScriptRunStatus C_FindScriptRun(Ptr text, LONGINT length, LONGINT* used)
+{
+    (void)text;
+    (void)length;
+    (void)used;
+    unexpected_toolbox_call("C_FindScriptRun");
+    return 0;
+}
+
 INTEGER C_FontScript(void)
 {
     unexpected_toolbox_call("FontScript");
@@ -209,6 +245,34 @@ void ROMlib_menu_validate_bar(void)
 void ROMlib_menu_invalidate_sizes(void)
 {
     unexpected_toolbox_call("ROMlib_menu_invalidate_sizes");
+}
+
+void ROMlib_menu_adjust_desktop_region(RgnHandle desktop)
+{
+    (void)desktop;
+    unexpected_toolbox_call("ROMlib_menu_adjust_desktop_region");
+}
+
+void ROMlib_menu_invalidate_pixels(MenuHandle menu)
+{
+    (void)menu;
+    unexpected_toolbox_call("ROMlib_menu_invalidate_pixels");
+}
+
+OSErr ROMlib_menu_cache_pixels(MenuHandle menu, const Rect* bounds)
+{
+    (void)menu;
+    (void)bounds;
+    unexpected_toolbox_call("ROMlib_menu_cache_pixels");
+    return paramErr;
+}
+
+Boolean ROMlib_menu_redraw_pixels(MenuHandle menu, const Rect* bounds)
+{
+    (void)menu;
+    (void)bounds;
+    unexpected_toolbox_call("ROMlib_menu_redraw_pixels");
+    return FALSE;
 }
 
 void ROMlib_menu_set_bar_height(INTEGER height)
