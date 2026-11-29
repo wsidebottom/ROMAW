@@ -28,7 +28,7 @@
 
 #define NELEM(a) (sizeof(a) / sizeof((a)[0]))
 
-enum { servers_id = 100, address_id, connect_id, volumes_id, status_id, refresh_id, account_id, server_limit = 64 };
+enum { servers_id = 100, address_id, connect_id, volumes_id, status_id, refresh_id, server_limit = 64 };
 
 static const wchar_t service[] = L"_afpovertcp._tcp.local";
 static SRWLOCK server_lock = SRWLOCK_INIT;
@@ -261,10 +261,8 @@ static void update_action(HWND dialog, const struct chooser* state)
         index >= 0 && ROMlib_finder_afp_reference(state->address, state->port, state->volumes.items[index].name);
     SetDlgItemTextW(dialog, IDOK,
                     mounted && !state->account    ? L"Open"
-                    : index < 0 && state->address ? L"Log In..."
-                                                  : L"Mount");
+                    : L"Mount");
     EnableWindow(GetDlgItem(dialog, IDOK), index >= 0 || state->address);
-    EnableWindow(GetDlgItem(dialog, account_id), state->address != 0);
 }
 
 static void show_volumes(HWND dialog, struct chooser* state)
@@ -324,7 +322,7 @@ static void list_volumes(HWND dialog, struct chooser* state, int choose_row)
     }
     if (error || !state->volumes.count) {
         SetDlgItemTextW(dialog, status_id,
-                        error ? L"Guest access unavailable. Try Log In." : L"No guest volumes. Try Log In.");
+                        error ? L"Guest access unavailable. Click Mount to sign in." : L"No guest volumes. Click Mount to sign in.");
         update_action(dialog, state);
         return;
     }
@@ -602,8 +600,6 @@ static INT_PTR CALLBACK chooser_dialog(HWND dialog, UINT message, WPARAM wparam,
                 22);
         SendDlgItemMessageW(dialog, address_id, EM_LIMITTEXT, 255, 0);
         control(dialog, L"BUTTON", L"Connect", WS_TABSTOP, 0, connect_id, 265, 165, 80, 22);
-        control(dialog, L"BUTTON", L"Log In...", WS_TABSTOP, 0, account_id, 103, 216, 67, 22);
-        EnableWindow(GetDlgItem(dialog, account_id), FALSE);
         control(dialog, L"BUTTON", L"Refresh", WS_TABSTOP, 0, refresh_id, 12, 216, 88, 22);
         control(dialog, L"BUTTON", L"Mount", WS_TABSTOP, 0, IDOK, 265, 216, 80, 22);
         control(dialog, L"BUTTON", L"Close", WS_TABSTOP, 0, IDCANCEL, 174, 216, 80, 22);
@@ -654,8 +650,7 @@ static INT_PTR CALLBACK chooser_dialog(HWND dialog, UINT message, WPARAM wparam,
         update_action(dialog, state);
         return TRUE;
     }
-    int force_account = LOWORD(wparam) == account_id;
-    if (!force_account && LOWORD(wparam) != IDOK && !(LOWORD(wparam) == volumes_id && HIWORD(wparam) == LBN_DBLCLK))
+    if (LOWORD(wparam) != IDOK && !(LOWORD(wparam) == volumes_id && HIWORD(wparam) == LBN_DBLCLK))
         return FALSE;
     int index = selected_volume(dialog, state);
     if (!state->address)
@@ -664,12 +659,12 @@ static INT_PTR CALLBACK chooser_dialog(HWND dialog, UINT message, WPARAM wparam,
     if (index >= 0)
         strcpy(name, state->volumes.items[index].name);
     int16_t reference = name[0] ? ROMlib_finder_afp_reference(state->address, state->port, name) : 0;
-    if (reference && !state->account && !force_account) {
+    if (reference && !state->account) {
         if (!ROMlib_finder_open_afp(reference))
             SetDlgItemTextW(dialog, status_id, L"The mounted volume could not be opened.");
         return TRUE;
     }
-    if (!state->account || force_account) {
+    if (!state->account) {
         romaw_afp_session* session;
         int choice = ROMlib_afp_chooser_login(dialog, state->address, state->port, &session);
         if (choice == 2 && session) {
@@ -687,14 +682,14 @@ static INT_PTR CALLBACK chooser_dialog(HWND dialog, UINT message, WPARAM wparam,
             unsigned row = 0;
             while (row < state->volumes.count && strcmp(state->volumes.items[row].name, name))
                 ++row;
-            if (force_account || row == state->volumes.count) {
+            if (row == state->volumes.count) {
                 SetDlgItemTextW(dialog, status_id,
                                 state->volumes.count ? L"Select a volume to mount."
                                                      : L"This account has no AFP volumes.");
                 return TRUE;
             }
         }
-        else if (choice == 1 && (force_account || !name[0])) {
+        else if (choice == 1 && (!name[0])) {
             list_volumes(dialog, state, 0);
             return TRUE;
         }
