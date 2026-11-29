@@ -100,11 +100,9 @@ BEGIN
     CONTROL         "Disable Preferences after closing",IDC_PREF_NO_PREF_PANEL,
                     "Button",BS_AUTOCHECKBOX | WS_TABSTOP,8,69,202,14
     CONTROL         "Hide Macintosh clock",IDC_PREF_NO_CLOCK,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,8,81,202,14
-    CONTROL         "Map newlines to carriage returns",IDC_PREF_NEWLINE_CR,
-                    "Button",BS_AUTOCHECKBOX | WS_TABSTOP,8,93,202,14
-    CONTROL         "Direct disk access",IDC_PREF_DIRECT_DISK,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,8,105,202,14
+    CONTROL         "Direct disk access",IDC_PREF_DIRECT_DISK,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,8,93,202,14
     CONTROL         "Flush translation cache often",IDC_PREF_FLUSH_CACHE,
-                    "Button",BS_AUTOCHECKBOX | WS_TABSTOP,8,117,202,14
+                    "Button",BS_AUTOCHECKBOX | WS_TABSTOP,8,105,202,14
     CONTROL         "Pretend Help Manager",IDC_PREF_HELP_MANAGER,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,218,9,202,14
     CONTROL         "Pretend Edition Manager",IDC_PREF_EDITION_MANAGER,
                     "Button",BS_AUTOCHECKBOX | WS_TABSTOP,218,21,202,14

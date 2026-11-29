@@ -443,7 +443,7 @@ static INT_PTR CALLBACK preferences_proc(HWND dialog, UINT message, WPARAM wpara
             SendDlgItemMessage(page, 300 + i, BM_SETCHECK, ROMlib_preferences_check(&state->edited, i), 0);
         }
         SendDlgItemMessage(state->pages[4], IDC_PREF_CPU_PPC, BM_SETCHECK,
-                           ROMlib_preferences_check(&state->edited, 16) ? BST_UNCHECKED : BST_CHECKED, 0);
+                           ROMlib_preferences_check(&state->edited, IDC_PREF_PREFER_M68K - 300) ? BST_UNCHECKED : BST_CHECKED, 0);
         if (state->page_count > NATIVE_PREF_APPLICATION) {
             HWND application = state->pages[NATIVE_PREF_APPLICATION];
             HWND list = GetDlgItem(application, IDC_PREF_APP_LIST);

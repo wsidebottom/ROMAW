@@ -880,7 +880,7 @@ static const char* const scalar_keys[] = {"Comments",         "WindowName",   "D
 static const char* const pair_keys[] = {"ScreenLocation", "ScreenSize", "MacSize"};
 static const char* const flag_keys[] = {
     "Accelerated",      "BlitAtTrapEnd", "BlitInOSEvent",    "BlitOften",    "CloseIsQuit",    "Debug",
-    "DirectDiskAccess", "DirtyVariant",  "DisposHandleHack", "FlushOften",   "NewLineToCR",    "NoClock",
+    "DirectDiskAccess", "DirtyVariant",  "DisposHandleHack", "FlushOften",   "NoClock",
     "NoLower",          "NoPrefPanel",   "NoSuspend",        "NoWarn32",     "PassPostscript", "PretendAlias",
     "PretendEdition",   "PretendHelp",   "PretendScript",    "PretendSound", "PrintingHack",   "RectScreen",
     "Refresh",          "SoundOff",      "SoundOn",          "StripAddress", "TextDisableHack"};
@@ -1144,13 +1144,15 @@ const char* config_prefs_parameter_help(void)
            "Versions: SystemVersion, PrVers (for example 7.1.1). Memory: SysZone, ApplZone (bytes or k/m suffix).\n"
            "SysEnvironsProcessor: 0 (default), 68000, 68020, 68030 or 68040. Changes the reported processor only.\n"
            "Coordinates: ScreenLocation=x,y; ScreenSize=w,h; MacSize=w,h. Host window: Size=WxH; Location=x,y. DisplayScale=100 (percent, 25..1600; 150 means 1.5x).\n"
-           "Flags (0/1): Accelerated, BlitAtTrapEnd, BlitInOSEvent, BlitOften, CloseIsQuit, Debug, DirectDiskAccess, DirtyVariant, DisposHandleHack, FlushOften, NewLineToCR, NoClock, NoLower, NoPrefPanel, NoSuspend, NoWarn32, PassPostscript, PretendAlias, PretendEdition, PretendHelp, PretendScript, PrintingHack, RectScreen, Refresh, StripAddress, TextDisableHack.\n"
+           "Flags (0/1): Accelerated, BlitAtTrapEnd, BlitInOSEvent, BlitOften, CloseIsQuit, Debug, DirectDiskAccess, DirtyVariant, DisposHandleHack, FlushOften, NoClock, NoLower, NoPrefPanel, NoSuspend, NoWarn32, PassPostscript, PretendAlias, PretendEdition, PretendHelp, PretendScript, PrintingHack, RectScreen, Refresh, StripAddress, TextDisableHack.\n"
            "Advanced: Gestalt('fs  ')={0,1}; and Rule000000=Version(...){...};. Use the same syntax as ROMAW.prefs. Existing window geometry and other application sections are retained.";
 }
 
 static int config_key(const char* line, size_t length)
 {
     size_t equals, key;
+    if (matches_key(line, length, "NewLineToCR", &equals))
+        return 1; /* Drop the retired setting when saving older profiles. */
     int kind = natural_key(line, length, &equals, &key);
     /* The legacy panel cannot edit Gestalt or SysEnvirons overrides. */
     return kind && kind != 6 && !matches_key(line, length, "SysEnvironsProcessor", &equals);

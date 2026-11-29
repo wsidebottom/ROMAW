@@ -52,7 +52,6 @@ extern const char* ROMlib_command_line;
 extern int ROMlib_photoshop_hack;
 
 /* 1 means map '\n' to '\r' in newline mode */
-extern int ROMlib_newlinetocr;
 
 /* TRUE if there is a version skew between the system file version and
    the required system version.  set by `InitResources ()', and used

@@ -447,7 +447,7 @@ struct namevaluestr {
   { "Gestalt",          GESTALT,                0 },
   { "MacCDROM",         MACCDROM,               0 },
   { "MacSize",		MACSIZE,		0 },
-  { "NewLineToCR",	OPTIONSCONSTANT,	ROMLIB_NEWLINETOCR_BIT },
+  { "NewLineToCR",	OPTIONSCONSTANT,	0 }, /* Accepted in legacy rules. */
   { "NoClock",		OPTIONSCONSTANT,	ROMLIB_NOCLOCK_BIT },
   { "NoLower",		OPTIONSCONSTANT,	ROMLIB_NOLOWER_BIT },
   { "NoPrefPanel",	OPTIONSCONSTANT,	ROMLIB_NOPREFS_BIT },

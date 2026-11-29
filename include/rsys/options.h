@@ -53,7 +53,6 @@ extern int ROMlib_prefer_m68k;
 #define ROMLIB_BLIT_TRAP_BIT (1 << 7)
 #define ROMLIB_PRETENDSOUND_BIT (1 << 8)
 #define ROMLIB_PASSPOSTSCRIPT_BIT (1 << 9)
-#define ROMLIB_NEWLINETOCR_BIT (1 << 10)
 #define ROMLIB_DIRECTDISKACCESS_BIT (1 << 11)
 
 #define ROMLIB_ACCELERATED_BIT (1 << 12)

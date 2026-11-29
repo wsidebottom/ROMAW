@@ -262,7 +262,7 @@ A2(PUBLIC trap, OSErrRET, PBRead, ParmBlkPtr, pb, BOOLEAN, async)
             act_count = CL(pb->ioParam.ioActCount);
             p_to_find = memchr(buf, to_find, act_count);
 
-            if (to_find == '\r' && ROMlib_newlinetocr)
+            if (to_find == '\r')
                 p_alternate = memchr(buf, '\n', act_count);
             else
                 p_alternate = 0;
@@ -289,7 +289,7 @@ A2(PUBLIC trap, OSErrRET, PBRead, ParmBlkPtr, pb, BOOLEAN, async)
                     if (newerr != noErr)
                         warning_unexpected("err = %d", newerr);
                 }
-                if (ROMlib_newlinetocr && to_find == '\r')
+                if (to_find == '\r')
                     *p = '\r';
             }
             memcpy(PPR(pb->ioParam.ioBuffer), PPR(pbr.ioParam.ioBuffer), CL(pb->ioParam.ioActCount));

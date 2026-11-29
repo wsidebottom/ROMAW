@@ -25,7 +25,7 @@
 
 int32 ROMlib_options;
 int ROMlib_delay, ROMlib_AppleChar, ROMlib_right_button_modifier;
-int ROMlib_noclock, ROMlib_passpostscript, ROMlib_newlinetocr;
+int ROMlib_noclock, ROMlib_passpostscript;
 int ROMlib_directdiskaccess, ROMlib_nowarn32, ROMlib_flushoften;
 int ROMlib_fontsubstitution, ROMlib_cacheheuristic;
 int ROMlib_pretend_help, ROMlib_pretend_edition, ROMlib_pretend_script, ROMlib_pretend_alias;
@@ -214,11 +214,11 @@ int main(void)
     ROMlib_extra_preferences profile, before;
     ROMlib_profile_preferences_init(&profile, profile_path, "APPL.TEST");
     assert(!strcmp(profile.fields[10], "8m") && !strcmp(profile.fields[12], "9.2.2"));
-    assert(profile.checks & (1u << 10));
-    assert(!(profile.checks & (1u << 12)));
+    assert(profile.checks & (1u << 9));
+    assert(!(profile.checks & (1u << 11)));
     before = profile;
     strcpy(profile.fields[12], "8.6.0");
-    profile.checks ^= 1u << 13;
+    profile.checks ^= 1u << 12;
     assert(ROMlib_profile_preferences_save(&profile, &before, profile_path, "APPL.TEST"));
     config_prefs_get(profile_path, "APPL.TEST", "SystemVersion", text, sizeof text);
     assert(!strcmp(text, "8.6.0"));

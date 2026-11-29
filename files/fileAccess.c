@@ -1844,7 +1844,6 @@ PRIVATE OSErr pbsetfpos(ParmBlkPtr pb, boolean_t can_go_past_eof)
     return err;
 }
 
-PUBLIC int ROMlib_newlinetocr = TRUE;
 
 /*
  * NOTE: ROMlib_destroy_blocks is a wrapper routine that either destroys

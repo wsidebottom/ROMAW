@@ -51,7 +51,6 @@ static const struct {
     int* value;
 } live_checks[] = {
     {"NoClock", "Hide Macintosh clock", &ROMlib_noclock},
-    {"NewLineToCR", "Map newlines to carriage returns", &ROMlib_newlinetocr},
     {"DirectDiskAccess", "Direct disk access", &ROMlib_directdiskaccess},
     {"FlushOften", "Flush translation cache often", &ROMlib_flushoften},
     {"PretendHelp", "Pretend Help Manager", &ROMlib_pretend_help},
@@ -76,7 +75,7 @@ void ROMlib_preferences_set_cli_overrides(unsigned mask)
 int ROMlib_preferences_boolean_overridden(const int* value)
 {
     for (unsigned i = 0; i < 4; ++i)
-        if (value == live_checks[10 + i].value)
+        if (value == live_checks[9 + i].value)
             return !!(cli_overrides & (1u << i));
     return 0;
 }
@@ -565,7 +564,7 @@ void ROMlib_extra_preferences_save(FILE* file)
 {
     unsigned i;
     fprintf(file, "PreferM68K=%d\n", ROMlib_prefer_m68k);
-    for (i = 10; i < NELEM(live_checks); ++i)
+    for (i = 9; i < NELEM(live_checks); ++i)
         fprintf(file, "%s=%d\n", live_checks[i].key, !!*live_checks[i].value);
     if (ROMlib_display_scale != 100)
         fprintf(file, "DisplayScale=%d\n", ROMlib_display_scale);
@@ -604,7 +603,7 @@ int ROMlib_preferences_check_page(unsigned check)
     if (check < editable_option_count)
         return extra_options[check].bit == ROMLIB_DEBUG_BIT ? ROMAW_PREF_ADVANCED : ROMAW_PREF_COMPATIBILITY;
     check -= editable_option_count;
-    if (check >= 10 && check < NELEM(live_checks))
+    if (check >= 9 && check < NELEM(live_checks))
         return ROMAW_PREF_ADVANCED;
     if (check < NELEM(live_checks) &&
         (live_checks[check].value == &ROMlib_nowarn32 || live_checks[check].value == &ROMlib_prefer_m68k))
