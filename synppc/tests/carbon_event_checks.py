@@ -424,6 +424,11 @@ def event_sections(probe):
             p.emit(0xA07E0000 | (scratch + 120))
             p.expect((expected << 8) | 0x5A, symbol + " only writes its Boolean output")
 
+        # ControlsLib treats an absent window setting as enabled when it
+        # registers a drag-enabled control. Pin the initial policy so the
+        # test can check the control and window settings independently.
+        require("SetAutomaticControlDragTrackingEnabledForWindow", [window, 1])
+        require("SetAutomaticControlDragTrackingEnabledForWindow", [window, 0])
         for side in (0, 1):
             require("IsControlDragTrackingEnabled", [control, 0], -50, side)
             require("HandleControlDragTracking", [control, 1, 0, output], -50, side)
@@ -847,7 +852,7 @@ def event_sections(probe):
         probe.call("SetPort", [probe.slot(state + 44)])
         probe.call("GetBackColor", [probe.ptr(state + 64)])
         probe.call("RGBBackColor", [white])
-        probe.call("EraseRect", [screen_patch])
+        probe.call("FillRect", [screen_patch, empty_clip_bounds])  # An all-zero white pattern.
         probe.call("GetCPixel", [70, 50, result])
         check_word(state + 40, 0xFFFFFFFF, "the drag backdrop starts white")
         probe.call("NewRgn")

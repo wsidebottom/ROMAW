@@ -71,9 +71,8 @@ static int drag_window_at(Point point, uint32_t* window, bool* present)
     ROMlib_carbon_reference saved;
     uint32_t part;
     if (ROMlib_carbon_probe_reference("WindowsLib", "GlobalFindWindow", &saved)) {
-        if (!ROMlib_carbon_invoke_frame(saved.function, &args))
+        if (!ROMlib_carbon_invoke_callback(saved.function, args.words, 2, &part))
             return 0;
-        part = args.words[0];
     }
     else if (!drag_trap(0x12b0, 0x3e0, &args, &part))
         return 0;
@@ -268,7 +267,7 @@ static int track_drag(ROMlib_carbon_ppc_frame* call, carbon_drag* drag)
     int ok = drag_window_at(drag->origin, &sender, &sender_present) && drag_update_mouse(drag, &event, &cancelled);
     /* Enter-handler callbacks already query whether this is their own drag.
        Publish the origin before dispatching any tracking message. */
-    if (ok && sender_present)
+    if (ok && !cancelled && sender_present)
         drag->attributes = drag_inside_application | drag_inside_sender;
     if (ok && !cancelled)
         ok = drag_feedback_begin(drag, &feedback);

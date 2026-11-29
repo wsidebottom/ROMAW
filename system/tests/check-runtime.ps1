@@ -371,6 +371,35 @@ if system_version != VERSION || ROMlib_options != FLAGS
 printf "ECF mismatch system=%x flags=%x\n",system_version,ROMlib_options
 quit 1
 end
+set $saved_map = *(short *)(ROMlib_offset + 0xa5a)
+set *(short *)(ROMlib_offset + 0xa5a) = *(short *)(ROMlib_offset + 0xa58)
+python
+import gdb
+inferior = gdb.selected_inferior()
+version = int(gdb.parse_and_eval('system_version'))
+major, minor, revision = version >> 8, (version >> 4) & 15, version & 15
+expected = ('%d.%d.%d' % (major, minor, revision)).encode('ascii')
+for resource_id in (1, 2):
+    lookup = '(void *)C_Get1Resource(0x76657273,%d)' % resource_id
+    for reload in (False, True):
+        h = int(gdb.parse_and_eval(lookup))
+        assert h, resource_id
+        if reload:
+            gdb.execute('call (void)C_ReleaseResource((void *)%d)' % h, to_string=True)
+            gdb.execute('call (void)C_SetResLoad(0)', to_string=True)
+            h = int(gdb.parse_and_eval(lookup))
+            assert h and bytes(inferior.read_memory(h, 4)) == b'\0' * 4, resource_id
+            gdb.execute('call (void)C_LoadResource((void *)%d)' % h, to_string=True)
+            gdb.execute('call (void)C_SetResLoad(1)', to_string=True)
+        length = int(gdb.parse_and_eval('(int)GetHandleSize((void *)%d)' % h))
+        offset = int.from_bytes(inferior.read_memory(h, 4), 'big')
+        data = bytes(inferior.read_memory(int(gdb.parse_and_eval('ROMlib_offset')) + offset, length))
+        assert data[:2] == bytes(((major // 10 << 4) | major % 10, minor << 4 | revision)), data
+        assert data[6] == len(expected) and data[7:7 + data[6]] == expected, data
+        long_offset = 7 + data[6]
+        assert data[long_offset] == length - long_offset - 1 and expected in data[long_offset + 1:], data
+end
+set *(short *)(ROMlib_offset + 0xa5a) = $saved_map
 printf "ECF_LOOKUP_OK\n"
 quit 0
 end
@@ -381,7 +410,7 @@ run -syszone 8m -applzone 64m "APP"
             $output = $probe.Output
             if ($probe.ExitCode -ne 0 -or $output -notmatch 'ECF_LOOKUP_OK') { throw "Application preferences lookup failed: $output" }
         }
-        Write-Output 'Preferences save, scalar/flag persistence, defaults and application overrides passed'
+        Write-Output 'Preferences save, scalar/flag persistence, defaults, application overrides and System vers reload passed'
 
         # Direct statements retain spaces in FourCCs, embedded equals and hex selectors.
         [IO.File]::WriteAllText($privatePrefs, $hostSettings + "[APPL.PPRB]`nGestalt('tst ')={0,0x12345678};`nGestalt('a=b ')={-5551,0};`nGestalt(0x00747374)={0,7};`n")

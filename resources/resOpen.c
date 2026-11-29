@@ -825,8 +825,15 @@ Handle ROMlib_mgetres2(resmaphand map, resref* rr)
                 if (ResErr != noErr)
                     retval = NULL;
                 else {
-                    if (ResLoad)
+                    if (ResLoad) {
                         retval = mgetres_helper(map, rr, dlen, retval);
+                        const INTEGER id = Cx(rr->rid);
+                        if (retval && HIDDEN_RAW(*retval) && HxX(map, resfn) == SysMap && (id == 1 || id == 2)) {
+                            resref* vers;
+                            if (ROMlib_maptypidtop(map, TICK("vers"), id, &vers) == noErr && vers == rr)
+                                ROMlib_update_system_vers(retval, id);
+                        }
+                    }
                     else if (!PP_RAW(rr->rhand)) {
                         HIDDEN_RAW_SET(TheZone_H, ((rr->ratr & resSysHeap) ? SysZone : RM(HandleZone((Handle)map))));
                         retval = NewEmptyHandle();

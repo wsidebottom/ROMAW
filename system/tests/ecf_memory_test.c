@@ -6,7 +6,7 @@
   Classes:   None.
 
   Functions: C_FSpGetFInfo, ROMlib_filename_from_fsspec, ROMlib_launch_native_app, ROMlib_launch_path_from_fsspec,
-             ROMlib_set_system_version, ROMlib_win_relaunch, config_prefs_set_many, main
+             ROMlib_mount_image_spec, ROMlib_set_system_version, ROMlib_win_relaunch, config_prefs_set_many, main
 
   Origin:    Existing repository source in executor/tests; original attribution and provenance comments are preserved
              below.
@@ -40,13 +40,22 @@ int config_prefs_store_ini(const char* path, const char* section, FILE* script)
 static OSErr info_error, path_error;
 static int native_launches;
 static OSType launch_type = TICK("APPL");
+static int image_documents, image_mounts;
+static OSErr image_error;
 
 OSErr C_FSpGetFInfo(FSSpec* file, FInfo* info)
 {
     assert(file);
     memset(info, 0, sizeof *info);
-    info->fdType = CL(launch_type);
+    info->fdType = CL(file->name[0] && file->name[0] <= image_documents ? TICK("dImg") : launch_type);
     return info_error;
+}
+
+OSErr ROMlib_mount_image_spec(FSSpec* file)
+{
+    assert(file);
+    ++image_mounts;
+    return image_error;
 }
 
 int ROMlib_launch_native_app(int argc, char** argv)
@@ -229,7 +238,20 @@ int main(void)
     launch_type = TICK("TEXT");
     assert(ROMlib_launch_continue(&app, parameters) == noErr);
     assert(native_launches == 1);
+    before = launches;
+    launch_type = TICK("dImg");
+    assert(ROMlib_launch_continue(&app, NULL) == noErr && image_mounts == 1 && launches == before);
     launch_type = TICK("APPL");
+    image_documents = 2;
+    assert(ROMlib_launch_continue(&app, parameters) == noErr && image_mounts == 3 && launches == before);
+    image_documents = 1;
+    expected_argc = 5;
+    expected_arguments[4] = "D:/document two";
+    assert(ROMlib_launch_continue(&app, parameters) == noErr && image_mounts == 4 && launches == before + 1);
+    image_error = paramErr;
+    assert(ROMlib_launch_continue(&app, parameters) == paramErr && image_mounts == 5 && launches == before + 1);
+    image_documents = 0;
+    image_error = noErr;
     before = launches;
     parameters->magic = 0;
     assert(ROMlib_launch_continue(&app, parameters) == paramErr);

@@ -86,7 +86,7 @@ def main():
         ".img": "file_img.icns",
         ".image": "file_img.icns",
         ".toast": "file_toast.icns",
-        ".dsk": "file_dsk.icns",
+        ".dsk": "type_hdrv.icns",
     }
     wanted_types = {
         "dfil": "type_dfil_2.icns",
@@ -95,10 +95,17 @@ def main():
         "FNDR": "type_macs.icns",
         "ZSYS": "type_macs.icns",
         "APPL": "type_APPL.icns",
-        "TEXT": "type_generic.icns",
+        "TEXT": "type_text.icns",
         "text": "type_text.icns",
         "cdev": "type_cdev.icns",
         "sbkt": "type_sbkt.icns",
+        "hdrv": "type_hdrv.icns",
+        "DDim": "type_hdrv.icns",
+        "dimg": "type_hdrv.icns",
+        "dImg": "type_dimg.icns",
+        "rohd": "type_hdro.icns",
+        "hdc ": "type_hdro.icns",
+        "hdro": "type_hdro.icns",
         "PICT": "type_PICT.icns",
         "kfil": "type_kfil.icns",
         "FFIL": "type_ffil_1.icns",
@@ -136,7 +143,13 @@ def main():
         volume_lookup = shared.finder_volume_icon
         volume_lookup.argtypes = [ctypes.c_uint, ctypes.POINTER(Icon)]
         volume_lookup.restype = ctypes.c_int
-        for volume_kind, name in ((1, "mount_drive_win.icns"), (8, "mount_drive_mac.icns"), (9, "mount_afp.icns")):
+        for volume_kind, name in (
+            (1, "mount_drive_win.icns"),
+            (6, "mount_image.icns"),
+            (7, "mount_image.icns"),
+            (8, "mount_drive_mac.icns"),
+            (9, "mount_afp.icns"),
+        ):
             icon = Icon()
             assert volume_lookup(volume_kind, ctypes.byref(icon)) == 1
             drive = (ROOT / "bitmaps" / name).read_bytes()

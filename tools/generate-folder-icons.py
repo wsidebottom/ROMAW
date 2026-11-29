@@ -29,7 +29,7 @@ IMAGE_FILE_TYPES = (
     ("iso", "file_iso.icns", 17, (".iso", ".cdr")),
     ("img", "file_img.icns", 18, (".img", ".image")),
     ("toast", "file_toast.icns", 19, (".toast",)),
-    ("dsk", "file_dsk.icns", 20, (".dsk",)),
+    ("dsk", "type_hdrv.icns", 20, (".dsk",)),
 )
 
 # Stable Windows RT_GROUP_ICON IDs; file associations use negative resource IDs.
@@ -43,10 +43,17 @@ GENERIC_FILE_TYPES = (
     ("FNDR", "type_macs.icns"),
     ("ZSYS", "type_macs.icns"),
     ("APPL", "type_APPL.icns"),
-    ("TEXT", "type_generic.icns"),
+    ("TEXT", "type_text.icns"),
     ("text", "type_text.icns"),
     ("cdev", "type_cdev.icns"),
     ("sbkt", "type_sbkt.icns"),
+    ("hdrv", "type_hdrv.icns"),
+    ("DDim", "type_hdrv.icns"),
+    ("dimg", "type_hdrv.icns"),
+    ("dImg", "type_dimg.icns"),
+    ("rohd", "type_hdro.icns"),
+    ("hdc ", "type_hdro.icns"),
+    ("hdro", "type_hdro.icns"),
     ("PICT", "type_PICT.icns"),
     ("kfil", "type_kfil.icns"),
     ("FFIL", "type_ffil_1.icns"),
@@ -88,8 +95,8 @@ def generate(output):
         "-3998_floppyIconResource.icns",
         "-3987_CDROMIconResource.icns",
         "ROMAW_volume.icns",
-        "hfs_volume.icns",
-        "dmg_volume.icns",
+        "mount_image.icns",
+        "mount_image.icns",
         "file_hfs.icns",
         "file_dmg.icns",
         "fold_open.icns",
@@ -97,7 +104,7 @@ def generate(output):
         "file_iso.icns",
         "file_img.icns",
         "file_toast.icns",
-        "file_dsk.icns",
+        "type_hdrv.icns",
     )
     mac_host_index = len(filenames)
     filenames += ("mount_drive_mac.icns", "mount_afp.icns")

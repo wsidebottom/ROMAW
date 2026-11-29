@@ -432,6 +432,8 @@ OSErr ROMlib_launch_continue(const FSSpec* file, const ROMlib_AppParameters_t* p
     OSErr error = FSpGetFInfo(&spec, &info);
     if (error)
         return error;
+    if (info.fdType == TICKX("dImg"))
+        return ROMlib_mount_image_spec(&spec);
     int mac = info.fdType == TICKX("APPL");
     int documents = 0;
     if (parameters) {
@@ -443,14 +445,40 @@ OSErr ROMlib_launch_continue(const FSSpec* file, const ROMlib_AppParameters_t* p
     }
     if (mac && !saved_argc)
         return paramErr;
-    if (mac && mounted_image_count > (INT_MAX - 5 - documents) / 2)
+    unsigned char* mounted = documents ? calloc(documents, 1) : NULL;
+    if (documents && !mounted)
         return memFullErr;
-    size_t slots = (size_t)documents + 5 + (mac ? mounted_image_count * 2 : 0);
-    if (slots > INT_MAX || slots > SIZE_MAX / sizeof(char*))
+    int remaining = documents;
+    for (int i = 0; i < documents; ++i) {
+        FSSpec document = parameters->fsspec[i];
+        if (FSpGetFInfo(&document, &info) || info.fdType != TICKX("dImg"))
+            continue;
+        error = ROMlib_mount_image_spec(&document);
+        if (error) {
+            free(mounted);
+            return error;
+        }
+        mounted[i] = 1;
+        --remaining;
+    }
+    if (documents && !remaining) {
+        free(mounted);
+        return noErr;
+    }
+    if (mac && mounted_image_count > (INT_MAX - 5 - remaining) / 2) {
+        free(mounted);
         return memFullErr;
+    }
+    size_t slots = (size_t)remaining + 5 + (mac ? mounted_image_count * 2 : 0);
+    if (slots > INT_MAX || slots > SIZE_MAX / sizeof(char*)) {
+        free(mounted);
+        return memFullErr;
+    }
     char** arguments = calloc(slots, sizeof *arguments);
-    if (!arguments)
+    if (!arguments) {
+        free(mounted);
         return memFullErr;
+    }
     int first = 0;
     char version[16];
     if (mac) {
@@ -459,6 +487,8 @@ OSErr ROMlib_launch_continue(const FSSpec* file, const ROMlib_AppParameters_t* p
     }
     int count = first;
     for (int i = 0; i <= documents; ++i) {
+        if (i && mounted[i - 1])
+            continue;
         FSSpec target = i ? parameters->fsspec[i - 1] : spec;
         error = mac ? ROMlib_launch_path_from_fsspec(&arguments[count], &target)
                     : ROMlib_filename_from_fsspec(&arguments[count], &target);
@@ -483,6 +513,7 @@ OSErr ROMlib_launch_continue(const FSSpec* file, const ROMlib_AppParameters_t* p
     for (int i = first; i <= count; ++i)
         free(arguments[i]);
     free(arguments);
+    free(mounted);
     return error;
 }
 
