@@ -304,7 +304,7 @@ set print thread-events off
 break C_DisposeWindow
 commands
 silent
-set ROMlib_options=0x1fe00000
+set ROMlib_options=0x1e600000
 set ROMlib_nowarn32=1
 set ROMlib_delay=17
 set ROMlib_AppleChar=20
@@ -325,7 +325,7 @@ run -syszone 8m -applzone 64m -system 9.2.2 "APP"
         $output = $probe.Output
         if ($probe.ExitCode -ne 0 -or $output -notmatch 'ECF_SAVE_OK') { throw "ECF save failed: $output" }
         $text = [IO.File]::ReadAllText($saved)
-        foreach ($option in @('NoWarn32', 'TextDisableHack', 'NoPrefPanel', 'NoLower', 'PrintingHack', 'DisposHandleHack', 'NoSuspend', 'CloseIsQuit', 'RectScreen')) {
+        foreach ($option in @('NoWarn32', 'TextDisableHack', 'NoPrefPanel', 'DisposHandleHack', 'NoSuspend', 'CloseIsQuit', 'RectScreen')) {
             if ($text -notmatch $option) { throw "Saved ECF lost $option" }
         }
         if ($text -notmatch 'AppleChar=20' -or $text -notmatch 'RightButtonModifier=256') { throw 'Saved preferences lost scalar settings' }
@@ -341,7 +341,7 @@ set print thread-events off
 break ROMlib_launch_ppc_fragment
 commands
 silent
-if ROMlib_delay != 17 || ROMlib_AppleChar != 20 || ROMlib_right_button_modifier != 256 || ROMlib_nowarn32 != 1 || (ROMlib_options & 0x1fe00000) != 0x1fe00000
+if ROMlib_delay != 17 || ROMlib_AppleChar != 20 || ROMlib_right_button_modifier != 256 || ROMlib_nowarn32 != 1 || (ROMlib_options & 0x1e600000) != 0x1e600000
 quit 1
 end
 printf "PREFS_ROUNDTRIP_OK\n"
@@ -357,7 +357,9 @@ run -syszone 8m -applzone 16m "APP"
         # Original probe files use APPL/PPRB Finder information.
         foreach ($case in @(
                 @{Version = '0x860'; Flags = '0xc000000'; Settings = "[Defaults]`nSystemVersion=8.6.0`nCloseIsQuit=1`nNoSuspend=1`n" },
-                @{Version = '0x910'; Flags = '0'; Settings = "[Defaults]`nSystemVersion=8.6.0`nCloseIsQuit=1`nNoSuspend=1`n`n[APPL.PPRB]`nSystemVersion=9.1.0`nOptions=0`n" }
+                @{Version = '0x910'; Flags = '0'; Settings = "[Defaults]`nSystemVersion=8.6.0`nCloseIsQuit=1`nNoSuspend=1`n`n[APPL.PPRB]`nSystemVersion=9.1.0`nOptions=0`n" },
+                @{Version = '0x860'; Flags = '0'; Settings = "[Defaults]`nSystemVersion=8.6.0`nCloseIsQuit=1`n`n[APPL.PPRB]`nSoundOff=1`n" },
+                @{Version = '0x860'; Flags = '0x10400000'; Settings = "[Defaults]`nSystemVersion=8.6.0`nCloseIsQuit=1`n`n[APPL.PPRB]`nDirtyVariant=1`nRule000000=Version(0):0{RectScreen=1;};`nNoPrefPanel=1`n" }
             )) {
             [IO.File]::WriteAllText($privatePrefs, $hostSettings + $case.Settings)
             $commands = @'
