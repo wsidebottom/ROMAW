@@ -181,7 +181,9 @@ extern "C" int romaw_images_guest_path_utf8(romaw_image_set* set, unsigned volum
 {
     try {
         check(set && guest && guest[0] == ':' && path && capacity, "Invalid image path");
-        check(romaw_images_device(set, volume, error, error_capacity), "Cannot project image directory");
+        bool projected = romaw_images_device(set, volume, error, error_capacity) != 0;
+        if (!projected && (volume >= set->volumes.size() || !set->volumes[volume].classic))
+            return 0;
         std::lock_guard<std::mutex> lock(set->mutex);
         fs::path wanted = ".";
         std::string input = guest;
@@ -199,6 +201,18 @@ extern "C" int romaw_images_guest_path_utf8(romaw_image_set* set, unsigned volum
         }
         wanted = wanted.lexically_normal();
         auto root = catalog_path(fs::u8path(set->volumes[volume].path));
+        if (!projected) {
+            // Classic HFS catalog entries already have their original guest names.
+            auto original = wanted == "." ? root : (root / wanted).lexically_normal();
+            if (!set->items.count(original))
+                return 0;
+            auto result = original.u8string();
+            check(result.size() < capacity, "Image path is too long");
+            memcpy(path, result.c_str(), result.size() + 1);
+            if (error && error_capacity)
+                *error = '\0';
+            return 1;
+        }
         for (const auto& entry : set->guest_paths) {
             auto relative = entry.first.lexically_relative(root);
             if (relative.empty() || *relative.begin() == ".." || entry.second != wanted)
