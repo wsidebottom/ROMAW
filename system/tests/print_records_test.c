@@ -7,7 +7,8 @@
 
   Functions: CToPascalCall, C_CloseResFile, C_FindFolder, C_GetString, C_HOpenResFile, C_OpenRFPerm, C_ResError,
              GetHandleSize, HGetState, HLock, HSetState, ROMlib_acknowledge_job_dialog, host_dialog_error,
-             host_print_dialog, main, sdl_preferences_input_reset, syn68k_guest_to_host, update_printing_globals
+             host_print_available, host_print_dialog, main, sdl_preferences_input_reset, syn68k_guest_to_host,
+             update_printing_globals
 
   Origin:    Existing repository source in executor/tests; original attribution and provenance comments are preserved
              below.
@@ -48,8 +49,13 @@ uint32 ROMlib_PrDrvrVers = 70;
 int ROMlib_print_margins[4] = {36, 36, 36, 36};
 int ROMlib_native_paper_width, ROMlib_native_paper_height;
 const char* ROMlib_paper_orientation;
-static int native_result, native_calls, acknowledged, errors;
+static int native_result, native_calls, native_available, acknowledged, errors;
 static host_print_settings chosen;
+
+int host_print_available(void)
+{
+    return native_available;
+}
 
 int host_print_dialog(int page_setup, host_print_settings* settings)
 {
@@ -241,6 +247,13 @@ int main(void)
     assert(!PrintErr && ROMlib_printresfile == 17 && system_calls == calls && legacy_calls == 2);
     C_PrClose();
     assert(close_calls == 2);
+    lookup_error = noErr;
+    system_result = legacy_result = -1;
+    native_available = 1;
+    C_PrOpen();
+    assert(!PrintErr && ROMlib_printresfile == -1);
+    C_PrClose();
+    assert(close_calls == 2 && !PrintErr);
     free(memory);
     puts(
         "Printing: null/empty/short records, real defaults, System Folder lookup, legacy fallback and handle-state preservation passed");

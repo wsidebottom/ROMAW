@@ -299,6 +299,9 @@ P1(PUBLIC pascal trap, OSErr, FSpDelete, FSSpecPtr, spec)
 
 P2(PUBLIC pascal trap, OSErr, FSpGetFInfo, FSSpecPtr, spec, FInfo*, fndr_info)
 {
+    if (!spec || !fndr_info)
+        return paramErr;
+
     OSErr retval;
     HParamBlockRec hpb;
 

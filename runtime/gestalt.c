@@ -31,6 +31,7 @@
 #include "rsys/soundopts.h"
 #include "rsys/mman.h"
 #include "rsys/gestalt.h"
+#include "rsys/script_globals.h"
 #include "rsys/version.h"
 #include "rsys/vdriver.h"
 #include "rsys/hosttrash.h"
@@ -279,12 +280,12 @@ PRIVATE gestaltentry_t gtable[] = {
   { T ('d', 'r', 'a', 'g'),	0, },
 #endif
 
-    /* Help, Script and Edition Manager selectors require their corresponding
-     ROMlib_pretend_xxx flags. The implemented Alias Manager is advertised
-     for System 7 and later, or explicitly enabled for older systems. */
+    /* The Help and Edition Managers require their corresponding pretend flags.
+     The Script and Alias Managers are advertised for System 7 and later,
+     or explicitly enabled for older systems. */
 
     {gestaltHelpMgrAttr, 1},          /* must be 1 */
-    {gestaltScriptMgrVersion, 0x001}, /* have gotten away with 0x001 */
+    {gestaltScriptMgrVersion, ROMLIB_SCRIPT_MANAGER_VERSION},
     {gestaltEditionMgrAttr, 1},       /* must be 1 */
     {gestaltAliasMgrAttr, 1},         /* must be 1 */
 
@@ -383,7 +384,7 @@ PRIVATE gestaltentry_t* find_selector_in_table(OSType selector, gestaltentry_t t
             selector = -1;
         break;
     case gestaltScriptMgrVersion:
-        if (!ROMlib_pretend_script)
+        if (system_version < 0x700 && !ROMlib_pretend_script)
             selector = -1;
         break;
     case gestaltEditionMgrAttr:

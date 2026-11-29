@@ -1,7 +1,7 @@
 /*+===================================================================
   File:      gworld_output_test.c
 
-  Summary:   GetGWorld writes two guest pointers beside a saved Macintosh stack frame.
+  Summary:   Checks GetGWorld guest outputs and graphics-device lookup.
 
   Classes:   None.
 
@@ -13,7 +13,7 @@
   Copyright and Legal notices: File-specific notices, where present, are retained below. License reference: COPYING.
 ===================================================================+*/
 
-/* GetGWorld writes two guest pointers beside a saved Macintosh stack frame. */
+/* Exercise both current-port and offscreen-world device lookup. */
 #define NDEBUG 1
 #include "../../quickdraw/qGWorld.c"
 #undef main
@@ -60,12 +60,20 @@ int main(void)
     assert(HIDDEN_NATIVE(outputs.port) == (CGrafPtr)(memory + 0x5000));
     assert(HIDDEN_NATIVE(outputs.device) == (GDHandle)(memory + 0x6000));
     assert(outputs.before == 0xa5a5 && outputs.saved_frame == 0xa5a5a5a5);
+    assert(C_GetGWorldDevice((GWorldPtr)(memory + 0x5000)) == (GDHandle)(memory + 0x6000));
+    gw_info_t offscreen = {
+        .gw = (GWorldPtr)(memory + 0x5100),
+        .gw_gd = (GDHandle)(memory + 0x6100),
+    };
+    gw_info_head = &offscreen;
+    assert(C_GetGWorldDevice(offscreen.gw) == offscreen.gw_gd);
+    gw_info_head = NULL;
     HIDDEN_RAW_SET(*port, 0);
     HIDDEN_RAW_SET(TheGDevice_H, 0);
     C_GetGWorld(&outputs.port, &outputs.device);
     assert(!PP_RAW(outputs.port) && !PP_RAW(outputs.device));
     assert(outputs.before == 0xa5a5 && outputs.saved_frame == 0xa5a5a5a5);
     free(memory);
-    puts("GetGWorld: guest outputs, null pointers and adjacent frame preserved");
+    puts("GetGWorld: guest outputs, adjacent frame and graphics-device lookup passed");
     return 0;
 }

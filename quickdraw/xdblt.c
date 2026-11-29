@@ -725,26 +725,26 @@ static boolean_t win32_xdblt_pattern_8bpp(RgnHandle rh, int mode, int pat_x_rota
                     for (x = left; x < right; ++x) {
                         unsigned byte = ((const uint8*)pattern)[(y + pat_y_rotate_count) & 7];
                         boolean_t bit = (byte & (0x80 >> ((x + pat_x_rotate_count) & 7))) != 0;
-                        uint8 color;
-                        uint8* dp;
+                        uint8* dp = row + (x - dst_left);
 
                         if (mode & (patCopy ^ notPatCopy))
                             bit = !bit;
-                        color = bit ? fg : bk;
-                        dp = row + (x - dst_left);
 
                         switch (mode & 3) {
                         case (patCopy & 3):
-                            *dp = color;
+                            *dp = bit ? fg : bk;
                             break;
                         case (patOr & 3):
-                            *dp |= color;
+                            if (bit)
+                                *dp = fg;
                             break;
                         case (patXor & 3):
-                            *dp ^= color;
+                            if (bit)
+                                *dp ^= UINT8_MAX;
                             break;
                         case (patBic & 3):
-                            *dp &= color;
+                            if (bit)
+                                *dp = bk;
                             break;
                         }
                     }

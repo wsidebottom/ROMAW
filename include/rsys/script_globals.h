@@ -16,5 +16,6 @@
 /* Native access to the guest Script Manager globals. */
 #ifndef RSYS_SCRIPT_GLOBALS_H
 #define RSYS_SCRIPT_GLOBALS_H
+enum { ROMLIB_SCRIPT_MANAGER_VERSION = 0x0700 };
 extern Ptr ROMlib_script_globals(void);
 #endif

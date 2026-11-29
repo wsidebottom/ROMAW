@@ -757,7 +757,8 @@ P1(PUBLIC pascal trap, GDHandle, GetGWorldDevice, GWorldPtr, graphics_world)
 {
     gw_info_t* gw_info = lookup_gw_info_by_gw(graphics_world);
 
-    return gw_info->gw_gd;
+    /* Regular GrafPorts and CGrafPorts use the current graphics device. */
+    return gw_info ? gw_info->gw_gd : MR(TheGDevice);
 }
 
 P1(PUBLIC pascal trap, Boolean, PixMap32Bit, PixMapHandle, pixels)

@@ -57,7 +57,7 @@ PUBLIC Ptr ROMlib_script_globals(void)
     if (!globals)
         return NULL;
     roman = globals + 544;
-    *(uint16*)globals = CWC(0x0700);
+    *(uint16*)globals = CWC(ROMLIB_SCRIPT_MANAGER_VERSION);
     globals[4] = 1;
     *(uint16*)(globals + 52) = BootDrive;
     *(uint16*)(globals + 58) = CWC(0x1000);

@@ -27,6 +27,7 @@
 #include "ToolboxUtil.h"
 #include "MemoryMgr.h"
 #include "AliasMgr.h"
+#include "rsys/hostdialog.h"
 
 PUBLIC INTEGER ROMlib_printresfile = -1;
 
@@ -40,26 +41,31 @@ P0(PUBLIC pascal trap, void, PrOpen)
 
     if (ROMlib_printresfile == -1) {
         h = GetString(-8192);
-        if (!h || !STARH(h)) {
-            PrintErr = CWC(resNotFound);
-            return;
-        }
-        state = HGetState((Handle)h);
-        HLock((Handle)h);
-        if (GetHandleSize((Handle)h) < (unsigned char)STARH(h)[0] + 1)
-            error = paramErr;
+        if (!h || !STARH(h))
+            error = resNotFound;
         else {
-            error = FindFolder(kOnSystemDisk, kSystemFolderType, FALSE, &volume, &directory);
-            if (error == noErr)
-                ROMlib_printresfile = HOpenResFile(CW(volume), CL(directory), STARH(h), fsCurPerm);
-            /* Retain older installations with Printer at the boot-volume root. */
-            if (ROMlib_printresfile == -1)
-                ROMlib_printresfile = OpenRFPerm(STARH(h), Cx(BootDrive), fsCurPerm);
-            error = ROMlib_printresfile == -1 ? ResError() : noErr;
-            if (error == noErr && ROMlib_printresfile == -1)
-                error = fnfErr;
+            state = HGetState((Handle)h);
+            HLock((Handle)h);
+            if (GetHandleSize((Handle)h) < (unsigned char)STARH(h)[0] + 1)
+                error = paramErr;
+            else {
+                error = FindFolder(kOnSystemDisk, kSystemFolderType, FALSE, &volume, &directory);
+                if (error == noErr)
+                    ROMlib_printresfile = HOpenResFile(CW(volume), CL(directory), STARH(h), fsCurPerm);
+                /* Retain older installations with Printer at the boot-volume root. */
+                if (ROMlib_printresfile == -1)
+                    ROMlib_printresfile = OpenRFPerm(STARH(h), Cx(BootDrive), fsCurPerm);
+                error = ROMlib_printresfile == -1 ? ResError() : noErr;
+                if (error == noErr && ROMlib_printresfile == -1)
+                    error = fnfErr;
+            }
+            HSetState((Handle)h, state);
         }
-        HSetState((Handle)h, state);
+#if defined(CYGWIN32)
+        /* The Windows raster path can open a selected host printer directly. */
+        if ((error == fnfErr || error == resNotFound) && host_print_available())
+            error = noErr;
+#endif
     }
     PrintErr = CW(error);
 }

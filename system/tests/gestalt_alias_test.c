@@ -1,7 +1,7 @@
 /*+===================================================================
   File:      gestalt_alias_test.c
 
-  Summary:   Implements gestalt alias test support for regression tests and test fixtures.
+  Summary:   Checks how Gestalt advertises the Alias and Script Managers.
 
   Classes:   None.
 
@@ -33,14 +33,18 @@ int main(void)
         for (int enabled = 0; enabled < 2; ++enabled) {
             system_version = versions[i];
             ROMlib_pretend_alias = enabled;
+            ROMlib_pretend_script = enabled;
             gestaltentry_t* entry = find_selector_in_table(gestaltAliasMgrAttr, gtable, NELEM(gtable));
             assert(!!entry == (enabled || system_version >= 0x700));
             if (entry)
                 assert(entry->value == 1);
             assert(!find_selector_in_table(gestaltHelpMgrAttr, gtable, NELEM(gtable)));
-            assert(!find_selector_in_table(gestaltScriptMgrVersion, gtable, NELEM(gtable)));
+            entry = find_selector_in_table(gestaltScriptMgrVersion, gtable, NELEM(gtable));
+            assert(!!entry == (enabled || system_version >= 0x700));
+            if (entry)
+                assert(entry->value == ROMLIB_SCRIPT_MANAGER_VERSION);
             assert(!find_selector_in_table(gestaltEditionMgrAttr, gtable, NELEM(gtable)));
         }
-    puts("Alias Manager discovery: System 6 opt-in and System 7 availability passed");
+    puts("Alias and Script Manager discovery: System 6 opt-in and System 7 availability passed");
     return 0;
 }

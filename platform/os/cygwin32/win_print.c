@@ -5,8 +5,8 @@
 
   Classes:   None.
 
-  Functions: get_info, host_print_dialog, host_print_reset, host_print_spool, host_print_submit, host_raster_begin,
-             host_raster_end, host_raster_page
+  Functions: get_info, host_print_available, host_print_dialog, host_print_reset, host_print_spool, host_print_submit,
+             host_raster_begin, host_raster_end, host_raster_page
 
   Origin:    Existing repository source in executor/src/config/os/cygwin32; original attribution and provenance comments
              are preserved below.
@@ -114,6 +114,22 @@ void host_print_reset(void)
     release_info(native_job, NULL);
     native_job = NULL;
     save_printer(NULL, NULL);
+}
+
+int host_print_available(void)
+{
+    if (native_devnames)
+        return TRUE;
+
+    PRINTDLGW pd = {.lStructSize = sizeof pd, .Flags = PD_RETURNDEFAULT};
+    SAVE_FP_ENVIRONMENT();
+    BOOL available = PrintDlgW(&pd);
+    if (pd.hDevMode)
+        GlobalFree(pd.hDevMode);
+    if (pd.hDevNames)
+        GlobalFree(pd.hDevNames);
+    RESTORE_FP_ENVIRONMENT();
+    return available != FALSE;
 }
 
 int host_print_dialog(int page_setup, host_print_settings* settings)

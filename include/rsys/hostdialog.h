@@ -26,6 +26,7 @@ typedef struct {
 
 /* 1 accepted, 0 cancelled, -1 failed. Cancellation preserves settings. */
 int host_print_dialog(int page_setup, host_print_settings* settings);
+int host_print_available(void);
 FILE* host_print_spool(char** path);
 int host_print_submit(const char* pdf_path);
 void host_print_reset(void);
