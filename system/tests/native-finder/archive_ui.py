@@ -856,6 +856,20 @@ def main():
         list_ = get_item(dialog, 113)
         get_property = api(user, "GetPropW", w.HANDLE, w.HWND, w.LPCWSTR)
         assert get_property(list_, "FinderClassicListBox")
+        # Exercise the shared scrollbar with overflow without changing the draft.
+        extra = c.create_unicode_buffer("Scroll probe")
+        for _ in range(8):
+            assert send(list_, 0x180, 0, c.addressof(extra)) >= 0  # LB_ADDSTRING
+        bounds = w.RECT()
+        assert get_bounds(list_, c.byref(bounds))
+        down = ((bounds.bottom - 7) & 0xFFFF) << 16 | ((bounds.right - 7) & 0xFFFF)
+        assert send(list_, 0x84, 0, down) == 7  # WM_NCHITTEST, HTVSCROLL
+        send(list_, 0xA1, 7, down)  # WM_NCLBUTTONDOWN
+        send(list_, 0x202)  # WM_LBUTTONUP releases capture.
+        assert send(list_, 0x18E) == 1  # LB_GETTOPINDEX
+        send(list_, 0x197, 0)  # LB_SETTOPINDEX
+        for _ in range(8):
+            send(list_, 0x182, 2)  # LB_DELETESTRING
         assert send(get_item(dialog, 119), 0xF0) == 1  # BM_GETCHECK
         send(get_item(dialog, 119), 0xF5)  # BM_CLICK
         assert send(list_, 0x18B) == 2  # LB_GETCOUNT
