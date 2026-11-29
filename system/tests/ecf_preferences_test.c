@@ -25,7 +25,7 @@
 
 int32 ROMlib_options;
 int ROMlib_delay, ROMlib_AppleChar, ROMlib_right_button_modifier;
-int ROMlib_noclock, ROMlib_passpostscript;
+int ROMlib_noclock;
 int ROMlib_directdiskaccess, ROMlib_nowarn32, ROMlib_flushoften;
 int ROMlib_fontsubstitution, ROMlib_cacheheuristic;
 int ROMlib_pretend_help, ROMlib_pretend_edition, ROMlib_pretend_script, ROMlib_pretend_alias;

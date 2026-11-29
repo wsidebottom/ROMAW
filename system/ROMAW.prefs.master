@@ -23,7 +23,6 @@ BitsPerPixel=8
 SystemVersion=6.0.7
 RefreshNumber=10
 BlitInOSEvent=1
-PassPostscript=1
 
 // Adobe Photoshop 3.0
 [APPL.8BIM]
@@ -31,7 +30,6 @@ Comments="Photoshop needs Pretend{Help,Edition,Script,Alias} + System 7"
 BitsPerPixel=8
 SystemVersion=7.0.0
 BlitInOSEvent=1
-PassPostscript=1
 PretendHelp=1
 PretendEdition=1
 PretendScript=1
@@ -43,7 +41,6 @@ Comments="Bloodsuckers needs Sound On and No 32-bit warnings"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 NoWarn32=1
 
 // Quicken 6 Updater 68K
@@ -51,7 +48,6 @@ NoWarn32=1
 BitsPerPixel=8
 SystemVersion=7.0.0
 BlitInOSEvent=1
-PassPostscript=1
 Gestalt('fs  ')={0,1};
 
 [APPL.AD3D]
@@ -60,7 +56,6 @@ WindowName="Adobe Dimensions%AA 2.0"
 BitsPerPixel=8
 SystemVersion=7.0.0
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.AOqc]
 Comments="AOL will not be able to dial out using ROMAW."
@@ -68,7 +63,6 @@ WindowName="America Online v2.6"
 BitsPerPixel=8
 SystemVersion=7.0.0
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.ART5]
 Comments="Adobe Illustrator 5.5 needs the four lower left Pretend boxes checked, and System 7.0"
@@ -76,7 +70,6 @@ WindowName="Adobe Illustrator%AA 5.5"
 BitsPerPixel=8
 SystemVersion=7.0.0
 BlitInOSEvent=1
-PassPostscript=1
 PretendHelp=1
 PretendEdition=1
 PretendScript=1
@@ -88,7 +81,6 @@ Comments="Arashi wants Sound On."
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.ATrn]
 Comments="A-train works, but sound will not play"
@@ -96,7 +88,6 @@ WindowName="A-Train"
 BitsPerPixel=4
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 NoWarn32=1
 
 [APPL.AdBk]
@@ -105,7 +96,6 @@ Comments="Address Book"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.Apei]
 Comments="Apeiron writes directly to the screen."
@@ -113,7 +103,6 @@ Comments="Apeiron writes directly to the screen."
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.BEA2]
 Comments="Beamwars wants Sound On and Animation"
@@ -121,12 +110,10 @@ Comments="Beamwars wants Sound On and Animation"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitOften=1
-PassPostscript=1
 
 [APPL.BOBO]
 Comments="Thanks to DaveSueJ"
 BlitInOSEvent=1
-PassPostscript=1
 NoPrefPanel=1
 Gestalt('fs  ')={0,1};
 
@@ -137,7 +124,6 @@ BitsPerPixel=8
 SystemVersion=6.0.7
 RefreshNumber=10
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.0x426163d5]
 Comments="Bachman writes directly to the screen and wants Sound On."
@@ -145,7 +131,6 @@ Comments="Bachman writes directly to the screen and wants Sound On."
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.Bdlm]
 Comments="Bedlam needs System 7, writes directly to the screen and wants Sound On."
@@ -153,7 +138,6 @@ Comments="Bedlam needs System 7, writes directly to the screen and wants Sound O
 BitsPerPixel=1
 SystemVersion=7.0.0
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.BnHq]
 Comments="BinHex 5.0"
@@ -161,7 +145,6 @@ Comments="BinHex 5.0"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 NoWarn32=1
 
 [APPL.CGRF]
@@ -170,7 +153,6 @@ WindowName="Cricket Graph"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 NoWarn32=1
 
 [APPL.CLAD]
@@ -178,7 +160,6 @@ NoWarn32=1
 BitsPerPixel=8
 SystemVersion=7.0.0
 BlitOften=1
-PassPostscript=1
 
 [APPL.CPCT]
 Comments="Compact Pro"
@@ -186,7 +167,6 @@ Comments="Compact Pro"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.CRSL]
 Comments="Cricket Draw III has many problems under ROMAW."
@@ -194,7 +174,6 @@ WindowName="CA-Cricket Draw III"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.CTIM]
 Comments="Carmen Time should play properly, but it won't produce sound."
@@ -202,7 +181,6 @@ WindowName="Carmen Time"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 NoWarn32=1
 
 [APPL.CUSA]
@@ -211,7 +189,6 @@ WindowName="Carmen USA"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 NoWarn32=1
 
 [APPL.CWLD]
@@ -220,7 +197,6 @@ WindowName="Carmen World"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 NoWarn32=1
 
 [APPL.CYQS]
@@ -232,7 +208,6 @@ WindowName="Civilization%AA"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 NoWarn32=1
 
 [APPL.DDSK]
@@ -240,7 +215,6 @@ WindowName="Data Desk%A8 5.0"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.DELI]
 Comments="Deliverance wants sound on"
@@ -248,14 +222,12 @@ Comments="Deliverance wants sound on"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 NoWarn32=1
 
 [APPL.DIA2]
 Comments="Diamonds 1.6 seems to run OK."
 RefreshNumber=6
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.DOLL]
 Comments="Doll's House is Black and White"
@@ -263,7 +235,6 @@ Comments="Doll's House is Black and White"
 BitsPerPixel=1
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 NoWarn32=1
 
 [APPL.DWat]
@@ -272,7 +243,6 @@ Comments="Asymptote Demo appears to work fine"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.DanG]
 BlitOften=1
@@ -283,7 +253,6 @@ NoWarn32=1
 BitsPerPixel=8
 SystemVersion=7.0.0
 BlitInOSEvent=1
-PassPostscript=1
 NoWarn32=1
 
 [APPL.EJ05]
@@ -292,7 +261,6 @@ Comments="OIC"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 NoWarn32=1
 
 [APPL.ESPA]
@@ -301,14 +269,12 @@ Comments="Beebop 2 wants sound on"
 BitsPerPixel=8
 SystemVersion=7.0.0
 BlitOften=1
-PassPostscript=1
 NoWarn32=1
 
 [APPL.0x455544c6]
 Comments="Eric's Ultimate Solitaire prefers Sound On"
 SystemVersion=6.0.7
 BlitOften=1
-PassPostscript=1
 
 [APPL.FBD ]
 Comments="Fatty Bear wants Sound On"
@@ -316,7 +282,6 @@ Comments="Fatty Bear wants Sound On"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.Flit]
 Comments="Swoop needs System 7 and wants Sound On"
@@ -324,7 +289,6 @@ Comments="Swoop needs System 7 and wants Sound On"
 BitsPerPixel=8
 SystemVersion=7.0.0
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.FunG]
 Comments="Fungus wants Sound On"
@@ -332,7 +296,6 @@ Comments="Fungus wants Sound On"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitOften=1
-PassPostscript=1
 NoWarn32=1
 
 [APPL.GCon]
@@ -341,7 +304,6 @@ Comments="GIFConverter 2.3.7 needs Pretend{Help,Edition,Script,Alias}"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 PretendHelp=1
 PretendEdition=1
 PretendScript=1
@@ -351,7 +313,6 @@ PretendAlias=1
 [APPL.GOGO]
 Comments="Direct Disk needed to format floppies."
 BlitInOSEvent=1
-PassPostscript=1
 DirectDiskAccess=1
 
 [APPL.GSCa]
@@ -360,7 +321,6 @@ Comments="FA-18 Needs System 7"
 BitsPerPixel=8
 SystemVersion=7.0.0
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.GunS]
 BlitOften=1
@@ -372,14 +332,12 @@ Comments="Spaceward Ho 4.x requires System 7.  Sound On is good, too."
 BitsPerPixel=8
 SystemVersion=7.0.0
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.HLX2]
 // WindowName = "Apple DocViewer";
 BitsPerPixel=8
 SystemVersion=7.0.0
 BlitInOSEvent=1
-PassPostscript=1
 PretendHelp=1
 PretendEdition=1
 PretendScript=1
@@ -391,7 +349,6 @@ Comments="Cyclone wants Sound On.  It will write directly to the screen, too."
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.HRV1]
 Comments="Space Madness writes directly to the screen and wants Sound On."
@@ -399,7 +356,6 @@ Comments="Space Madness writes directly to the screen and wants Sound On."
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.HsLa]
 Comments="Lightning Paint"
@@ -407,7 +363,6 @@ Comments="Lightning Paint"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 NoWarn32=1
 
 [APPL.INTU]
@@ -415,7 +370,6 @@ NoWarn32=1
 BitsPerPixel=8
 SystemVersion=7.0.0
 BlitInOSEvent=1
-PassPostscript=1
 NoSuspend=1
 
 [APPL.Imag]
@@ -424,7 +378,6 @@ Comments="NIH Image 1.59 needs System 7"
 BitsPerPixel=8
 SystemVersion=7.0.0
 BlitInOSEvent=1
-PassPostscript=1
 
 // Coloring Book 3.2 (creator 'JF[3').
 [APPL.0x4a465b33]
@@ -446,7 +399,6 @@ Comments="Gravitation Limited 5.0"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitOften=1
-PassPostscript=1
 NoWarn32=1
 
 [APPL.Jpak]
@@ -455,7 +407,6 @@ Comments="Jetpack wants Sound On"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.KpSS]
 Comments="Slide show needs sound"
@@ -463,7 +414,6 @@ WindowName="SlideShow"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 NoWarn32=1
 
 [APPL.LAZH]
@@ -473,7 +423,6 @@ MacSize=574,530
 ScreenLocation=222,79
 RefreshNumber=10
 BlitInOSEvent=1
-PassPostscript=1
 NoWarn32=1
 
 [APPL.LPRC]
@@ -482,7 +431,6 @@ WindowName="Leprechaun%AA V3.0"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitOften=1
-PassPostscript=1
 NoWarn32=1
 
 [APPL.MBrd]
@@ -490,7 +438,6 @@ NoWarn32=1
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 
 // SimCity 1.4c
 [APPL.MCRP]
@@ -499,7 +446,6 @@ BitsPerPixel=4
 [APPL.MKDN]
 // SuperColumns
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.MMCC]
 Comments="MW C/C++ will *not* work under ROMAW."
@@ -507,7 +453,6 @@ WindowName="MW C%2FC++ 68K 1.2"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.MMPB]
 Comments="Introduction to Claris Works can not play sound."
@@ -515,7 +460,6 @@ WindowName="Introduction to ClarisWorks"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.MPNT]
 WindowName="MacPaint"
@@ -524,7 +468,6 @@ MacSize=512,342
 ScreenLocation=128,36
 RefreshNumber=20
 BlitOften=1
-PassPostscript=1
 NoClock=1
 
 // Math Rabbit 2
@@ -537,7 +480,6 @@ WindowName="Microsoft Word"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.Mael]
 Comments="Maelstrom wants Sound On"
@@ -545,7 +487,6 @@ Comments="Maelstrom wants Sound On"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 NoWarn32=1
 
 [APPL.Mhzu]
@@ -554,7 +495,6 @@ Comments="5 of a Kind wants Sound On and Animation"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitOften=1
-PassPostscript=1
 NoWarn32=1
 
 [APPL.MolT]
@@ -563,20 +503,17 @@ Comments="Chiral wants Sound On"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.0x4d917263]
 // WindowName = "Escape Velocity";
 BitsPerPixel=8
 SystemVersion=7.0.0
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.P!rh]
 // WindowName = "Poing!";
 BitsPerPixel=8
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.PGAP]
 Comments="PowerGrade"
@@ -584,7 +521,6 @@ Comments="PowerGrade"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 NoWarn32=1
 
 [APPL.PLPs]
@@ -593,7 +529,6 @@ ScreenSize=512,342
 MacSize=512,342
 ScreenLocation=369,177
 BlitInOSEvent=1
-PassPostscript=1
 FlushOften=1
 
 [APPL.PNC1]
@@ -608,7 +543,6 @@ Comments="PowerPoint Viewer"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.PVmt]
 BlitOften=1
@@ -620,7 +554,6 @@ Comments="Pegleg writes directly to the screen and wants Sound On."
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.0x506fc450]
 Comments="Prince of Persia needs sound on.  NOTE:  The original PoP runs fine, but PoP 2 requires QuickTime, and hence won't run."
@@ -628,7 +561,6 @@ WindowName="Prince of Persia"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 NoWarn32=1
 
 [APPL.Psod]
@@ -637,7 +569,6 @@ Comments="Oh No, More Lemmings wants Sound On and Flush Cache Often set"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 FlushOften=1
 
 [APPL.QDLX]
@@ -646,7 +577,6 @@ WindowName="Quicken Deluxe 6"
 BitsPerPixel=8
 SystemVersion=7.0.0
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.R*ch]
 Comments="BBEdit Lite wants System 6.0.7, but BBEdit demo wants System 7"
@@ -654,7 +584,6 @@ Comments="BBEdit Lite wants System 6.0.7, but BBEdit demo wants System 7"
 BitsPerPixel=8
 SystemVersion=7.0.0
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.RAZZ]
 Comments="Dr. Razz requires System 7"
@@ -662,7 +591,6 @@ Comments="Dr. Razz requires System 7"
 BitsPerPixel=8
 SystemVersion=7.0.0
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.RISK]
 Comments="Risk II benefits from Animation"
@@ -670,21 +598,18 @@ Comments="Risk II benefits from Animation"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitOften=1
-PassPostscript=1
 NoWarn32=1
 
 [APPL.RJBS]
 // Citadel of Dead Demo
 RefreshNumber=10
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.RLMZ]
 // WindowName = "Realmz 2.5";
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 NoWarn32=1
 
 [APPL.RVRS]
@@ -697,7 +622,6 @@ Comments="Jewlbox wants Sound On"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitOften=1
-PassPostscript=1
 
 [APPL.SANT]
 Comments="SimAnt plays sounds nicely."
@@ -705,7 +629,6 @@ WindowName="SimAnt%AA Color"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.SIT!]
 Comments="Stuffit Lite 3.x will get confused if System 7 is turned on."
@@ -713,7 +636,6 @@ Comments="Stuffit Lite 3.x will get confused if System 7 is turned on."
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.SITx]
 Comments="Stuffit Expander"
@@ -721,7 +643,6 @@ Comments="Stuffit Expander"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 NoSuspend=1
 
 [APPL.SMLS]
@@ -730,7 +651,6 @@ WindowName="SimLife%AA Color"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.STwZ]
 Comments="Needs a Gestalt fix"
@@ -738,7 +658,6 @@ Comments="Needs a Gestalt fix"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 NoPrefPanel=1
 Gestalt('fs  ')={0,1};
 
@@ -749,7 +668,6 @@ BitsPerPixel=4
 SystemVersion=6.0.7
 RefreshNumber=10
 BlitOften=1
-PassPostscript=1
 NoWarn32=1
 
 [APPL.ShSz]
@@ -762,7 +680,6 @@ Comments="Space Junkie wants Sound On"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.Spec]
 Comments="Spectre 1.0 wants sound on"
@@ -771,7 +688,6 @@ BitsPerPixel=8
 SystemVersion=6.0.7
 RefreshNumber=6
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.Spin]
 Comments="Color Globe"
@@ -779,7 +695,6 @@ Comments="Color Globe"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 NoWarn32=1
 
 [APPL.TBB5]
@@ -788,7 +703,6 @@ Comments="Tex-Edit 2.7.2 doesn't need System 7"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.TBB6]
 Comments="Tex-Edit Plus needs System 7"
@@ -796,19 +710,16 @@ Comments="Tex-Edit Plus needs System 7"
 BitsPerPixel=8
 SystemVersion=7.0.0
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.TKNO]
 // TechnoManiac
 RefreshNumber=10
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.TtRd]
 // Tetrad 0.2
 RefreshNumber=10
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.TwR1]
 Comments="SimTower requires System 7"
@@ -816,7 +727,6 @@ WindowName="SimTower"
 BitsPerPixel=8
 SystemVersion=7.0.0
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.UPUP]
 Comments="UpWord"
@@ -824,7 +734,6 @@ Comments="UpWord"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 NoWarn32=1
 
 [APPL.Ult3]
@@ -833,7 +742,6 @@ Comments="Ultima III wants Sound On.  May need lots of memory, though."
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.WCSE]
 Comments="ChemEdit"
@@ -841,7 +749,6 @@ Comments="ChemEdit"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 NoWarn32=1
 
 [APPL.WILD]
@@ -850,7 +757,6 @@ Comments="HyperCard will not work if System is set to 7.0"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.WOLF]
 Comments="Wolfenstein wants Sound On"
@@ -858,7 +764,6 @@ Comments="Wolfenstein wants Sound On"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 NoWarn32=1
 
 [APPL.WPC2]
@@ -867,7 +772,6 @@ Comments="WordPerfect 3.x"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.Wild]
 Comments="Droit Romain must be 6.0.7 in order to work. (Stephane Rieppi)"
@@ -875,7 +779,6 @@ Comments="Droit Romain must be 6.0.7 in order to work. (Stephane Rieppi)"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.XCEL]
 Comments="Excel will die if System is set >= 7"
@@ -883,7 +786,6 @@ WindowName="Microsoft Excel"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitOften=1
-PassPostscript=1
 
 [APPL.XPR3]
 // deal with the fact that Quark 3.3 dies under ROMAW when the print
@@ -892,7 +794,6 @@ PassPostscript=1
 WindowName="QuarkXPress%AA"
 SystemVersion=7.0
 BlitOften=1
-PassPostscript=1
 NoPrefPanel=1
 PrVers=7.0
 
@@ -901,7 +802,6 @@ PrVers=7.0
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 NoWarn32=1
 
 [APPL.gOLF]
@@ -910,7 +810,6 @@ Comments="PGA Tour Golf wants Sound On"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 NoWarn32=1
 
 [APPL.kajr]
@@ -918,7 +817,6 @@ NoWarn32=1
 BitsPerPixel=8
 SystemVersion=7.0.0
 BlitInOSEvent=1
-PassPostscript=1
 FlushOften=1
 PretendScript=1
 
@@ -928,7 +826,6 @@ Comments="Tetris Max wants Sound On"
 BitsPerPixel=8
 SystemVersion=7.0.0
 BlitOften=1
-PassPostscript=1
 
 // Glider PRO Demo
 [APPL.ozm5]
@@ -936,7 +833,6 @@ Comments="Glider Wants Sound On and System 7"
 BitsPerPixel=8
 SystemVersion=7.0.0
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.rdp ]
 Comments="Power poker needs sound on."
@@ -944,7 +840,6 @@ WindowName="PowerPOKER"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 
 // Super MANDELZOOM 1.06
 [APPL.0x72706db5]
@@ -952,7 +847,6 @@ Comments="Super MANDELZOOM is black and white"
 BitsPerPixel=1
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 NoWarn32=1
 
 // Speedometer 3.23
@@ -961,7 +855,6 @@ Comments="Speedometer"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.0xa78ea8a0]
 Comments="Bert wants Sound"
@@ -969,7 +862,6 @@ Comments="Bert wants Sound"
 BitsPerPixel=8
 SystemVersion=7.0.0
 BlitInOSEvent=1
-PassPostscript=1
 NoWarn32=1
 
 [APPL.0xa7bfc2a2]
@@ -979,7 +871,6 @@ Comments="Solarian.  Refresh is important"
 SystemVersion=6.0.7
 RefreshNumber=10
 BlitInOSEvent=1
-PassPostscript=1
 
 [APPL.0xac7e5ea0]
 BlitOften=1
@@ -991,7 +882,6 @@ Comments="Ingemar's Skiing Game"
 BitsPerPixel=8
 SystemVersion=6.0.7
 BlitOften=1
-PassPostscript=1
 NoWarn32=1
 
 // MyABCD with the locally installed Mac OS 9.2.1 CarbonLib libraries.

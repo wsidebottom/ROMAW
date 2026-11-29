@@ -32,7 +32,6 @@ extern int ROMlib_directdiskaccess;
 extern int ROMlib_flushoften;
 extern int ROMlib_fontsubstitution;
 extern int ROMlib_nowarn32;
-extern int ROMlib_passpostscript;
 extern int ROMlib_refresh;
 extern int ROMlib_delay;
 extern int ROMlib_noclock;

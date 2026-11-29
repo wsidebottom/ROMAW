@@ -100,14 +100,14 @@ int main(int argc, char** argv)
     assert(config_prefs_remove_startup("obsolete.ini"));
     FILE* script = tmpfile();
     assert(script);
-    fputs("SoundOn=1\nCloseIsQuit=1\n"
+    fputs("NoClock=1\nCloseIsQuit=1\n"
           "Rule000000=CRC('CODE',1):0x1234{SysZone=8m;};\n",
           script);
     write_text(prefs, "[APPL.TEST]\r\nSize=800x600\r\n"
                       "Location=-100,20\r\n[Unrelated]\r\nData000000=0102\r\n");
     assert(config_prefs_store(prefs, "APPL.TEST", script));
     expect_script(prefs, "APPL.TEST",
-                  "Options={};\nSoundOn=1;\nCloseIsQuit=1;\n"
+                  "Options={};\nNoClock=1;\nCloseIsQuit=1;\n"
                   "CRC('CODE',1):0x1234{SysZone=8m;};\n");
     char bytes[4096], section[CONFIG_PREFS_SECTION_SIZE];
     FILE* file = fopen(prefs, "rb");
@@ -120,7 +120,7 @@ int main(int argc, char** argv)
     assert(!strstr(bytes, "ConfigFormat=") && !strstr(bytes, "Config000"));
     assert(config_prefs_seed(prefs, argv[1]));
     expect_script(prefs, "APPL.TEST",
-                  "Options={};\nSoundOn=1;\nCloseIsQuit=1;\n"
+                  "Options={};\nNoClock=1;\nCloseIsQuit=1;\n"
                   "CRC('CODE',1):0x1234{SysZone=8m;};\n");
     assert(!config_prefs_store(prefs, "bad]\n[section", script));
     fclose(script);
@@ -162,7 +162,7 @@ int main(int argc, char** argv)
     assert(config_prefs_store("zero.ini", "APPL.TEST", script));
     fclose(script);
     expect_script("zero.ini", "APPL.TEST", "Options={};\nNoClock=0;\nRightButtonModifier=0;\nDelay=0;\n");
-    write_text("retired-newline.ini", "[APPL.TEST]\nNewLineToCR=1\nSystemVersion=7.0.1\n");
+    write_text("retired-newline.ini", "[APPL.TEST]\nNewLineToCR=1\nSoundOn=1\nPassPostscript=0\nSystemVersion=7.0.1\n");
     expect_script("retired-newline.ini", "APPL.TEST", "SystemVersion=7.0.1;\n");
     script = tmpfile();
     assert(script);
@@ -170,13 +170,15 @@ int main(int argc, char** argv)
     assert(config_prefs_store("retired-newline.ini", "APPL.TEST", script));
     fclose(script);
     assert(!config_prefs_get("retired-newline.ini", "APPL.TEST", "NewLineToCR", bytes, sizeof bytes));
+    assert(!config_prefs_get("retired-newline.ini", "APPL.TEST", "SoundOn", bytes, sizeof bytes));
+    assert(!config_prefs_get("retired-newline.ini", "APPL.TEST", "PassPostscript", bytes, sizeof bytes));
     script = tmpfile();
     assert(script);
     fputs("[Injected]\n", script);
     assert(!config_prefs_store(prefs, "APPL.TEST", script));
     fclose(script);
     expect_script(prefs, "APPL.TEST",
-                  "Options={};\nSoundOn=1;\nCloseIsQuit=1;\n"
+                  "Options={};\nNoClock=1;\nCloseIsQuit=1;\n"
                   "CRC('CODE',1):0x1234{SysZone=8m;};\n");
     write_text("gestalt.ini", "[APPL.TEST]\n"
                               "Gestalt('fs  ')={0,1};\n"

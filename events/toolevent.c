@@ -268,8 +268,6 @@ int saveprefvalues(char* savefilename, LONGINT locationx, LONGINT locationy)
             fprintf(fp, "BlitAtTrapEnd=1\n");
             break;
         }
-        if (ROMlib_passpostscript)
-            fprintf(fp, "PassPostscript=1\n");
         if (ROMlib_directdiskaccess)
             fprintf(fp, "DirectDiskAccess=1\n");
         if (ROMlib_nowarn32 != 0)

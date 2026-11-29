@@ -45,7 +45,6 @@ PUBLIC boolean_t deferred_printing_p = FALSE /* TRUE */;
 #endif
 
 PUBLIC int pageno = 0; /* This isn't really the way to do it */
-PUBLIC int ROMlib_passpostscript = TRUE;
 PUBLIC int ROMlib_fontsubstitution = FALSE;
 
 PUBLIC char* ROMlib_document_paper_sizes;
@@ -264,29 +263,24 @@ P3(PUBLIC pascal trap, void, PrComment, INTEGER, kind, INTEGER, size, Handle, ha
             need_restore = FALSE;
             /* FALL THROUGH */
         case postscriptbegin:
-            if (ROMlib_passpostscript) {
-                if (kind == postscriptbegin) {
-                    ROMlib_gsave();
-                    need_restore = TRUE;
-                }
-                FIELD_ASSIGN_RAW(thePort->grafProcs, RM(&sendpsprocs));
+            if (kind == postscriptbegin) {
+                ROMlib_gsave();
+                need_restore = TRUE;
             }
+            FIELD_ASSIGN_RAW(thePort->grafProcs, RM(&sendpsprocs));
             break;
         case postscriptend:
-            if (ROMlib_passpostscript) {
-                if (need_restore) {
-                    ROMlib_grestore();
-                    need_restore = FALSE;
-                }
-                FIELD_ASSIGN_RAW(thePort->grafProcs, RM(&prprocs));
+            if (need_restore) {
+                ROMlib_grestore();
+                need_restore = FALSE;
             }
+            FIELD_ASSIGN_RAW(thePort->grafProcs, RM(&prprocs));
             break;
         case postscripttextis:
-            if (ROMlib_passpostscript)
-                PP_RAW((PORT_GRAF_PROCS(thePort))->textProc) = RM(GOOFYCAST P_textasPS);
+            PP_RAW((PORT_GRAF_PROCS(thePort))->textProc) = RM(GOOFYCAST P_textasPS);
             break;
         case postscripthandle:
-            if (pageno >= pagewanted && pageno <= lastpagewanted && ROMlib_passpostscript) {
+            if (pageno >= pagewanted && pageno <= lastpagewanted) {
                 state = HGetState(hand);
                 HLock(hand);
                 NeXTsendps(size, (comPtr)STARH(hand));

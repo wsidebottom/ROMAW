@@ -454,7 +454,7 @@ struct namevaluestr {
   { "NoSuspend",	OPTIONSCONSTANT,	ROMLIB_NOSUSPEND_BIT },
   { "NoWarn32",		OPTIONSCONSTANT,	ROMLIB_NOWARN32_BIT },
   { "Options",		OPTIONS,		0 },
-  { "PassPostscript",	OPTIONSCONSTANT,	ROMLIB_PASSPOSTSCRIPT_BIT },
+  { "PassPostscript",	OPTIONSCONSTANT,	0 }, /* Accepted in legacy rules. */
   { "PreferM68K",	PREFER_M68K,		0 },
   { "PretendAlias",	OPTIONSCONSTANT,	ROMLIB_PRETEND_ALIAS_BIT },
   { "PretendEdition",	OPTIONSCONSTANT,	ROMLIB_PRETEND_EDITION_BIT },
@@ -472,7 +472,7 @@ struct namevaluestr {
   { "ScreenLocation",	SCREENLOCATION,		0 },
   { "ScreenSize",	SCREENSIZE,		0 },
   { "SoundOff",		OPTIONSCONSTANT,	ROMLIB_SOUNDOFF_BIT },
-  { "SoundOn",		OPTIONSCONSTANT,	ROMLIB_SOUNDON_BIT },
+  { "SoundOn",		OPTIONSCONSTANT,	0 }, /* Accepted in legacy rules. */
   { "StripAddress",	OPTIONSCONSTANT,	ROMLIB_STRIPADDRESSHACK_BIT },
   { "SystemVersion",	SYSTEMVERSION,          0 },
   { "SysZone", SYSZONE, 0 },

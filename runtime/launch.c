@@ -214,8 +214,6 @@ PRIVATE void ParseConfigFile(StringPtr exefname, OSType creator, OSType file_typ
             ROMlib_dirtyvariant = TRUE;
         else
             ROMlib_dirtyvariant = FALSE;
-        /* #warning ROMlib_passpostscript wired to TRUE */
-        ROMlib_passpostscript = TRUE;
         if (ROMlib_options & ROMLIB_DIRECTDISKACCESS_BIT)
             ROMlib_directdiskaccess = TRUE;
         else
