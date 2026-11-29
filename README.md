@@ -18,9 +18,9 @@ Third-party software and assets remain subject to their applicable licenses.
 
 ## Download
 
-[Download ROMAW 1.0 for Windows x64](https://github.com/wsidebottom/ROMAW/releases/download/v1.0/ROMAW-1.0-windows-x64.zip).
+[Download ROMAW 1.1 for Windows x64](https://github.com/wsidebottom/ROMAW/releases/download/v1.1/ROMAW-1.1-windows-x64.zip).
 Extract the entire ZIP, then run `ROMAW.exe`. Windows 10 or later is required.
-See the [version 1.0 release](https://github.com/wsidebottom/ROMAW/releases/tag/v1.0)
+See the [version 1.1 release](https://github.com/wsidebottom/ROMAW/releases/tag/v1.1)
 for release notes and the SHA-256 checksum.
 
 ## Screenshots
