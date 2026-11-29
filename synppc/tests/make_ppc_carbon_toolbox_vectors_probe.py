@@ -12460,7 +12460,6 @@ def internet_config_operations(probe, messages, typed_messages):
     ptr, slot = probe.ptr, probe.slot
     callback = ptr(base + 112)
     # A guest PREF/ICAp component records the actual Pascal parameter block.
-    struct.pack_into(">5I", p.data, base, 0x50524546, 0x49434170, 0x74657374, 0, 0)
     p.routines.append(
         (
             callback[1],
@@ -12506,6 +12505,10 @@ def internet_config_operations(probe, messages, typed_messages):
     probe.call("NewRoutineDescriptor", [callback, 0x3F0, 1])
     p.nonzero("create the Internet Config component callback")
     p.emit(0x907E0000 | (base + 20))
+    # Earlier grouped checks can reuse this scratch record.
+    probe.arguments([0x50524546, 0x49434170, 0x74657374, 0], 0)
+    p.emit(0x907E0000 | base, 0x909E0000 | (base + 4), 0x90BE0000 | (base + 8),
+           0x90DE0000 | (base + 12), 0x90DE0000 | (base + 16))
     probe.call("RegisterComponent", [ptr(base), descriptor, 0, 0, 0, 0])
     p.nonzero("register a PREF/ICAp component")
     p.emit(0x907E0000 | (base + 24))
