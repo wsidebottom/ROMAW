@@ -276,10 +276,19 @@ LRESULT CALLBACK text_control_proc(HWND window, UINT message, WPARAM wp, LPARAM 
         SelectObject(dc, font ? font : small_font());
         SetBkMode(dc, TRANSPARENT);
         SetTextColor(dc, IsWindowEnabled(window) ? RGB(0, 0, 0) : RGB(128, 128, 128));
-        std::wstring text(GetWindowTextLengthW(window) + 1, 0);
-        GetWindowTextW(window, text.data(), int(text.size()));
-        text.resize(wcslen(text.c_str()));
         auto style = GetWindowLongPtrW(window, GWL_STYLE);
+        auto mask = edit ? wchar_t(SendMessageW(window, EM_GETPASSWORDCHAR, 0, 0)) : wchar_t(0);
+        if (edit && (style & ES_PASSWORD) && !mask)
+            mask = L'*';
+        // Never copy a password into the custom painter or its text cache.
+        std::wstring text;
+        if (mask)
+            text.assign(GetWindowTextLengthW(window), mask);
+        else {
+            text.resize(GetWindowTextLengthW(window) + 1);
+            GetWindowTextW(window, text.data(), int(text.size()));
+            text.resize(wcslen(text.c_str()));
+        }
         if (icon) {
             auto image = reinterpret_cast<HICON>(SendMessageW(window, STM_GETICON, 0, 0));
             if (image)
