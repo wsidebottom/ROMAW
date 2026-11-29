@@ -3764,8 +3764,8 @@ void build_app_controls(HWND window, const AppPreferences& app)
     label(L"x", 184, 124, 9);
     edit(app_height_field, app_component(app.fields[2], 'x', 1), 194, 121, 41, 5);
     label(app_labels[3], 238, 124, 40);
-    combo(app_first + 3, app_colors, app_number(app.fields[3]), 278, 121, 104);
-    label(app_labels[6], 386, 124, 31);
+    combo(app_first + 3, app_colors, app_number(app.fields[3]), 278, 121, 98);
+    label(app_labels[6], 380, 124, 37);
     edit(app_first + 6, app.fields[6], 417, 121, 35, 4);
     label(app_labels[4], 12, 147, 124);
     edit(app_first + 4, app.fields[4], 140, 144, 65, 16);
@@ -3775,7 +3775,8 @@ void build_app_controls(HWND window, const AppPreferences& app)
     combo(app_model, app_models, app.model, 140, 167, 312);
     label(L"CPU Type:", 12, 193, 124);
     combo(app_cpu, app_cpus, app.cpu, 140, 190, 76);
-    make(L"STATIC", L"(This setting affects the\r\n default application run mode)", SS_LEFT, 0, 221, 188, 231, 28);
+    label(L"(This setting affects the", 221, 187, 231);
+    label(L"default application run mode)", 229, 201, 223);
     const int row = 214;
     label(L"Gestalt overrides", 12, row, 420);
     auto list = make(L"LISTBOX", L"", WS_GROUP | WS_BORDER | WS_VSCROLL | WS_TABSTOP | LBS_NOTIFY |
