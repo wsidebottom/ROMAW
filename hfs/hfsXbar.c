@@ -22,6 +22,7 @@
 
 #include "rsys/common.h"
 #include "FileMgr.h"
+#include "MemoryMgr.h"
 #include "rsys/hfs.h"
 #include "rsys/file.h"
 #include "rsys/afp_catalog.h"
