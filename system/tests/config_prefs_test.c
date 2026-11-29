@@ -59,6 +59,11 @@ int main(int argc, char** argv)
     assert(config_prefs_validate_line("PreferM68K=0"));
     assert(config_prefs_validate_line("PreferM68K=1"));
     assert(!config_prefs_validate_line("PreferM68K=2"));
+    assert(config_prefs_validate_line("SysEnvironsProcessor=68000"));
+    assert(config_prefs_validate_line("SysEnvironsProcessor=0"));
+    assert(!config_prefs_validate_line("SysEnvironsProcessor=68060"));
+    assert(config_prefs_set("processor.ini", "APPL.BART", "SysEnvironsProcessor", "68000"));
+    expect_script("processor.ini", "APPL.BART", "SysEnvironsProcessor=68000;\n");
     assert(config_prefs_set("scale.ini", "APPL.TEST", "DisplayScale", "150"));
     assert(config_prefs_set("scale.ini", "APPL.OTHR", "DisplayScale", "200"));
     expect_script("scale.ini", "APPL.TEST", "DisplayScale=150;\n");

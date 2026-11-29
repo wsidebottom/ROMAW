@@ -285,6 +285,11 @@ PretendHelp=1
 ROMAW always enables playback. Older profiles containing sound-mode flags
 still load.
 
+`SysEnvironsProcessor=68000` changes the processor reported by the classic
+`SysEnvirons` call for that application. It accepts `68000`, `68020`, `68030`,
+and `68040`. Set it to `0` to use the normal processor report. The setting
+does not change the execution core or Gestalt responses.
+
 Option flags accept 0 or 1. The first flag in a section starts a fresh option
 list; Options=0 explicitly clears it. Zero heap/depth values mean default and
 are omitted when saving. Other explicit zeros are retained to override inherited

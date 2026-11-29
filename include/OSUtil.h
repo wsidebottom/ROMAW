@@ -105,6 +105,8 @@ typedef struct PACKED {
 #define env68030 4
 #define env68040 5
 
+extern INTEGER ROMlib_sys_environs_processor;
+
 #define envUnknownKbd 0
 #define envMacKbd 1
 #define envMacAndPad 2

@@ -29,6 +29,7 @@
 #include "rsys/text.h"
 #include "rsys/autorefresh.h"
 #include "rsys/prefpanel.h"
+#include "OSUtil.h"
 #include <limits.h>
 
 /* Copyright 1992 - 2000 by Abacus Research and Development, Inc.
@@ -91,6 +92,7 @@ void yyerror(const char *str);
 %token  APP_VERSION
 %token	PRVERSION
 %token SYSZONE APPLZONE
+%token SYS_ENVIRONS_PROCESSOR
 %token DISPLAY_SCALE
 %token PREFER_M68K
 %token STICKY_MENUS FORWARD_DELETE AUTO_REFRESH SUBSTITUTE_FONTS
@@ -136,6 +138,17 @@ assignment:	stringassignment
 	| sysversassignment
 	| prversassignment
 	| zoneassignment
+	| SYS_ENVIRONS_PROCESSOR '=' number ';'
+	{ if (validblock) {
+            switch ($3) {
+            case 0: ROMlib_sys_environs_processor = 0; break;
+            case 68000: ROMlib_sys_environs_processor = env68000; break;
+            case 68020: ROMlib_sys_environs_processor = env68020; break;
+            case 68030: ROMlib_sys_environs_processor = env68030; break;
+            case 68040: ROMlib_sys_environs_processor = env68040; break;
+            default: yyerror("SysEnvironsProcessor must be 0, 68000, 68020, 68030 or 68040");
+            }
+          } }
 	| DISPLAY_SCALE '=' number ';'
 	{ if (validblock) {
             if ($3 < 25 || $3 > 1600)
@@ -463,6 +476,7 @@ struct namevaluestr {
   { "StripAddress",	OPTIONSCONSTANT,	ROMLIB_STRIPADDRESSHACK_BIT },
   { "SystemVersion",	SYSTEMVERSION,          0 },
   { "SysZone", SYSZONE, 0 },
+  { "SysEnvironsProcessor", SYS_ENVIRONS_PROCESSOR, 0 },
   { "K", SIZE_MULTIPLIER, 1024 },
   { "k", SIZE_MULTIPLIER, 1024 },
   { "M", SIZE_MULTIPLIER, 1024 * 1024 },

@@ -58,6 +58,13 @@ int main(void)
     machine_error = gestaltUndefSelectorErr;
     assert(SysEnvirons(1, &guarded.record) == noErr);
     assert(CW(guarded.record.machineType) == envMachUnknown);
+    const INTEGER processor = guarded.record.processor;
+    ROMlib_sys_environs_processor = env68000;
+    assert(SysEnvirons(1, &guarded.record) == noErr);
+    assert(CW(guarded.record.processor) == env68000);
+    ROMlib_sys_environs_processor = 0;
+    assert(SysEnvirons(1, &guarded.record) == noErr);
+    assert(guarded.record.processor == processor);
     assert(SysEnvirons(3, &guarded.record) == envVersTooBig);
     SysEnvRec previous = guarded.record;
     unsigned calls = queries;

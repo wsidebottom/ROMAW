@@ -730,6 +730,7 @@ PRIVATE void launchchain(StringPtr fName, INTEGER vRefNum, BOOLEAN resetmemory, 
     ROMlib_directdiskaccess = FALSE;
     ROMlib_clear_gestalt_list();
     ROMlib_config_syszone_size = ROMlib_config_applzone_size = -1;
+    ROMlib_sys_environs_processor = 0;
     ROMlib_prefer_m68k = 0;
     /* Reset once so application settings can override the profile defaults. */
     reset_string(&ROMlib_WindowName);

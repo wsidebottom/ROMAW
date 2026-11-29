@@ -1034,6 +1034,8 @@ INTEGER ROMlib_processor = env68040;
 INTEGER ROMlib_hasFPU = TRUE;
 #endif
 
+INTEGER ROMlib_sys_environs_processor;
+
 A2(PUBLIC trap, OSErrRET, SysEnvirons, INTEGER, vers, SysEnvRecPtr, p)
 {
 
@@ -1054,6 +1056,8 @@ A2(PUBLIC trap, OSErrRET, SysEnvirons, INTEGER, vers, SysEnvRecPtr, p)
     p->processor = CWC(env68040);
     p->hasFPU = FALSE;
 #endif /* SYN68K */
+    if (ROMlib_sys_environs_processor)
+        p->processor = CW(ROMlib_sys_environs_processor);
     p->hasColorQD = TRUE;
     p->keyBoardType = CWC(envAExtendKbd);
     p->atDrvrVersNum = 0;

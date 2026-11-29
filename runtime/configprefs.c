@@ -876,7 +876,7 @@ static const char* const scalar_keys[] = {"Comments",         "WindowName",   "D
                                           "PrinterTypeLabel", "Win32Token",   "MacCDROM",     "SystemVersion",
                                           "PrVers",           "SysZone",      "ApplZone",     "BitsPerPixel",
                                           "RefreshNumber",    "Delay",        "AppleChar",    "RightButtonModifier",
-                                          "CacheProblems",    "DisplayScale", "PreferM68K"};
+                                          "CacheProblems",    "DisplayScale", "PreferM68K", "SysEnvironsProcessor"};
 static const char* const pair_keys[] = {"ScreenLocation", "ScreenSize", "MacSize"};
 static const char* const flag_keys[] = {
     "Accelerated",      "BlitAtTrapEnd", "BlitInOSEvent",    "BlitOften",    "CloseIsQuit",    "Debug",
@@ -1111,6 +1111,11 @@ int config_prefs_validate_line(const char* line)
             return 0;
         return major * 10 + minor <= 32767;
     }
+    if (matches_key(line, length, "SysEnvironsProcessor", &equals)) {
+        long long number;
+        return settings_number(value, n, 0, &number) &&
+               (number == 0 || number == 68000 || number == 68020 || number == 68030 || number == 68040);
+    }
     if (kind == 1) {
         static const char* const text_keys[] = {"Comments", "WindowName", "PrinterName", "PrinterTypeLabel",
                                                 "Win32Token"};
@@ -1137,6 +1142,7 @@ const char* config_prefs_parameter_help(void)
     return "Text (quoted): Comments, WindowName, PrinterName, PrinterTypeLabel, Win32Token.\n"
            "Numbers: BitsPerPixel, RefreshNumber, Delay, AppleChar, CacheProblems, DongleFamily, MacCDROM, RightButtonModifier.\n"
            "Versions: SystemVersion, PrVers (for example 7.1.1). Memory: SysZone, ApplZone (bytes or k/m suffix).\n"
+           "SysEnvironsProcessor: 0 (default), 68000, 68020, 68030 or 68040. Changes the reported processor only.\n"
            "Coordinates: ScreenLocation=x,y; ScreenSize=w,h; MacSize=w,h. Host window: Size=WxH; Location=x,y. DisplayScale=100 (percent, 25..1600; 150 means 1.5x).\n"
            "Flags (0/1): Accelerated, BlitAtTrapEnd, BlitInOSEvent, BlitOften, CloseIsQuit, Debug, DirectDiskAccess, DirtyVariant, DisposHandleHack, FlushOften, NewLineToCR, NoClock, NoLower, NoPrefPanel, NoSuspend, NoWarn32, PassPostscript, PretendAlias, PretendEdition, PretendHelp, PretendScript, PrintingHack, RectScreen, Refresh, StripAddress, TextDisableHack.\n"
            "Advanced: Gestalt('fs  ')={0,1}; and Rule000000=Version(...){...};. Use the same syntax as ROMAW.prefs. Existing window geometry and other application sections are retained.";
@@ -1146,15 +1152,14 @@ static int config_key(const char* line, size_t length)
 {
     size_t equals, key;
     int kind = natural_key(line, length, &equals, &key);
-    /* Gestalt overrides have no dialog controls; saving the dialog must retain
-     these hand-written statements. */
-    return kind && kind != 6;
+    /* The legacy panel cannot edit Gestalt or SysEnvirons overrides. */
+    return kind && kind != 6 && !matches_key(line, length, "SysEnvironsProcessor", &equals);
 }
 
 static int app_config_key(const char* line, size_t length, int fat)
 {
     static const char* const fields[] = {
-        "WindowName", "SystemVersion", "Size", "BitsPerPixel", "SysZone", "ApplZone"
+        "WindowName", "SystemVersion", "Size", "BitsPerPixel", "SysZone", "ApplZone", "SysEnvironsProcessor"
     };
     size_t equals, key;
     if (natural_key(line, length, &equals, &key) == 6)
