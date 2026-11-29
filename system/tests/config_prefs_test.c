@@ -159,8 +159,8 @@ int main(int argc, char** argv)
     assert(config_prefs_store("zero.ini", "APPL.TEST", script));
     fclose(script);
     expect_script("zero.ini", "APPL.TEST", "Options={};\nNoClock=0;\nRightButtonModifier=0;\nDelay=0;\n");
-    write_text("retired-newline.ini", "[APPL.TEST]\nNewLineToCR=1\n");
-    expect_script("retired-newline.ini", "APPL.TEST", "");
+    write_text("retired-newline.ini", "[APPL.TEST]\nNewLineToCR=1\nSystemVersion=7.0.1\n");
+    expect_script("retired-newline.ini", "APPL.TEST", "SystemVersion=7.0.1;\n");
     script = tmpfile();
     assert(script);
     fputs("SystemVersion=7.1.1\n", script);
