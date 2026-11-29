@@ -872,18 +872,17 @@ int config_prefs_remove_startup(const char* path)
     return config_prefs_set_many(path, "ROMAW", keys, values, 2);
 }
 
-static const char* const scalar_keys[] = {"Comments",         "WindowName",   "DongleFamily", "PrinterName",
-                                          "PrinterTypeLabel", "Win32Token",   "MacCDROM",     "SystemVersion",
-                                          "PrVers",           "SysZone",      "ApplZone",     "BitsPerPixel",
-                                          "RefreshNumber",    "Delay",        "AppleChar",    "RightButtonModifier",
-                                          "CacheProblems",    "DisplayScale", "PreferM68K", "SysEnvironsProcessor"};
-static const char* const pair_keys[] = {"ScreenLocation", "ScreenSize", "MacSize"};
+static const char* const scalar_keys[] = {"Comments", "WindowName", "DongleFamily", "SystemVersion", "PrVers",
+                                         "SysZone", "ApplZone", "BitsPerPixel", "RefreshNumber", "Delay",
+                                         "AppleChar", "RightButtonModifier", "DisplayScale", "PreferM68K",
+                                         "SysEnvironsProcessor"};
+static const char* const pair_keys[] = {"ScreenSize", "MacSize"};
 static const char* const flag_keys[] = {
-    "Accelerated",      "BlitAtTrapEnd", "BlitInOSEvent",    "BlitOften",    "CloseIsQuit",    "Debug",
-    "DirectDiskAccess", "DirtyVariant",  "DisposHandleHack", "FlushOften",   "NoClock",
-    "NoLower",          "NoPrefPanel",   "NoSuspend",        "NoWarn32",     "PretendAlias",
-    "PretendEdition",   "PretendHelp",   "PretendScript",    "PretendSound", "PrintingHack",   "RectScreen",
-    "Refresh",          "SoundOff",      "StripAddress", "TextDisableHack"};
+    "BlitAtTrapEnd", "BlitInOSEvent", "BlitOften", "CloseIsQuit", "Debug", "DirectDiskAccess",
+    "DisposHandleHack", "FlushOften", "NoClock", "NoPrefPanel", "NoSuspend", "NoWarn32", "PretendAlias",
+    "PretendEdition", "PretendHelp", "PretendScript", "RectScreen", "Refresh", "StripAddress", "TextDisableHack"};
+static const char* const retired_flags[] = {
+    "Accelerated", "DirtyVariant", "NoLower", "PretendSound", "PrintingHack", "SoundOff"};
 
 static const char* const boolean_keys[] = {"StickyMenus", "ForwardDelete", "AutoRefresh", "SubstituteFonts"};
 
@@ -941,6 +940,8 @@ static int natural_key(const char* line, size_t n, size_t* equals, size_t* key_l
         return 8;
     if (KEY_IN(line, k, flag_keys))
         return 3;
+    if (KEY_IN(line, k, retired_flags))
+        return 9;
     if (k == 7 && !strncasecmp(line, "Options", k))
         return 5;
     if (k == 10 && !strncasecmp(line, "Rule", 4)) {
@@ -978,6 +979,8 @@ int config_prefs_validate_line(const char* line)
 {
     size_t length = strlen(line), equals, key;
     int kind = natural_key(line, length, &equals, &key);
+    if (kind == 9)
+        return 0;
     if (!kind) {
         const char* e = strchr(line, '=');
         if (!e)
@@ -1038,8 +1041,7 @@ int config_prefs_validate_line(const char* line)
         long a = strtol(pair, &end, 10);
         if (end == pair || errno)
             return 0;
-        int location = (key == 8 && !strncasecmp(line, "Location", key)) ||
-                       (key == 14 && !strncasecmp(line, "ScreenLocation", key));
+        int location = key == 8 && !strncasecmp(line, "Location", key);
         char separator = key == 4 && !strncasecmp(line, "Size", key) ? 'x' : ',';
         while (*end == ' ' || *end == '\t')
             ++end;
@@ -1117,8 +1119,7 @@ int config_prefs_validate_line(const char* line)
                (number == 0 || number == 68000 || number == 68020 || number == 68030 || number == 68040);
     }
     if (kind == 1) {
-        static const char* const text_keys[] = {"Comments", "WindowName", "PrinterName", "PrinterTypeLabel",
-                                                "Win32Token"};
+        static const char* const text_keys[] = {"Comments", "WindowName"};
         if (KEY_IN(line, key, text_keys))
             return n >= 2 && value[0] == '"' && value[n - 1] == '"';
         if (!(key == 13 && !strncasecmp(line, "SystemVersion", key)) &&
@@ -1139,12 +1140,12 @@ int config_prefs_validate_line(const char* line)
 
 const char* config_prefs_parameter_help(void)
 {
-    return "Text (quoted): Comments, WindowName, PrinterName, PrinterTypeLabel, Win32Token.\n"
-           "Numbers: BitsPerPixel, RefreshNumber, Delay, AppleChar, CacheProblems, DongleFamily, MacCDROM, RightButtonModifier.\n"
+    return "Text (quoted): Comments, WindowName, DongleFamily.\n"
+           "Numbers: BitsPerPixel, RefreshNumber, Delay, AppleChar, RightButtonModifier.\n"
            "Versions: SystemVersion, PrVers (for example 7.1.1). Memory: SysZone, ApplZone (bytes or k/m suffix).\n"
            "SysEnvironsProcessor: 0 (default), 68000, 68020, 68030 or 68040. Changes the reported processor only.\n"
-           "Coordinates: ScreenLocation=x,y; ScreenSize=w,h; MacSize=w,h. Host window: Size=WxH; Location=x,y. DisplayScale=100 (percent, 25..1600; 150 means 1.5x).\n"
-           "Flags (0/1): Accelerated, BlitAtTrapEnd, BlitInOSEvent, BlitOften, CloseIsQuit, Debug, DirectDiskAccess, DirtyVariant, DisposHandleHack, FlushOften, NoClock, NoLower, NoPrefPanel, NoSuspend, NoWarn32, PretendAlias, PretendEdition, PretendHelp, PretendScript, PrintingHack, RectScreen, Refresh, StripAddress, TextDisableHack.\n"
+           "Coordinates: ScreenSize=w,h; MacSize=w,h. Host window: Size=WxH; Location=x,y. DisplayScale=100 (percent, 25..1600; 150 means 1.5x).\n"
+           "Flags (0/1): BlitAtTrapEnd, BlitInOSEvent, BlitOften, CloseIsQuit, Debug, DirectDiskAccess, DisposHandleHack, FlushOften, NoClock, NoPrefPanel, NoSuspend, NoWarn32, PretendAlias, PretendEdition, PretendHelp, PretendScript, RectScreen, Refresh, StripAddress, TextDisableHack.\n"
            "Advanced: Gestalt('fs  ')={0,1}; and Rule000000=Version(...){...};. Use the same syntax as ROMAW.prefs. Existing window geometry and other application sections are retained.";
 }
 
@@ -1156,7 +1157,7 @@ static int config_key(const char* line, size_t length)
         return 1; /* Drop the retired setting when saving older profiles. */
     int kind = natural_key(line, length, &equals, &key);
     /* The legacy panel cannot edit Gestalt or SysEnvirons overrides. */
-    return kind && kind != 6 && !matches_key(line, length, "SysEnvironsProcessor", &equals);
+    return kind && kind != 6 && kind != 9 && !matches_key(line, length, "SysEnvironsProcessor", &equals);
 }
 
 static int app_config_key(const char* line, size_t length, int fat)
@@ -1194,6 +1195,15 @@ FILE* config_prefs_open(const char* path, const char* section)
         else if (active) {
             size_t e, k;
             int kind = natural_key(line, n, &e, &k);
+            if (kind == 9) {
+                /* Older sections reset inheritance at their first flag, even
+                   if that flag no longer affects the runtime. */
+                if (!flags++)
+                    fputs("Options={};\n", script);
+                format = 1;
+                offset = next;
+                continue;
+            }
             if (kind) {
                 const char* value = line + e + 1;
                 size_t v = n - e - 1;
@@ -1259,7 +1269,7 @@ static int write_settings(FILE* output, const char* settings, size_t length, int
         size_t n = end - offset, e, k;
         int kind = mode >= 2 ? app_config_key(line, n, mode == 3)
                  : mode ? natural_key(line, n, &e, &k) : ini_key(line, n);
-        if (n && !kind && !(n >= 2 && line[0] == '/' && line[1] == '/'))
+        if (kind == 9 || (n && !kind && !(n >= 2 && line[0] == '/' && line[1] == '/')))
             return 0;
         if (mode == 1 && kind && n - e - 1 == 1 && line[e + 1] == '0' && (KEY_IN(line, k, default_zero_keys))) {
             offset = next;

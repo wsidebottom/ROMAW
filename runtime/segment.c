@@ -80,7 +80,6 @@ typedef finderinfo* finderinfoptr;
 MAKE_HIDDEN(finderinfoptr);
 typedef HIDDEN_finderinfoptr* finderinfohand;
 
-PUBLIC int ROMlib_cacheheuristic = FALSE;
 
 A0(PUBLIC, void, flushcache)
 {

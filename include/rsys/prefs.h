@@ -26,7 +26,6 @@ typedef enum {
 
 extern WriteWhenType ROMlib_when;
 extern const int ROMlib_PretendSound;
-extern int ROMlib_cacheheuristic;
 extern int ROMlib_clock;
 extern int ROMlib_directdiskaccess;
 extern int ROMlib_flushoften;

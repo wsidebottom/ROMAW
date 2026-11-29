@@ -55,7 +55,6 @@
 #include "rsys/launch.h"
 #include "carbonlib/include/carbonlib.h"
 
-PUBLIC BOOLEAN ROMlib_dirtyvariant = FALSE;
 
 boolean_t system_file_version_skew_p;
 

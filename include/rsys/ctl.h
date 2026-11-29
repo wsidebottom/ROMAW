@@ -208,7 +208,6 @@ extern int32 C_cdef1008(int16 var, ControlHandle ctl, int16 mess, int32 param);
 
 #define VAR(w) (GetCVariant((w)))
 
-extern BOOLEAN ROMlib_dirtyvariant;
 
 extern void sb_ctl_init(void);
 

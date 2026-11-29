@@ -53,7 +53,6 @@ typedef pascal void (*draghookp)(void);
 
 #define var(w) (GetWVariant((w)))
 
-extern BOOLEAN ROMlib_dirtyvariant;
 
 typedef pascal LONGINT (*windprocp)(INTEGER var, WindowPtr wind, INTEGER mess, LONGINT param);
 MAKE_HIDDEN(windprocp);

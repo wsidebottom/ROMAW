@@ -27,7 +27,7 @@ int32 ROMlib_options;
 int ROMlib_delay, ROMlib_AppleChar, ROMlib_right_button_modifier;
 int ROMlib_noclock;
 int ROMlib_directdiskaccess, ROMlib_nowarn32, ROMlib_flushoften;
-int ROMlib_fontsubstitution, ROMlib_cacheheuristic;
+int ROMlib_fontsubstitution;
 int ROMlib_pretend_help, ROMlib_pretend_edition, ROMlib_pretend_script, ROMlib_pretend_alias;
 int ROMlib_refresh, ROMlib_desired_bpp = 8;
 int ROMlib_prefer_m68k;
@@ -98,12 +98,10 @@ OSErr C_SetDepth(GDHandle device, INTEGER depth, INTEGER flags, INTEGER flags2)
     return noErr;
 }
 
-char *ROMlib_WindowName, *ROMlib_new_printer_name, *ROMlib_new_label;
+char *ROMlib_WindowName;
 uint32 ROMlib_PrDrvrVers = 70;
-BOOLEAN ROMlib_dirtyvariant;
 pair_t ROMlib_ScreenSize = {INITIALPAIRVALUE, INITIALPAIRVALUE};
 pair_t ROMlib_MacSize = {INITIALPAIRVALUE, INITIALPAIRVALUE};
-pair_t ROMlib_ScreenLocation = {INITIALPAIRVALUE, INITIALPAIRVALUE};
 
 int main(void)
 {
@@ -113,8 +111,7 @@ int main(void)
     assert(!ROMlib_preferences_boolean_overridden(&ROMlib_forward_del_p));
     ROMlib_preferences_set_cli_overrides(0);
     ROMlib_extra_preferences prefs;
-    const int32 legacy_options =
-        ROMLIB_DIRTY_VARIANT_BIT | ROMLIB_TEXT_DISABLE_BIT | ROMLIB_NOLOWER_BIT | ROMLIB_PRINTING_HACK_BIT;
+    const int32 legacy_options = ROMLIB_TEXT_DISABLE_BIT;
     ROMlib_offset = (uintptr_t)lowmem;
     pair_t pair;
     long number;
@@ -170,9 +167,6 @@ int main(void)
     strcpy(prefs.fields[2], "20");
     strcpy(prefs.fields[3], "0x100");
     strcpy(prefs.fields[4], "800,600");
-    strcpy(prefs.fields[6], "-50,20");
-    strcpy(prefs.fields[7], "Printer name");
-    strcpy(prefs.fields[8], "Printer \"label\"");
     strcpy(prefs.fields[9], "7.1");
     strcpy(prefs.fields[10], "8m");
     strcpy(prefs.fields[11], "16m");
@@ -182,27 +176,25 @@ int main(void)
     assert(ROMlib_prefer_m68k == 1);
     assert(ROMlib_display_scale == 150);
     assert(ROMlib_config_syszone_size == 8 * 1024 * 1024 && ROMlib_config_applzone_size == 16 * 1024 * 1024);
-    assert(ROMlib_options == prefs.flags && ROMlib_dirtyvariant);
+    assert(ROMlib_options == prefs.flags);
     assert(!strcmp(ROMlib_WindowName, "Changed title") && ROMlib_delay == 12);
     assert(ROMlib_AppleChar == 20 && ROMlib_right_button_modifier == 256);
     assert(ROMlib_ScreenSize.first == 800 && ROMlib_ScreenSize.second == 600);
-    assert(ROMlib_ScreenLocation.first == -50 && ROMlib_PrDrvrVers == 71);
+    assert(ROMlib_PrDrvrVers == 71);
     file = tmpfile();
     assert(file);
     ROMlib_extra_preferences_save(file);
     rewind(file);
     text[fread(text, 1, sizeof text - 1, file)] = 0;
     fclose(file);
-    for (i = 0; i < 11; ++i) {
+    for (i = 0; i < editable_option_count + 1; ++i) {
         char* found = strstr(text, extra_options[i].name);
         assert(found && !strstr(found + strlen(extra_options[i].name), extra_options[i].name));
     }
-    assert(strstr(text, "ScreenSize=800,600") && strstr(text, "PrinterName=\"Printer name\"") &&
-           strstr(text, "PrinterTypeLabel=\"Printer 'label'\"") && strstr(text, "PrVers=7.1"));
+    assert(strstr(text, "ScreenSize=800,600") && strstr(text, "PrVers=7.1"));
     assert(strstr(text, "SysZone=8388608") && strstr(text, "ApplZone=16777216"));
     assert(strstr(text, "DisplayScale=150"));
     assert(strstr(text, "PreferM68K=1"));
-    assert(!strcmp(ROMlib_new_label, "Printer \"label\""));
     char profile_path[L_tmpnam];
     assert(tmpnam(profile_path));
     assert(config_prefs_set(profile_path, "Defaults", "SysZone", "8m"));
@@ -228,8 +220,6 @@ int main(void)
     assert(!strcmp(text, "\"Unrelated\""));
     assert(!remove(profile_path));
     free(ROMlib_WindowName);
-    free(ROMlib_new_printer_name);
-    free(ROMlib_new_label);
     puts("ECF preferences: bounded fields, atomic validation, option persistence and unchanged long strings passed");
     return 0;
 }

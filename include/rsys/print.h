@@ -221,13 +221,9 @@ extern void update_printing_globals(void);
 extern void disable_stdtext(void);
 extern void enable_stdtext(void);
 
-extern char* ROMlib_win32_token;
-#define WIN32_TOKEN (ROMlib_win32_token ? ROMlib_win32_token : "Win32")
 
 extern uint32 ROMlib_PrDrvrVers;
 
-extern char* ROMlib_new_printer_name;
-extern char* ROMlib_new_label;
 
 extern void ROMlib_rotatebegin(LONGINT flippage, LONGINT angle);
 extern void ROMlib_rotatecenter(double yoffset, double xoffset);

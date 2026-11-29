@@ -241,15 +241,13 @@ int saveprefvalues(char* savefilename, LONGINT locationx, LONGINT locationy)
 {
     int retval;
     FILE* fp;
+    (void)locationx;
+    (void)locationy;
 
     if ((fp = tmpfile())) {
         ROMlib_preferences_write_string(fp, "Comments", ROMlib_Comments);
         ROMlib_preferences_write_string(fp, "WindowName", ROMlib_WindowName);
         fprintf(fp, "BitsPerPixel=%d\n", PIXMAP_PIXEL_SIZE(GD_PMAP(MR(MainDevice))));
-
-        fprintf(fp, "ScreenLocation=%ld,%ld\n",
-                (long)(ROMlib_ScreenLocation.first != INITIALPAIRVALUE ? ROMlib_ScreenLocation.first : locationx),
-                (long)(ROMlib_ScreenLocation.first != INITIALPAIRVALUE ? ROMlib_ScreenLocation.second : locationy));
 
         fprintf(fp, "SystemVersion=%s\n", C_STRING_FROM_SYSTEM_VERSION());
         fprintf(fp, "RefreshNumber=%d\n", ROMlib_refresh);

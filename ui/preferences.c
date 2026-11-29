@@ -92,12 +92,8 @@ static const struct {
     {"NoPrefPanel", "Disable Preferences after closing", ROMLIB_NOPREFS_BIT},
     {"Debug", "Application debug option", ROMLIB_DEBUG_BIT},
     /* Accepted legacy options without additional live controls. Preserve them. */
-    {"DirtyVariant", NULL, ROMLIB_DIRTY_VARIANT_BIT},
     {"TextDisableHack", NULL, ROMLIB_TEXT_DISABLE_BIT},
-    {"NoLower", NULL, ROMLIB_NOLOWER_BIT},
-    {"PrintingHack", NULL, ROMLIB_PRINTING_HACK_BIT},
     {"NoClock", NULL, ROMLIB_NOCLOCK_BIT},
-    {"Accelerated", NULL, ROMLIB_ACCELERATED_BIT},
 };
 
 enum { editable_option_count = 7 };
@@ -130,10 +126,6 @@ static char** string_field(unsigned field)
     switch (field) {
     case 0:
         return &ROMlib_WindowName;
-    case 7:
-        return &ROMlib_new_printer_name;
-    case 8:
-        return &ROMlib_new_label;
     case 14:
         return &ROMlib_Comments;
     default:
@@ -215,7 +207,7 @@ int ROMlib_extra_preferences_valid(ROMlib_extra_preferences* prefs, unsigned* ba
             if (!ROMlib_scale_parse(prefs->fields[i], &percent))
                 return FALSE;
         }
-        else if (i >= 4 && i <= 6) {
+        else if (i >= 4 && i <= 5) {
             if (!parse_pair(prefs->fields[i], i, &pair))
                 return FALSE;
         }
@@ -266,8 +258,8 @@ void ROMlib_extra_preferences_init(ROMlib_extra_preferences* prefs)
     snprintf(prefs->fields[1], 256, "%d", ROMlib_delay);
     snprintf(prefs->fields[2], 256, "%d", ROMlib_AppleChar);
     snprintf(prefs->fields[3], 256, "%d", ROMlib_right_button_modifier);
-    for (i = 4; i <= 6; ++i) {
-        pair_t* pair = i == 4 ? &ROMlib_ScreenSize : i == 5 ? &ROMlib_MacSize : &ROMlib_ScreenLocation;
+    for (i = 4; i <= 5; ++i) {
+        pair_t* pair = i == 4 ? &ROMlib_ScreenSize : &ROMlib_MacSize;
         if (pair->first != INITIALPAIRVALUE)
             snprintf(prefs->fields[i], 256, "%ld,%ld", (long)pair->first, (long)pair->second);
     }
@@ -457,7 +449,7 @@ int ROMlib_extra_preferences_apply(ROMlib_extra_preferences* prefs)
                 goto fail;
             numbers[i] = percent;
         }
-        else if (i >= 4 && i <= 6) {
+        else if (i >= 4 && i <= 5) {
             if (!parse_pair(prefs->fields[i], i, &pairs[i - 4]))
                 goto fail;
         }
@@ -485,7 +477,6 @@ int ROMlib_extra_preferences_apply(ROMlib_extra_preferences* prefs)
     for (i = 0; i < NELEM(live_checks); ++i)
         *live_checks[i].value = !!(prefs->checks & (1u << i));
     ROMlib_clockonoff(!ROMlib_noclock);
-    ROMlib_dirtyvariant = !!(ROMlib_options & ROMLIB_DIRTY_VARIANT_BIT);
     for (i = 0; i < NELEM(prefs->fields); ++i) {
         if (!strcmp(prefs->fields[i], prefs->original[i]))
             continue;
@@ -509,9 +500,6 @@ int ROMlib_extra_preferences_apply(ROMlib_extra_preferences* prefs)
                 break;
             case 5:
                 ROMlib_MacSize = pairs[1];
-                break;
-            case 6:
-                ROMlib_ScreenLocation = pairs[2];
                 break;
             case 12:
                 ROMlib_set_system_version(numbers[i]);
@@ -582,8 +570,6 @@ void ROMlib_extra_preferences_save(FILE* file)
         fprintf(file, "SysZone=%d\n", ROMlib_config_syszone_size);
     if (ROMlib_config_applzone_size >= 0)
         fprintf(file, "ApplZone=%d\n", ROMlib_config_applzone_size);
-    ROMlib_preferences_write_string(file, "PrinterName", ROMlib_new_printer_name);
-    ROMlib_preferences_write_string(file, "PrinterTypeLabel", ROMlib_new_label);
 }
 
 const char* ROMlib_preferences_field_label(unsigned field)

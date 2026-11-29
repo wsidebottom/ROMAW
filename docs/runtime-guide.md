@@ -309,6 +309,10 @@ Gestalt(0x00667320)={0,1};. Saving the configuration dialog preserves these
 hand-written Gestalt entries. These remain in execution order with ordinary
 assignments.
 
+Older flag keys such as `SoundOff` and `Accelerated` still mark where a
+section starts a fresh flag list. If you remove the first such line from an
+older profile, put `Options=0` in its place to preserve the reset.
+
 The configuration dialog's Save button writes these keys directly to the shared
 application section while preserving window geometry and unrelated sections.
 Command-line memory options continue to override saved heap sizes.

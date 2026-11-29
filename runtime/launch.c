@@ -210,10 +210,6 @@ PRIVATE void ParseConfigFile(StringPtr exefname, OSType creator, OSType file_typ
             ROMlib_WriteWhen(WriteInBltrgn);
         if (ROMlib_options & ROMLIB_REFRESH_BIT)
             ROMlib_refresh = 10;
-        if (ROMlib_options & ROMLIB_DIRTY_VARIANT_BIT)
-            ROMlib_dirtyvariant = TRUE;
-        else
-            ROMlib_dirtyvariant = FALSE;
         if (ROMlib_options & ROMLIB_DIRECTDISKACCESS_BIT)
             ROMlib_directdiskaccess = TRUE;
         else

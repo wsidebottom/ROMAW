@@ -39,16 +39,11 @@
 static long yylex( void );
 static void freestring( char *string );
 char validblock = 1;
-char *ROMlib_win32_token = 0;
 char *ROMlib_WindowName = 0;
 char *ROMlib_DongleFamily = 0;
 char *ROMlib_Comments = 0;
-char *ROMlib_new_printer_name = 0;
-char *ROMlib_new_label = 0;
-static char *ROMlib_mac_cdrom;
 pair_t ROMlib_ScreenSize = { INITIALPAIRVALUE, INITIALPAIRVALUE };
 pair_t ROMlib_MacSize = { INITIALPAIRVALUE, INITIALPAIRVALUE };
-pair_t ROMlib_ScreenLocation = { INITIALPAIRVALUE, INITIALPAIRVALUE };
 unsigned short crcval;
 int ROMlib_AppleChar = 0;
 int ROMlib_display_scale = 100;
@@ -132,6 +127,11 @@ assignment:	stringassignment
               *$1 = $3;
           } }
 	| flagassignment
+	| PRINTERNAME '=' STRINGCONSTANT ';' { freestring($3); }
+	| PRINTERTYPELABEL '=' STRINGCONSTANT ';' { freestring($3); }
+	| WIN32TOKEN '=' STRINGCONSTANT ';' { freestring($3); }
+	| MACCDROM '=' STRINGCONSTANT ';' { freestring($3); }
+	| SCREENLOCATION '=' '{' number ',' number '}' ';'
 	| arrayassignment
 	| optionsassignment
 	| numerassignment
@@ -286,16 +286,6 @@ stringvar:	WINDOWNAME
 	{ $$ = &ROMlib_Comments; }
 	| DONGLEFAMILY
 	{ $$ = &ROMlib_DongleFamily; }
-	| PRINTERNAME
-	{ $$ = &ROMlib_new_printer_name; }
-	| PRINTERTYPELABEL
-	{ $$ = &ROMlib_new_label; }
-	| WIN32TOKEN
-	{ $$ = &ROMlib_win32_token; }
-	| MACCDROM
-	{ $$ = &ROMlib_mac_cdrom;
-          warning_unexpected ("MacCDROM no longer supported "
-			      "in configuration files"); }
 	;
 
 booleanvar: STICKY_MENUS { $$ = &ROMlib_sticky_menus_p; }
@@ -385,8 +375,6 @@ gestalt_entry:	GESTALT '(' CHAR4CONSTANT ')'
 
 pairvar:	SCREENSIZE
 	{ $$ = &ROMlib_ScreenSize; }
-	| SCREENLOCATION
-	{ $$ = &ROMlib_ScreenLocation; }
 	| MACSIZE
 	{ $$ = &ROMlib_MacSize; }
 	;
@@ -425,7 +413,7 @@ struct namevaluestr {
   { "ForwardDelete", FORWARD_DELETE, 0 },
   { "StickyMenus", STICKY_MENUS, 0 },
   { "SubstituteFonts", SUBSTITUTE_FONTS, 0 },
-  { "Accelerated",	OPTIONSCONSTANT,	ROMLIB_ACCELERATED_BIT },
+  { "Accelerated",	OPTIONSCONSTANT,	0 },
   { "AppleChar",	APPLECHAR,              0 },
   { "ApplZone", APPLZONE, 0 },
   { "BitsPerPixel",	BITSNUMBER,		0 },
@@ -440,7 +428,7 @@ struct namevaluestr {
   { "Debug",		OPTIONSCONSTANT,	ROMLIB_DEBUG_BIT },
   { "Delay",		RDELAY,			0 },
   { "DirectDiskAccess",	OPTIONSCONSTANT,	ROMLIB_DIRECTDISKACCESS_BIT },
-  { "DirtyVariant",	OPTIONSCONSTANT,	ROMLIB_DIRTY_VARIANT_BIT },
+  { "DirtyVariant",	OPTIONSCONSTANT,	0 },
   { "DisposHandleHack", OPTIONSCONSTANT,        ROMLIB_DISPOSHANDLE_HACK_BIT },
   { "DongleFamily",	DONGLEFAMILY,		0 },
   { "FlushOften",	OPTIONSCONSTANT,	ROMLIB_FLUSHOFTEN_BIT },
@@ -449,7 +437,7 @@ struct namevaluestr {
   { "MacSize",		MACSIZE,		0 },
   { "NewLineToCR",	OPTIONSCONSTANT,	0 }, /* Accepted in legacy rules. */
   { "NoClock",		OPTIONSCONSTANT,	ROMLIB_NOCLOCK_BIT },
-  { "NoLower",		OPTIONSCONSTANT,	ROMLIB_NOLOWER_BIT },
+  { "NoLower",		OPTIONSCONSTANT,	0 },
   { "NoPrefPanel",	OPTIONSCONSTANT,	ROMLIB_NOPREFS_BIT },
   { "NoSuspend",	OPTIONSCONSTANT,	ROMLIB_NOSUSPEND_BIT },
   { "NoWarn32",		OPTIONSCONSTANT,	ROMLIB_NOWARN32_BIT },
@@ -460,10 +448,10 @@ struct namevaluestr {
   { "PretendEdition",	OPTIONSCONSTANT,	ROMLIB_PRETEND_EDITION_BIT },
   { "PretendHelp",	OPTIONSCONSTANT,	ROMLIB_PRETEND_HELP_BIT },
   { "PretendScript",	OPTIONSCONSTANT,	ROMLIB_PRETEND_SCRIPT_BIT },
-  { "PretendSound",	OPTIONSCONSTANT,	ROMLIB_PRETENDSOUND_BIT },
+  { "PretendSound",	OPTIONSCONSTANT,	0 },
   { "PrinterName",      PRINTERNAME,            0, },
   { "PrinterTypeLabel", PRINTERTYPELABEL,       0, },
-  { "PrintingHack",	OPTIONSCONSTANT,	ROMLIB_PRINTING_HACK_BIT },
+  { "PrintingHack",	OPTIONSCONSTANT,	0 },
   { "PrVers",		PRVERSION,		0, },
   { "RectScreen",	OPTIONSCONSTANT,	ROMLIB_RECT_SCREEN_BIT },
   { "Refresh",		OPTIONSCONSTANT,	ROMLIB_REFRESH_BIT },
@@ -471,7 +459,7 @@ struct namevaluestr {
   { "RightButtonModifier", RIGHT_BUTTON_MODIFIER, 0 },
   { "ScreenLocation",	SCREENLOCATION,		0 },
   { "ScreenSize",	SCREENSIZE,		0 },
-  { "SoundOff",		OPTIONSCONSTANT,	ROMLIB_SOUNDOFF_BIT },
+  { "SoundOff",		OPTIONSCONSTANT,	0 },
   { "SoundOn",		OPTIONSCONSTANT,	0 }, /* Accepted in legacy rules. */
   { "StripAddress",	OPTIONSCONSTANT,	ROMLIB_STRIPADDRESSHACK_BIT },
   { "SystemVersion",	SYSTEMVERSION,          0 },
