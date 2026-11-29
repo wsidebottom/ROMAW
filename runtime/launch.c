@@ -265,6 +265,10 @@ PRIVATE void ParseConfigFile(StringPtr exefname, OSType creator, OSType file_typ
         ROMlib_WindowName = x; \
     } while (0)
 
+#elif defined(_WIN32)
+
+#define SetTitle(x) ROMlib_SetTitle(x)
+
 #else
 
 #define SetTitle(x)                     \
@@ -740,7 +744,8 @@ PRIVATE void launchchain(StringPtr fName, INTEGER vRefNum, BOOLEAN resetmemory, 
     fflush(stderr);
     fprintf(stderr, "trace: launchchain ParseConfig app begin\n");
     fflush(stderr);
-    ParseConfigFile(ename, err == noErr ? CL(finfo.fdCreator) : 0, err == noErr ? CL(finfo.fdType) : TICK("APPL"));
+    ParseConfigFile(ROMlib_exefname, err == noErr ? CL(finfo.fdCreator) : 0,
+                    err == noErr ? CL(finfo.fdType) : TICK("APPL"));
     if (ROMlib_display_scale_override)
         ROMlib_display_scale = ROMlib_display_scale_override;
     ROMlib_ecf_apply_startup_profile();

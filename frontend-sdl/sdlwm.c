@@ -5,7 +5,7 @@
 
   Classes:   None.
 
-  Functions: ROMlib_FreeTitle, ROMlib_GetTitle, ROMlib_SetTitle, ROMlib_sdl_apply_application_icon,
+  Functions: ROMlib_FreeTitle, ROMlib_GetTitle, ROMlib_SetTitle, ROMlib_sdl_apply_application_icon, ROMlib_sdl_apply_title,
              ROMlib_sdl_apply_window_position, ROMlib_sdl_queue_window_position, ROMlib_sdl_refresh_cursor,
              ROMlib_sdl_save_window_position, ROMlib_sdl_set_application_icon, host_set_cursor, host_set_cursor_visible
 
@@ -20,11 +20,13 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
 #include "SDL/SDL.h"
 #include "windowprefs.h"
 #include "sdlevents.h"
+#include "syswm_map.h"
 #include "rsys/displayscale.h"
 
 #if defined(_WIN32)
@@ -34,6 +36,43 @@
 static HICON application_icon;
 static HICON application_small_icon;
 static WCHAR application_id[64];
+static const WCHAR title_proc_property[] = L"ROMAWUnicodeTitleProc";
+
+static LRESULT CALLBACK unicode_title_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+    WNDPROC previous = (WNDPROC)GetPropW(window, title_proc_property);
+    if (!previous || message == WM_SETTEXT || message == WM_GETTEXT || message == WM_GETTEXTLENGTH)
+        return DefWindowProcW(window, message, wparam, lparam);
+    const LRESULT result = CallWindowProcW(previous, window, message, wparam, lparam);
+    if (message == WM_NCDESTROY)
+        RemovePropW(window, title_proc_property);
+    return result;
+}
+
+void ROMlib_sdl_apply_title(void)
+{
+    SDL_SysWMinfo info;
+    SDL_VERSION(&info.version);
+    char* title = NULL;
+    SDL_WM_GetCaption(&title, NULL);
+    if (!title || SDL_GetWMInfo(&info) <= 0)
+        return;
+
+    /* SDL 1.2 creates an ANSI window and converts its caption through ACP.
+       Keep the title messages Unicode while leaving SDL in charge of input. */
+    if (!IsWindowUnicode(info.window) && !GetPropW(info.window, title_proc_property)) {
+        WNDPROC previous = (WNDPROC)GetWindowLongPtrW(info.window, GWLP_WNDPROC);
+        if (previous && SetPropW(info.window, title_proc_property, (HANDLE)previous) &&
+            !SetWindowLongPtrW(info.window, GWLP_WNDPROC, (LONG_PTR)unicode_title_proc))
+            RemovePropW(info.window, title_proc_property);
+    }
+
+    int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, title, -1, NULL, 0);
+    WCHAR* wide = count ? malloc((size_t)count * sizeof(*wide)) : NULL;
+    if (wide && MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, title, -1, wide, count))
+        SetWindowTextW(info.window, wide);
+    free(wide);
+}
 
 void ROMlib_sdl_apply_application_icon(void)
 {
@@ -144,7 +183,24 @@ int host_cursor_depth = 1;
 
 void ROMlib_SetTitle(char* title)
 {
+#if defined(_WIN32)
+    int count = MultiByteToWideChar(10000, 0, title, -1, NULL, 0);
+    WCHAR* wide = count ? malloc((size_t)count * sizeof(*wide)) : NULL;
+    if (!wide)
+        return;
+    if (MultiByteToWideChar(10000, 0, title, -1, wide, count)) {
+        int bytes = WideCharToMultiByte(CP_UTF8, 0, wide, -1, NULL, 0, NULL, NULL);
+        char* utf8 = bytes ? malloc(bytes) : NULL;
+        if (utf8 && WideCharToMultiByte(CP_UTF8, 0, wide, -1, utf8, bytes, NULL, NULL)) {
+            SDL_WM_SetCaption(utf8, utf8);
+            ROMlib_sdl_apply_title();
+        }
+        free(utf8);
+    }
+    free(wide);
+#else
     SDL_WM_SetCaption(title, title);
+#endif
 }
 
 char* ROMlib_GetTitle(void)

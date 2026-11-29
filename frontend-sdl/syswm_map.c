@@ -187,6 +187,7 @@ PUBLIC int sdl_syswm_init(void)
         {
             extern void ROMlib_sdl_apply_application_icon(void);
             ROMlib_sdl_apply_application_icon();
+            ROMlib_sdl_apply_title();
         }
 
         retval = 0;
