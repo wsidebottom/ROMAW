@@ -12,8 +12,12 @@ login uses no encryption, and AFP file traffic is unencrypted.
 Account mounts stay in the current ROMAW process. The shared mount profile
 contains guest mounts only.
 
-ROMAW negotiates AFP 3.1 through 3.4 and mounts volumes read-only. Account
-login selects the strongest supported method advertised by the server in this
+ROMAW negotiates AFP 3.1 through 3.4. It honors server volume locks and access
+permissions. The File Manager supports creating, renaming and deleting files
+or folders, updating Finder metadata, and writing and resizing both forks.
+Finder opens file copies locally.
+
+Account login selects the strongest supported method advertised by the server in this
 order: SRP, DHX2, DHCAST128, 2-Way Randnum, and Randnum. The Windows build
 uses OpenSSL 3 for these password exchanges. If the staging script cannot find
 that DLL in its usual prefixes, set OPENSSL_WINDOWS_PREFIX to the Windows

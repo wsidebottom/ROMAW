@@ -122,7 +122,7 @@ the password protection method available for account sign-in.
 ![AFP login for STORAGE-PROXY showing Guest and Registered User options and DHX2 password protection](docs/screenshots/afp-login.png)
 
 A mounted volume appears on the Finder desktop. Double-click it or select it
-in Chooser and click **Open** to browse its files. AFP mounts are read-only.
+in Chooser and click **Open** to browse its files. AFP shares allow writes where the server grants permission.
 When Finder opens a file from the share, it uses a local copy and preserves the
 Macintosh resource fork and Finder metadata. Guest mounts are visible to other
 ROMAW processes using the same profile. Account mounts stay in the process

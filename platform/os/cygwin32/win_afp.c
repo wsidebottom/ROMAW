@@ -6,8 +6,9 @@
   Classes:   None.
 
   Functions: romaw_afp_server_login_info, romaw_afp_connect, romaw_afp_connect_account, romaw_afp_guest_session, romaw_afp_connected, romaw_afp_close, romaw_afp_command,
-             romaw_afp_open_volume, romaw_afp_close_volume, romaw_afp_list_volumes,
-             romaw_afp_enumerate, romaw_afp_lookup, romaw_afp_open_read_fork, romaw_afp_read_fork, romaw_afp_close_fork.
+             romaw_afp_open_volume, romaw_afp_open_volume_attributes, romaw_afp_close_volume, romaw_afp_list_volumes,
+             romaw_afp_enumerate, romaw_afp_lookup, romaw_afp_open_read_fork, romaw_afp_open_fork, romaw_afp_read_fork, romaw_afp_write_fork, romaw_afp_set_fork_size,
+             romaw_afp_set_finder_info, romaw_afp_change_catalog, romaw_afp_close_fork.
 
   Origin:    ROMAW implementation of AFP and the Data Stream Interface.
 
@@ -64,10 +65,12 @@ static int transfer(SOCKET socket, void* buffer, unsigned size, int writing, ULO
 }
 
 static int send_frame(romaw_afp_session* session, unsigned flags, unsigned command, uint16_t id, const void* data,
-                      unsigned size, ULONGLONG deadline)
+                      unsigned size, unsigned data_offset, ULONGLONG deadline)
 {
     unsigned char head[16] = {flags, command};
     put16(head + 2, id);
+    put16(head + 4, data_offset >> 16);
+    put16(head + 6, data_offset);
     put16(head + 8, size >> 16);
     put16(head + 10, size);
     return transfer(session->socket, head, sizeof head, 1, deadline) &&
@@ -82,7 +85,7 @@ static int32_t exchange(romaw_afp_session* session, unsigned command, const void
         return ROMAW_AFP_TRANSPORT_ERROR;
     ULONGLONG deadline = GetTickCount64() + 5000;
     uint16_t id = ++session->next_id;
-    if (!send_frame(session, 0, command, id, request, request_size, deadline))
+    if (!send_frame(session, 0, command, id, request, request_size, command == 6 ? 12 : 0, deadline))
         goto failed;
     for (unsigned i = 0; i < 64; ++i) {
         unsigned char head[16], attention[2];
@@ -91,7 +94,7 @@ static int32_t exchange(romaw_afp_session* session, unsigned command, const void
         uint32_t size = get32(head + 8);
         uint16_t peer_id = get16(head + 2);
         if (!head[0] && head[1] == 5 && !size) {
-            if (!send_frame(session, 1, 5, peer_id, NULL, 0, deadline))
+            if (!send_frame(session, 1, 5, peer_id, NULL, 0, 0, deadline))
                 goto failed;
             continue;
         }
@@ -794,29 +797,36 @@ void romaw_afp_close(romaw_afp_session* session)
         return;
     if (session->socket != INVALID_SOCKET) {
         uint16_t id = ++session->next_id;
-        send_frame(session, 0, 1, id, NULL, 0, GetTickCount64() + 100);
+        send_frame(session, 0, 1, id, NULL, 0, 0, GetTickCount64() + 100);
         closesocket(session->socket);
     }
     free(session);
     host_mactcp_resolver_close();
 }
 
-int32_t romaw_afp_open_volume(romaw_afp_session* session, const char* name, uint16_t* volume)
+int32_t romaw_afp_open_volume_attributes(romaw_afp_session* session, const char* name, uint16_t* volume, uint16_t* attributes)
 {
     size_t length = strlen(name);
     if (!length || length > 255)
         return ROMAW_AFP_TRANSPORT_ERROR;
-    unsigned char request[260] = {24, 0, 0, 32, length};
-    unsigned char reply[4];
+    unsigned char request[260] = {24, 0, 0, 33, length};
+    unsigned char reply[6];
     unsigned received;
     memcpy(request + 5, name, length);
     int32_t result = romaw_afp_command(session, request, length + 5, reply, sizeof reply, &received);
     if (result)
         return result;
-    if (received != 4 || get16(reply) != 32 || !get16(reply + 2))
+    if (received != 6 || get16(reply) != 33 || !get16(reply + 4))
         return ROMAW_AFP_TRANSPORT_ERROR;
-    *volume = get16(reply + 2);
+    *volume = get16(reply + 4);
+    *attributes = get16(reply + 2);
     return 0;
+}
+
+int32_t romaw_afp_open_volume(romaw_afp_session* session, const char* name, uint16_t* volume)
+{
+    uint16_t attributes;
+    return romaw_afp_open_volume_attributes(session, name, volume, &attributes);
 }
 
 int32_t romaw_afp_close_volume(romaw_afp_session* session, uint16_t volume)
@@ -943,8 +953,8 @@ int32_t romaw_afp_lookup(romaw_afp_session* session, uint16_t volume, uint32_t d
     return decode_entry(reply + 6, size - 6, !!(reply[4] & 0x80), entry);
 }
 
-int32_t romaw_afp_open_read_fork(romaw_afp_session* session, uint16_t volume, uint32_t directory, const char* name,
-                                 int resource, uint16_t* fork, uint32_t* fork_length)
+int32_t romaw_afp_open_fork(romaw_afp_session* session, uint16_t volume, uint32_t directory, const char* name,
+                                 int resource, unsigned access, uint16_t* fork, uint32_t* fork_length)
 {
     size_t length = strlen(name);
     if (!length || length > 255)
@@ -954,7 +964,7 @@ int32_t romaw_afp_open_read_fork(romaw_afp_session* session, uint16_t volume, ui
     put32(request + 4, directory);
     uint16_t bitmap = resource ? 0x400 : 0x200;
     put16(request + 8, bitmap);
-    put16(request + 10, 1);
+    put16(request + 10, access);
     request[12] = 3;
     put32(request + 13, 0x08000103);
     put16(request + 17, length);
@@ -969,6 +979,90 @@ int32_t romaw_afp_open_read_fork(romaw_afp_session* session, uint16_t volume, ui
     *fork = get16(reply + 2);
     *fork_length = get32(reply + 4);
     return 0;
+}
+
+int32_t romaw_afp_open_read_fork(romaw_afp_session* session, uint16_t volume, uint32_t directory, const char* name,
+                                 int resource, uint16_t* fork, uint32_t* fork_length)
+{
+    return romaw_afp_open_fork(session, volume, directory, name, resource, 1, fork, fork_length);
+}
+
+int32_t romaw_afp_write_fork(romaw_afp_session* session, uint16_t fork, uint32_t offset, const void* data,
+                             unsigned length, unsigned* written)
+{
+    *written = 0;
+    if (!length || length > 65536)
+        return ROMAW_AFP_TRANSPORT_ERROR;
+    unsigned char request[12 + 65536] = {33}, reply[4];
+    put16(request + 2, fork);
+    put32(request + 4, offset);
+    put32(request + 8, length);
+    memcpy(request + 12, data, length);
+    unsigned received;
+    int32_t result = exchange(session, 6, request, 12 + length, reply, sizeof reply, &received);
+    if (received == sizeof reply) {
+        uint32_t end = get32(reply);
+        if (end >= offset && end - offset <= length)
+            *written = end - offset;
+    }
+    return !result && *written != length ? ROMAW_AFP_TRANSPORT_ERROR : result;
+}
+
+int32_t romaw_afp_set_fork_size(romaw_afp_session* session, uint16_t fork, int resource, uint32_t size)
+{
+    unsigned char request[10] = {31};
+    put16(request + 2, fork);
+    put16(request + 4, resource ? 0x400 : 0x200);
+    put32(request + 6, size);
+    unsigned received;
+    return romaw_afp_command(session, request, sizeof request, NULL, 0, &received);
+}
+
+static unsigned put_path(unsigned char* out, const char* path, unsigned length)
+{
+    out[0] = 3;
+    put32(out + 1, 0x08000103);
+    put16(out + 5, length);
+    memcpy(out + 7, path, length);
+    return 7 + length;
+}
+
+int32_t romaw_afp_set_finder_info(romaw_afp_session* session, uint16_t volume, uint32_t directory,
+                                  const char* path, unsigned length, const unsigned char info[32])
+{
+    if (!length || length > 1024)
+        return ROMAW_AFP_TRANSPORT_ERROR;
+    unsigned char request[1074] = {35};
+    put16(request + 2, volume);
+    put32(request + 4, directory);
+    put16(request + 8, 0x20);
+    unsigned size = 10 + put_path(request + 10, path, length);
+    size += size & 1;
+    memcpy(request + size, info, 32);
+    unsigned received;
+    return romaw_afp_command(session, request, size + 32, NULL, 0, &received);
+}
+
+int32_t romaw_afp_change_catalog(romaw_afp_session* session, uint16_t volume, uint32_t directory, unsigned command,
+                                 const char* path, unsigned length, const char* new_name, unsigned new_length,
+                                 uint32_t* created)
+{
+    if (!length || length > 1024 || new_length > 255)
+        return ROMAW_AFP_TRANSPORT_ERROR;
+    unsigned char request[1302] = {command}, reply[4];
+    put16(request + 2, volume);
+    put32(request + 4, directory);
+    unsigned size = 8 + put_path(request + 8, path, length);
+    if (new_name)
+        size += put_path(request + size, new_name, new_length);
+    unsigned received;
+    int32_t result = romaw_afp_command(session, request, size, reply, sizeof reply, &received);
+    if (!result && created) {
+        if (received != sizeof reply)
+            return ROMAW_AFP_TRANSPORT_ERROR;
+        *created = get32(reply);
+    }
+    return result;
 }
 
 int32_t romaw_afp_read_fork(romaw_afp_session* session, uint16_t fork, uint32_t offset, void* data, unsigned length,

@@ -21,6 +21,8 @@ typedef struct romaw_afp_session romaw_afp_session;
 romaw_afp_session* romaw_afp_connect(uint32_t address, uint16_t port, int32_t* error);
 int32_t romaw_afp_command(romaw_afp_session* session, const void* request, unsigned size, void* reply,
                           unsigned capacity, unsigned* received);
+int32_t romaw_afp_open_volume_attributes(romaw_afp_session* session, const char* name, uint16_t* volume,
+                                         uint16_t* attributes);
 int32_t romaw_afp_open_volume(romaw_afp_session* session, const char* name, uint16_t* volume);
 int32_t romaw_afp_close_volume(romaw_afp_session* session, uint16_t volume);
 
@@ -49,6 +51,16 @@ int32_t romaw_afp_enumerate(romaw_afp_session* session, uint16_t volume, uint32_
                             romaw_afp_entry* entry);
 int32_t romaw_afp_lookup(romaw_afp_session* session, uint16_t volume, uint32_t directory, const char* path,
                          unsigned length, romaw_afp_entry* entry);
+int32_t romaw_afp_open_fork(romaw_afp_session* session, uint16_t volume, uint32_t directory, const char* name,
+                           int resource, unsigned access, uint16_t* fork, uint32_t* fork_length);
+int32_t romaw_afp_write_fork(romaw_afp_session* session, uint16_t fork, uint32_t offset, const void* data,
+                            unsigned length, unsigned* written);
+int32_t romaw_afp_set_fork_size(romaw_afp_session* session, uint16_t fork, int resource, uint32_t size);
+int32_t romaw_afp_set_finder_info(romaw_afp_session* session, uint16_t volume, uint32_t directory,
+                                 const char* path, unsigned length, const unsigned char info[32]);
+int32_t romaw_afp_change_catalog(romaw_afp_session* session, uint16_t volume, uint32_t directory, unsigned command,
+                                const char* path, unsigned length, const char* new_name, unsigned new_length,
+                                uint32_t* created);
 int32_t romaw_afp_open_read_fork(romaw_afp_session* session, uint16_t volume, uint32_t directory, const char* name,
                                  int resource, uint16_t* fork, uint32_t* fork_length);
 int32_t romaw_afp_read_fork(romaw_afp_session* session, uint16_t fork, uint32_t offset, void* data, unsigned length,

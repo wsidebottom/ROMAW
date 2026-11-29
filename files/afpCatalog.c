@@ -6,8 +6,8 @@
   Classes:   None.
 
   Functions: ROMlib_afp_catalog_index, ROMlib_afp_file_error, ROMlib_afp_is_volume,
-             ROMlib_afp_register_volume, ROMlib_afp_mounted_catalog, ROMlib_afp_is_fork, ROMlib_afp_open,
-             ROMlib_afp_read, ROMlib_afp_close_fork, ROMlib_afp_set_position, ROMlib_afp_unmount,
+             ROMlib_afp_register_volume, ROMlib_afp_mounted_catalog, ROMlib_afp_is_fork, ROMlib_afp_open, ROMlib_afp_open_with_deny,
+             ROMlib_afp_read, ROMlib_afp_write, ROMlib_afp_set_eof, ROMlib_afp_catalog_change, ROMlib_afp_set_finder_info, ROMlib_afp_close_fork, ROMlib_afp_set_position, ROMlib_afp_unmount,
              ROMlib_afp_volume_mount, ROMlib_afp_mount_info, ROMlib_afp_server_address, ROMlib_afp_drive_icon,
              ROMlib_afp_open_wd, ROMlib_afp_publish_mount,
              ROMlib_afp_sync_mount, ROMlib_afp_volume_source, ROMlib_finder_is_afp, ROMlib_finder_afp_reference, ROMlib_finder_mount_afp, ROMlib_finder_mount_afp_session.
@@ -240,14 +240,15 @@ static OSErr register_volume(uint32 address, uint16 port, const char* name, INTE
             if (supplied) {
                 if (!*supplied || mount_has_forks(i))
                     return fBsyErr;
-                uint16 remote_id;
-                int32 result = romaw_afp_open_volume(*supplied, name, &remote_id);
+                uint16 remote_id, attributes;
+                int32 result = romaw_afp_open_volume_attributes(*supplied, name, &remote_id, &attributes);
                 if (result)
                     return ROMlib_afp_file_error(result);
                 romaw_afp_close_volume(afp_mounts[i].session, afp_mounts[i].remote_id);
                 romaw_afp_close(afp_mounts[i].session);
                 afp_mounts[i].session = *supplied;
                 afp_mounts[i].remote_id = remote_id;
+                mounted->vcb.vcbAtrb = attributes & 1 ? CWC(VHARDLOCKBIT) : 0;
                 *supplied = NULL;
             }
             *reference = CW(mounted->vcb.vcbVRefNum);
@@ -263,8 +264,8 @@ static OSErr register_volume(uint32 address, uint16 port, const char* name, INTE
     romaw_afp_session* session = supplied ? *supplied : romaw_afp_connect(address, port, &error);
     if (!session)
         return ROMlib_afp_file_error(error);
-    uint16 remote_id;
-    error = romaw_afp_open_volume(session, name, &remote_id);
+    uint16 remote_id, attributes;
+    error = romaw_afp_open_volume_attributes(session, name, &remote_id, &attributes);
     if (error) {
         if (!supplied)
             romaw_afp_close(session);
@@ -283,7 +284,7 @@ static OSErr register_volume(uint32 address, uint16 port, const char* name, INTE
     mounted->vcb.vcbVRefNum = CW(--ROMlib_nextvrn);
     mounted->vcb.vcbSigWord = CWC(0x4244);
     mounted->vcb.vcbDrvNum = CW(ROMlib_allocate_drive_number());
-    mounted->vcb.vcbAtrb = CWC(VHARDLOCKBIT);
+    mounted->vcb.vcbAtrb = attributes & 1 ? CWC(VHARDLOCKBIT) : 0;
     mounted->vcb.vcbAlBlkSiz = CLC(512);
     afp_mounts[slot].volume = mounted;
     afp_mounts[slot].session = session;
@@ -327,8 +328,8 @@ static OSErr reconnect_catalog(unsigned slot)
     romaw_afp_session* session = romaw_afp_connect(afp_mounts[slot].address, afp_mounts[slot].port, &error);
     if (!session)
         return ROMlib_afp_file_error(error);
-    uint16 remote_id;
-    error = romaw_afp_open_volume(session, afp_mounts[slot].name, &remote_id);
+    uint16 remote_id, attributes;
+    error = romaw_afp_open_volume_attributes(session, afp_mounts[slot].name, &remote_id, &attributes);
     if (error) {
         romaw_afp_close(session);
         return ROMlib_afp_file_error(error);
@@ -336,6 +337,7 @@ static OSErr reconnect_catalog(unsigned slot)
     romaw_afp_close(afp_mounts[slot].session);
     afp_mounts[slot].session = session;
     afp_mounts[slot].remote_id = remote_id;
+    afp_mounts[slot].volume->vcb.vcbAtrb = attributes & 1 ? CWC(VHARDLOCKBIT) : 0;
     return noErr;
 }
 
@@ -389,13 +391,31 @@ BOOLEAN ROMlib_afp_is_fork(INTEGER reference)
     return fork_slot(reference) >= 0;
 }
 
-OSErr ROMlib_afp_open(VCB* volume, uint32 directory, HParmBlkPtr pb, BOOLEAN resource)
+OSErr ROMlib_afp_open_with_deny(VCB* volume, uint32 directory, HParmBlkPtr pb, BOOLEAN resource, unsigned deny)
 {
     int mount = mount_index(volume);
     if (mount < 0)
         return nsvErr;
     pb->ioParam.ioRefNum = 0;
-    if (pb->ioParam.ioPermssn != fsCurPerm && pb->ioParam.ioPermssn != fsRdPerm)
+    unsigned access;
+    switch (pb->ioParam.ioPermssn) {
+    case fsCurPerm:
+        access = CW(volume->vcbAtrb) & VHARDLOCKBIT ? 1 : 3;
+        break;
+    case fsRdPerm:
+        access = 1;
+        break;
+    case fsWrPerm:
+        access = 2;
+        break;
+    case fsRdWrPerm:
+    case fsRdWrShPerm:
+        access = 3;
+        break;
+    default:
+        return paramErr;
+    }
+    if ((access & 2) && (CW(volume->vcbAtrb) & VHARDLOCKBIT))
         return wPrErr;
     StringPtr name = PPR(pb->ioParam.ioNamePtr);
     if (!name || !name[0])
@@ -425,7 +445,11 @@ OSErr ROMlib_afp_open(VCB* volume, uint32 directory, HParmBlkPtr pb, BOOLEAN res
         return fnfErr;
     uint16 fork;
     uint32 length;
-    int32 result = romaw_afp_open_read_fork(session, remote_volume, directory, entry.name, resource, &fork, &length);
+    int32 result = romaw_afp_open_fork(session, remote_volume, directory, entry.name, resource, access | deny, &fork, &length);
+    if (pb->ioParam.ioPermssn == fsCurPerm && access == 3 && (result == -5000 || result == -5006 || result == -5031)) {
+        access = 1;
+        result = romaw_afp_open_fork(session, remote_volume, directory, entry.name, resource, access | deny, &fork, &length);
+    }
     if (result)
         return ROMlib_afp_file_error(result);
     if (length > INT32_MAX) {
@@ -434,7 +458,7 @@ OSErr ROMlib_afp_open(VCB* volume, uint32 directory, HParmBlkPtr pb, BOOLEAN res
     }
     memset(fcb, 0, CW(FSFCBLen));
     fcb->fcbFlNum = CL(entry.node_id);
-    fcb->fcbMdRByt = resource ? RESOURCEBIT : 0;
+    fcb->fcbMdRByt = (resource ? RESOURCEBIT : 0) | ((access & 2) ? WRITEBIT : 0);
     fcb->fcbEOF = fcb->fcbPLen = CL(length);
     FIELD_ASSIGN_RAW(fcb->fcbVPtr, RM(volume));
     fcb->fcbDirID = CL(directory);
@@ -446,6 +470,11 @@ OSErr ROMlib_afp_open(VCB* volume, uint32 directory, HParmBlkPtr pb, BOOLEAN res
     afp_forks[slot].remote_ref = fork;
     pb->ioParam.ioRefNum = CW((char*)fcb - (char*)MR(FCBSPtr));
     return noErr;
+}
+
+OSErr ROMlib_afp_open(VCB* volume, uint32 directory, HParmBlkPtr pb, BOOLEAN resource)
+{
+    return ROMlib_afp_open_with_deny(volume, directory, pb, resource, 0);
 }
 
 static int64 fork_position(const ioParam* pb, const filecontrolblock* fcb)
@@ -496,6 +525,117 @@ OSErr ROMlib_afp_read(ioParam* pb)
     pb->ioActCount = CL(done);
     pb->ioPosOffset = fcb->fcbCrPs = CL(position + done);
     return result ? ROMlib_afp_file_error(result) : done < (uint32)count ? eofErr : noErr;
+}
+
+OSErr ROMlib_afp_write(ioParam* pb)
+{
+    int slot = fork_slot(CW(pb->ioRefNum));
+    pb->ioActCount = 0;
+    if (slot < 0)
+        return rfNumErr;
+    filecontrolblock* fcb = afp_forks[slot].fcb;
+    if (!(fcb->fcbMdRByt & WRITEBIT))
+        return wrPermErr;
+    int64 position = fork_position(pb, fcb);
+    int32 count = CL(pb->ioReqCount);
+    if (count < 0 || position < 0 || position + count > INT32_MAX)
+        return posErr;
+    if (!count)
+        return noErr;
+    const unsigned char* buffer = ROMlib_mactcp_memory(CL((uint32)PP_RAW(pb->ioBuffer)), count, FALSE);
+    if (!buffer)
+        return paramErr;
+    uint32 done = 0;
+    int32 result = 0;
+    while (done < (uint32)count && !result) {
+        unsigned chunk = MIN((uint32)count - done, 65536), written;
+        result = romaw_afp_write_fork(afp_mounts[afp_forks[slot].mount].session, afp_forks[slot].remote_ref,
+                                      position + done, buffer + done, chunk, &written);
+        done += written;
+    }
+    pb->ioActCount = CL(done);
+    pb->ioPosOffset = fcb->fcbCrPs = CL(position + done);
+    if (position + done > CL(fcb->fcbEOF))
+        fcb->fcbEOF = fcb->fcbPLen = CL(position + done);
+    return ROMlib_afp_file_error(result);
+}
+
+OSErr ROMlib_afp_set_eof(ioParam* pb)
+{
+    int slot = fork_slot(CW(pb->ioRefNum));
+    if (slot < 0)
+        return rfNumErr;
+    filecontrolblock* fcb = afp_forks[slot].fcb;
+    if (!(fcb->fcbMdRByt & WRITEBIT))
+        return wrPermErr;
+    int32 size = CL((uint32)(uintptr_t)pb->ioMisc);
+    if (size < 0)
+        return posErr;
+    int32 result = romaw_afp_set_fork_size(afp_mounts[afp_forks[slot].mount].session, afp_forks[slot].remote_ref,
+                                           !!(fcb->fcbMdRByt & RESOURCEBIT), size);
+    if (!result) {
+        fcb->fcbEOF = fcb->fcbPLen = CL(size);
+        if (CL(fcb->fcbCrPs) > (uint32)size)
+            fcb->fcbCrPs = CL(size);
+    }
+    return ROMlib_afp_file_error(result);
+}
+
+BOOLEAN ROMlib_afp_catalog_change(HParmBlkPtr pb, BOOLEAN hierarchical, unsigned command, OSErr* error)
+{
+    LONGINT directory = 2;
+    StringPtr name = PPR(pb->ioParam.ioNamePtr);
+    VCB* volume = (VCB*)ROMlib_findvcb(CW(pb->ioParam.ioVRefNum), name, &directory, TRUE);
+    int slot = mount_index(volume);
+    if (slot < 0)
+        return FALSE;
+    *error = wPrErr;
+    if (CW(volume->vcbAtrb) & VHARDLOCKBIT)
+        return TRUE;
+    if (hierarchical && pb->fileParam.ioDirID)
+        directory = CL(pb->fileParam.ioDirID);
+    uint32 parent = directory, created;
+    char path[1024], replacement[256];
+    int length = encode_path(name, path, &parent);
+    int new_length = 0;
+    if (command == 28) {
+        StringPtr dest = MR(pb->ioParam.ioMisc);
+        if (dest && dest[0] && !memchr(dest + 1, ':', dest[0]))
+            new_length = ROMlib_mac_name_to_utf8((const char*)dest + 1, dest[0], replacement, sizeof replacement);
+    }
+    *error = bdNamErr;
+    if (length <= 0 || (command == 28 && (new_length <= 0 || new_length > 255)))
+        return TRUE;
+    int32 result = romaw_afp_change_catalog(afp_mounts[slot].session, afp_mounts[slot].remote_id, parent, command,
+                                            path, length, command == 28 ? replacement : NULL, new_length,
+                                            command == 6 ? &created : NULL);
+    if (!result && command == 6)
+        pb->fileParam.ioDirID = CL(created);
+    *error = ROMlib_afp_file_error(result);
+    return TRUE;
+}
+
+OSErr ROMlib_afp_set_finder_info(VCB* volume, uint32 directory, CInfoPBPtr pb)
+{
+    int slot = mount_index(volume);
+    if (slot < 0)
+        return nsvErr;
+    if (CW(volume->vcbAtrb) & VHARDLOCKBIT)
+        return wPrErr;
+    char path[1024];
+    int length = encode_path(PPR(pb->hFileInfo.ioNamePtr), path, &directory);
+    if (length <= 0)
+        return bdNamErr;
+    romaw_afp_entry entry;
+    romaw_afp_session* session = afp_mounts[slot].session;
+    uint16 remote = afp_mounts[slot].remote_id;
+    int32 result = romaw_afp_lookup(session, remote, directory, path, length, &entry);
+    if (result)
+        return ROMlib_afp_file_error(result);
+    unsigned char info[32];
+    memcpy(info, entry.directory ? (void*)&pb->dirInfo.ioDrUsrWds : (void*)&pb->hFileInfo.ioFlFndrInfo, 16);
+    memcpy(info + 16, entry.directory ? (void*)&pb->dirInfo.ioDrFndrInfo : (void*)&pb->hFileInfo.ioFlXFndrInfo, 16);
+    return ROMlib_afp_file_error(romaw_afp_set_finder_info(session, remote, directory, path, length, info));
 }
 
 OSErr ROMlib_afp_close_fork(INTEGER reference)

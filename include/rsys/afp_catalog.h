@@ -23,7 +23,12 @@ OSErr ROMlib_afp_register_volume(uint32 address, uint16 port, const char* name, 
 OSErr ROMlib_afp_mounted_catalog(VCB* volume, uint32 directory, CInfoPBPtr pb);
 BOOLEAN ROMlib_afp_is_fork(INTEGER reference);
 OSErr ROMlib_afp_open(VCB* volume, uint32 directory, HParmBlkPtr pb, BOOLEAN resource);
+OSErr ROMlib_afp_open_with_deny(VCB* volume, uint32 directory, HParmBlkPtr pb, BOOLEAN resource, unsigned deny);
 OSErr ROMlib_afp_read(ioParam* pb);
+OSErr ROMlib_afp_write(ioParam* pb);
+OSErr ROMlib_afp_set_eof(ioParam* pb);
+OSErr ROMlib_afp_set_finder_info(VCB* volume, uint32 directory, CInfoPBPtr pb);
+BOOLEAN ROMlib_afp_catalog_change(HParmBlkPtr pb, BOOLEAN hierarchical, unsigned command, OSErr* error);
 OSErr ROMlib_afp_close_fork(INTEGER reference);
 OSErr ROMlib_afp_set_position(ioParam* pb);
 OSErr ROMlib_afp_unmount(VCB* volume);

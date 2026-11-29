@@ -64,7 +64,7 @@ static BOOLEAN host_image_locked(ioParam* pb, BOOLEAN by_file)
     }
     else
         vcb = ROMlib_findvcb(CW(pb->ioVRefNum), PPR(pb->ioNamePtr), &directory, TRUE);
-    return vcb && (CW(vcb->vcbAtrb) & VHARDLOCKBIT);
+    return vcb && ((CW(vcb->vcbAtrb) & VHARDLOCKBIT) || ROMlib_afp_is_volume((const VCB*)vcb));
 }
 
 PRIVATE BOOLEAN hfsvol(ioParam* pb)
@@ -129,6 +129,10 @@ PRIVATE BOOLEAN hfsfil(ioParam* pb)
 
 A2(PUBLIC trap, OSErrRET, PBHRename, HParmBlkPtr, pb, BOOLEAN, async)
 {
+    OSErr afp_error;
+    if (ROMlib_afp_catalog_change((HParmBlkPtr)pb, TRUE, 28, &afp_error)) {
+        FAKEASYNC(pb, async, afp_error);
+    }
     if (host_image_locked((ioParam*)pb, FALSE)) {
         FAKEASYNC(pb, async, wPrErr);
     }
@@ -143,6 +147,10 @@ A2(PUBLIC trap, OSErrRET, PBHRename, HParmBlkPtr, pb, BOOLEAN, async)
 
 A2(PUBLIC trap, OSErrRET, PBHCreate, HParmBlkPtr, pb, BOOLEAN, async)
 {
+    OSErr afp_error;
+    if (ROMlib_afp_catalog_change((HParmBlkPtr)pb, TRUE, 7, &afp_error)) {
+        FAKEASYNC(pb, async, afp_error);
+    }
     if (host_image_locked((ioParam*)pb, FALSE)) {
         FAKEASYNC(pb, async, wPrErr);
     }
@@ -157,6 +165,10 @@ A2(PUBLIC trap, OSErrRET, PBHCreate, HParmBlkPtr, pb, BOOLEAN, async)
 
 A2(PUBLIC trap, OSErrRET, PBDirCreate, HParmBlkPtr, pb, BOOLEAN, async)
 {
+    OSErr afp_error;
+    if (ROMlib_afp_catalog_change((HParmBlkPtr)pb, TRUE, 6, &afp_error)) {
+        FAKEASYNC(pb, async, afp_error);
+    }
     if (host_image_locked((ioParam*)pb, FALSE)) {
         FAKEASYNC(pb, async, wPrErr);
     }
@@ -171,6 +183,10 @@ A2(PUBLIC trap, OSErrRET, PBDirCreate, HParmBlkPtr, pb, BOOLEAN, async)
 
 A2(PUBLIC trap, OSErrRET, PBHDelete, HParmBlkPtr, pb, BOOLEAN, async)
 {
+    OSErr afp_error;
+    if (ROMlib_afp_catalog_change((HParmBlkPtr)pb, TRUE, 8, &afp_error)) {
+        FAKEASYNC(pb, async, afp_error);
+    }
     if (host_image_locked((ioParam*)pb, FALSE)) {
         FAKEASYNC(pb, async, wPrErr);
     }
@@ -312,6 +328,10 @@ A2(PUBLIC trap, OSErrRET, PBRead, ParmBlkPtr, pb, BOOLEAN, async)
 
 A2(PUBLIC trap, OSErrRET, PBWrite, ParmBlkPtr, pb, BOOLEAN, async)
 {
+    if (ROMlib_afp_is_fork(CW(pb->ioParam.ioRefNum))) {
+        OSErr error = ROMlib_afp_write(&pb->ioParam);
+        FAKEASYNC(pb, async, error);
+    }
     if (!ROMlib_fork_access_allowed(CW(pb->ioParam.ioRefNum), file_access_write)) {
         pb->ioParam.ioActCount = 0;
         FAKEASYNC(pb, async, wrPermErr);
@@ -512,6 +532,14 @@ static OSErr open_fork_with_deny(HParmBlkPtr request, bool resource)
     const bool writing = (modes & file_access_write) != 0;
     block.ioParam.ioPermssn = writing ? ((modes & file_access_read) ? fsRdWrShPerm : fsWrPerm) : fsRdPerm;
 
+    LONGINT directory = 2;
+    VCB* volume = (VCB*)ROMlib_findvcb(CW(block.ioParam.ioVRefNum), PPR(block.ioParam.ioNamePtr), &directory, TRUE);
+    if (ROMlib_afp_is_volume(volume)) {
+        unsigned deny = (modes & file_deny_read ? 0x10 : 0) | (modes & file_deny_write ? 0x20 : 0);
+        OSErr error = ROMlib_afp_open_with_deny(volume, directory, &block, resource, deny);
+        access->ioRefNum = block.ioParam.ioRefNum;
+        return error;
+    }
     if (writing && host_image_locked(&block.ioParam, FALSE)) {
         access->ioRefNum = 0;
         return wPrErr;
@@ -536,6 +564,14 @@ A2(PUBLIC trap, OSErrRET, OpenRFDeny, HParmBlkPtr, pb, BOOLEAN, async)
 
 A2(PUBLIC trap, OSErrRET, PBSetCatInfo, CInfoPBPtr, pb, BOOLEAN, async)
 {
+    LONGINT directory = 2;
+    VCB* volume = (VCB*)ROMlib_findvcb(CW(pb->hFileInfo.ioVRefNum), PPR(pb->hFileInfo.ioNamePtr), &directory, TRUE);
+    if (ROMlib_afp_is_volume(volume)) {
+        if (pb->hFileInfo.ioDirID)
+            directory = CL(pb->hFileInfo.ioDirID);
+        OSErr error = ROMlib_afp_set_finder_info(volume, directory, pb);
+        FAKEASYNC(pb, async, error);
+    }
     if (host_image_locked((ioParam*)pb, FALSE)) {
         FAKEASYNC(pb, async, wPrErr);
     }
@@ -668,6 +704,10 @@ A2(PUBLIC trap, OSErrRET, PBHGetFInfo, HParmBlkPtr, pb, BOOLEAN, async)
 
 A2(PUBLIC trap, OSErrRET, PBSetEOF, ParmBlkPtr, pb, BOOLEAN, async)
 {
+    if (ROMlib_afp_is_fork(CW(pb->ioParam.ioRefNum))) {
+        OSErr error = ROMlib_afp_set_eof(&pb->ioParam);
+        FAKEASYNC(pb, async, error);
+    }
     if (host_image_locked((ioParam*)pb, TRUE)) {
         FAKEASYNC(pb, async, wPrErr);
     }
@@ -680,8 +720,30 @@ A2(PUBLIC trap, OSErrRET, PBSetEOF, ParmBlkPtr, pb, BOOLEAN, async)
     FAKEASYNC(pb, async, retval);
 }
 
+static BOOLEAN open_flat_afp(ParmBlkPtr pb, BOOLEAN resource, OSErr* error)
+{
+    LONGINT directory = 2;
+    StringPtr name = PPR(pb->ioParam.ioNamePtr);
+    if (!resource && name && name[0] && name[1] == '.')
+        return FALSE;
+    VCB* volume = (VCB*)ROMlib_findvcb(CW(pb->ioParam.ioVRefNum), name, &directory, TRUE);
+    if (!ROMlib_afp_is_volume(volume))
+        return FALSE;
+    HParamBlockRec block = {0};
+    PP_RAW(block.ioParam.ioNamePtr) = PP_RAW(pb->ioParam.ioNamePtr);
+    block.ioParam.ioVRefNum = pb->ioParam.ioVRefNum;
+    block.ioParam.ioPermssn = pb->ioParam.ioPermssn;
+    *error = ROMlib_afp_open(volume, directory, &block, resource);
+    pb->ioParam.ioRefNum = block.ioParam.ioRefNum;
+    return TRUE;
+}
+
 A2(PUBLIC trap, OSErrRET, PBOpen, ParmBlkPtr, pb, BOOLEAN, async)
 {
+    OSErr afp_error;
+    if (open_flat_afp(pb, FALSE, &afp_error)) {
+        FAKEASYNC(pb, async, afp_error);
+    }
     if (host_image_locked((ioParam*)pb, FALSE)) {
         if (pb->ioParam.ioPermssn == fsCurPerm)
             pb->ioParam.ioPermssn = fsRdPerm;
@@ -722,6 +784,10 @@ PUBLIC void test_serial(void)
 
 A2(PUBLIC trap, OSErrRET, PBOpenRF, ParmBlkPtr, pb, BOOLEAN, async)
 {
+    OSErr afp_error;
+    if (open_flat_afp(pb, TRUE, &afp_error)) {
+        FAKEASYNC(pb, async, afp_error);
+    }
     if (host_image_locked((ioParam*)pb, FALSE)) {
         if (pb->ioParam.ioPermssn == fsCurPerm)
             pb->ioParam.ioPermssn = fsRdPerm;
@@ -825,6 +891,10 @@ A2(PUBLIC trap, OSErrRET, PBFlushFile, ParmBlkPtr, pb, BOOLEAN, async)
 
 A2(PUBLIC trap, OSErrRET, PBCreate, ParmBlkPtr, pb, BOOLEAN, async)
 {
+    OSErr afp_error;
+    if (ROMlib_afp_catalog_change((HParmBlkPtr)pb, FALSE, 7, &afp_error)) {
+        FAKEASYNC(pb, async, afp_error);
+    }
     if (host_image_locked((ioParam*)pb, FALSE)) {
         FAKEASYNC(pb, async, wPrErr);
     }
@@ -839,6 +909,10 @@ A2(PUBLIC trap, OSErrRET, PBCreate, ParmBlkPtr, pb, BOOLEAN, async)
 
 A2(PUBLIC trap, OSErrRET, PBDelete, ParmBlkPtr, pb, BOOLEAN, async)
 {
+    OSErr afp_error;
+    if (ROMlib_afp_catalog_change((HParmBlkPtr)pb, FALSE, 8, &afp_error)) {
+        FAKEASYNC(pb, async, afp_error);
+    }
     if (host_image_locked((ioParam*)pb, FALSE)) {
         FAKEASYNC(pb, async, wPrErr);
     }
@@ -1003,6 +1077,10 @@ A2(PUBLIC trap, OSErrRET, PBSetFVers, ParmBlkPtr, pb, BOOLEAN, async)
 
 A2(PUBLIC trap, OSErrRET, PBRename, ParmBlkPtr, pb, BOOLEAN, async)
 {
+    OSErr afp_error;
+    if (ROMlib_afp_catalog_change((HParmBlkPtr)pb, FALSE, 28, &afp_error)) {
+        FAKEASYNC(pb, async, afp_error);
+    }
     if (host_image_locked((ioParam*)pb, FALSE)) {
         FAKEASYNC(pb, async, wPrErr);
     }
