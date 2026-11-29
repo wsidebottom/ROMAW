@@ -254,7 +254,8 @@ PRIVATE void ParseConfigFile(StringPtr exefname, OSType creator, OSType file_typ
             ROMlib_pretend_script = FALSE;
 
         if (ROMlib_desired_bpp)
-            SetDepth(MR(MainDevice), ROMlib_desired_bpp, 0, 0);
+            /* QuickDraw stores 24-bit direct RGB in a 32-bit pixel. */
+            SetDepth(MR(MainDevice), ROMlib_desired_bpp == 24 ? 32 : ROMlib_desired_bpp, 0, 0);
         fclose(configfile);
     }
 

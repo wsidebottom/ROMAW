@@ -29,6 +29,9 @@ extern void replace_physgestalt_selector(OSType selector, uint32 new_value);
 extern void ROMlib_clear_gestalt_list(void);
 extern OSErr ROMlib_gestalt_value(OSType, uint32, unsigned);
 extern void ROMlib_add_to_gestalt_list(OSType selector, OSErr retval, uint32 new_value);
+#if !defined(USE_WINDOWS_NOT_MAC_TYPEDEFS_AND_DEFINES)
+extern int ROMlib_configured_gestalt(OSType selector, LONGINT* response, OSErr* error);
+#endif
 
 /* GhostScript DLL version number */
 enum { gestaltGhostScriptVersion = T('g', 'o', 's', 't') };

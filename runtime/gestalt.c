@@ -508,6 +508,18 @@ typedef struct {
 PRIVATE gestalt_list_entry_t* gestalt_listp = NULL;
 PRIVATE size_t listp_size = 0;
 
+PUBLIC int ROMlib_configured_gestalt(OSType selector, LONGINT* response, OSErr* error)
+{
+    gestalt_list_entry_t *p, *end;
+    for (p = gestalt_listp, end = (void*)((char*)p + listp_size); p != end; ++p)
+        if (p->selector == selector) {
+            *response = p->value;
+            *error = p->retval;
+            return 1;
+        }
+    return 0;
+}
+
 /* Older Power Mac software reads these fixed cache-information pointers
    directly. MacTest's consumer reads the L1 record's sizes at +16/+20 and
    unified flag at +24; version >= 0x0101 enables the later cache record.
@@ -1051,6 +1063,9 @@ A2(PUBLIC trap, OSErrRET, Gestalt, OSType, selector, LONGINT*, responsep)
 #endif
 #if defined(CYGWIN32) && defined(SDL) && defined(SYN68K)
     {
+        OSErr configured;
+        if (selector == gestaltSysArchitecture && ROMlib_configured_gestalt(selector, responsep, &configured))
+            return configured;
         extern int ROMlib_ppc_gestalt(OSType, LONGINT*);
         if (ROMlib_ppc_gestalt(selector, responsep))
             return noErr;
@@ -1077,14 +1092,9 @@ A2(PUBLIC trap, OSErrRET, Gestalt, OSType, selector, LONGINT*, responsep)
 #endif
 
     {
-        gestalt_list_entry_t *p, *ep;
-
-        for (p = gestalt_listp, ep = (typeof(ep))((char*)p + listp_size); p != ep && p->selector != selector; ++p)
-            ;
-        if (p != ep) {
-            *responsep = p->value;
-            return p->retval;
-        }
+        OSErr configured;
+        if (ROMlib_configured_gestalt(selector, responsep, &configured))
+            return configured;
     }
 
     if (!been_here) {

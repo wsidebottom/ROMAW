@@ -3589,14 +3589,24 @@ void artwork(HICON stop, HICON warning, HICON app, HICON apple, const HICON* lab
 
 namespace {
 constexpr const wchar_t* app_labels[] = {
-    L"Window name:", L"System version:", L"Window size (W x H):", L"Bits per pixel:", L"System zone:", L"Application zone:"
+    L"Window name:", L"System version:", L"Window size:", L"Color:", L"System zone:", L"Application zone:", L"Zoom:"
 };
 enum AppControl {
-    app_first = 100, app_default_cpu = 110, app_68k, app_ppc, app_gestalt_list, app_gestalt_value,
-    app_gestalt_add, app_gestalt_update, app_gestalt_delete, app_gestalt_type
+    app_first = 100, app_minor = 107, app_patch, app_height_field, app_model, app_cpu, app_icon,
+    app_gestalt_list, app_gestalt_value, app_gestalt_add, app_gestalt_update, app_gestalt_delete, app_gestalt_type
+};
+constexpr int powerpc_cpu = 1;
+struct AppChoice { int value; const wchar_t* text; };
+constexpr AppChoice app_colors[] = {{0, L"Not Set"}, {1, L"Monochrome"}, {4, L"16"}, {8, L"256"},
+                                    {24, L"24-Bit"}, {32, L"32-Bit"}};
+constexpr AppChoice app_cpus[] = {{0, L"Not Set"}, {68000, L"68000"}, {68020, L"68020"}, {68030, L"68030"},
+                                  {68040, L"68040"}, {powerpc_cpu, L"PowerPC"}};
+constexpr AppChoice app_models[] = {{0, L"Not Set"},
+#include "macintosh_models.inc"
 };
 struct AppPreferences : AppPreferenceDraft {
     std::wstring title;
+    HICON icon;
     int (*validate)(const char*);
     const std::function<bool(const AppPreferenceDraft&)>& save;
 };
@@ -3645,7 +3655,61 @@ struct Notice {
 
 // Match the dBoxProc frame used by the classic Window Manager.
 constexpr int alert_frame = 8;
-constexpr int app_width = 464, app_height = 360, app_cpu_height = 25;
+constexpr int app_width = 464, app_height = 376;
+
+int app_number(const std::string& text)
+{
+    return int(std::strtol(text.c_str(), nullptr, 10));
+}
+
+std::string app_component(const std::string& text, char separator, size_t index)
+{
+    size_t first = 0;
+    while (index--) {
+        first = text.find(separator, first);
+        if (first == std::string::npos)
+            return {};
+        ++first;
+    }
+    return text.substr(first, text.find(separator, first) - first);
+}
+
+LRESULT CALLBACK app_combo_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR)
+{
+    if (msg == WM_PAINT) {
+        PAINTSTRUCT paint{};
+        auto dc = BeginPaint(window, &paint);
+        RECT bounds{};
+        GetClientRect(window, &bounds);
+        fill(dc, bounds, RGB(255, 255, 255));
+        frame(dc, bounds, RGB(0, 0, 0));
+        auto index = SendMessageW(window, CB_GETCURSEL, 0, 0);
+        if (index != CB_ERR) {
+            auto size = SendMessageW(window, CB_GETLBTEXTLEN, index, 0);
+            if (size >= 0) {
+                std::wstring text(size + 1, L'\0');
+                SendMessageW(window, CB_GETLBTEXT, index, reinterpret_cast<LPARAM>(text.data()));
+                auto old = SelectObject(dc, chicago);
+                RECT label{4, 1, bounds.right - 18, bounds.bottom - 1};
+                draw_text(dc, text.c_str(), -1, &label, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+                SelectObject(dc, old);
+            }
+        }
+        int x = bounds.right - 11, y = bounds.bottom / 2 - 3;
+        for (int i = 0; i < 6; ++i)
+            fill(dc, {x - 5 + i, y + i, x + 6 - i, y + i + 1}, RGB(0, 0, 0));
+        if (GetFocus() == window) {
+            InflateRect(&bounds, -2, -2);
+            DrawFocusRect(dc, &bounds);
+        }
+        EndPaint(window, &paint);
+        return 0;
+    }
+    auto result = DefSubclassProc(window, msg, wp, lp);
+    if (msg == CB_SETCURSEL || msg == WM_SETFOCUS || msg == WM_KILLFOCUS || msg == WM_KEYDOWN || msg == WM_LBUTTONUP)
+        InvalidateRect(window, nullptr, FALSE);
+    return result;
+}
 
 void build_app_controls(HWND window, const AppPreferences& app)
 {
@@ -3658,34 +3722,61 @@ void build_app_controls(HWND window, const AppPreferences& app)
     auto label = [&](const wchar_t* text, int x, int y, int width) {
         return make(L"STATIC", text, SS_LEFT, 0, x, y, width, 16);
     };
-    SendMessageW(label(app.title.c_str(), 12, 10, app_width - 24), WM_SETFONT,
+    auto icon = make(L"STATIC", L"", SS_ICON, app_icon, 12, 8, 32, 32);
+    SendMessageW(icon, STM_SETICON, reinterpret_cast<WPARAM>(app.icon ? app.icon : application_icon), 0);
+    SendMessageW(label(app.title.c_str(), 55, 26, app_width - 67), WM_SETFONT,
                  reinterpret_cast<WPARAM>(chicago), FALSE);
-    label(L"Blank fields inherit ROMAW defaults. Use k or m for memory sizes.", 12, 30, app_width - 24);
-    for (unsigned i = 0; i < app.fields.size(); ++i) {
-        int y = 51 + 23 * i;
-        label(app_labels[i], 12, y + 3, 125);
-        const auto& stored = app.fields[i];
-        auto text = i == 0 && stored.size() >= 2 && stored.front() == '"' && stored.back() == '"'
-                        ? stored.substr(1, stored.size() - 2)
-                        : stored;
-        auto field = make(L"EDIT", preference_wide(text).c_str(), WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, app_first + i,
-                          140, y, app_width - 152, 19);
-        SendMessageW(field, EM_SETLIMITTEXT, 240, 0);
+    make(L"STATIC", L"", SS_ETCHEDHORZ, 0, 12, 47, 440, 1);
+    label(L"Blank fields inherit ROMAW defaults. Use k or m for memory sizes.", 12, 54, 440);
+    auto edit = [&](int id, const std::string& text, int x, int y, int width, int limit) {
+        auto field = make(L"EDIT", preference_wide(text).c_str(), WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, id,
+                          x, y, width, 19);
+        SendMessageW(field, EM_SETLIMITTEXT, limit, 0);
         style_text_control(field, true);
-    }
-    int row = 196;
-    if (app.fat) {
-        label(L"Run FAT app as:", 12, row, 125);
-        constexpr const wchar_t* choices[] = {L"Default", L"m68k", L"PowerPC"};
-        for (int i = 0; i < 3; ++i) {
-            auto radio = make(L"BUTTON", choices[i], BS_AUTORADIOBUTTON | (i ? 0 : WS_GROUP | WS_TABSTOP),
-                              app_default_cpu + i, 140 + 90 * i, row - 2, 88, 19);
-            style_checkbox(radio);
+    };
+    auto combo = [&](int id, const auto& choices, int selected, int x, int y, int width) {
+        auto box = make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, id, x, y, width, 220);
+        SetWindowTheme(box, L"", L"");
+        SetWindowSubclass(box, app_combo_proc, 1, 0);
+        int index = 0, current = 0;
+        for (const auto& choice : choices) {
+            SendMessageW(box, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(choice.text));
+            SendMessageW(box, CB_SETITEMDATA, index, choice.value);
+            if (choice.value == selected)
+                current = index;
+            ++index;
         }
-        CheckRadioButton(window, app_default_cpu, app_ppc,
-                         app.prefer_m68k ? (*app.prefer_m68k ? app_68k : app_ppc) : app_default_cpu);
-        row += app_cpu_height;
-    }
+        SendMessageW(box, CB_SETITEMHEIGHT, WPARAM(-1), 13);
+        SendMessageW(box, CB_SETCURSEL, current, 0);
+    };
+    const auto& name = app.fields[0];
+    label(app_labels[0], 12, 78, 124);
+    edit(app_first, name.size() >= 2 && name.front() == '"' && name.back() == '"' ? name.substr(1, name.size() - 2)
+                                                                               : name, 140, 75, 312, 240);
+    label(app_labels[1], 12, 101, 124);
+    edit(app_first + 1, app_component(app.fields[1], '.', 0), 140, 98, 23, 2);
+    label(L".", 164, 101, 5);
+    edit(app_minor, app_component(app.fields[1], '.', 1), 169, 98, 23, 2);
+    label(L".", 193, 101, 5);
+    edit(app_patch, app_component(app.fields[1], '.', 2), 198, 98, 23, 2);
+    label(app_labels[2], 12, 124, 124);
+    edit(app_first + 2, app_component(app.fields[2], 'x', 0), 140, 121, 41, 5);
+    label(L"x", 184, 124, 9);
+    edit(app_height_field, app_component(app.fields[2], 'x', 1), 194, 121, 41, 5);
+    label(app_labels[3], 238, 124, 40);
+    combo(app_first + 3, app_colors, app_number(app.fields[3]), 278, 121, 104);
+    label(app_labels[6], 388, 124, 38);
+    edit(app_first + 6, app.fields[6], 425, 121, 27, 4);
+    label(app_labels[4], 12, 147, 124);
+    edit(app_first + 4, app.fields[4], 140, 144, 65, 16);
+    label(app_labels[5], 212, 147, 106);
+    edit(app_first + 5, app.fields[5], 318, 144, 65, 16);
+    label(L"Macintosh Model:", 12, 170, 124);
+    combo(app_model, app_models, app.model, 140, 167, 312);
+    label(L"CPU Type:", 12, 193, 124);
+    combo(app_cpu, app_cpus, app.cpu, 140, 190, 72);
+    label(L"(This setting affects the default application run mode)", 220, 190, 232);
+    const int row = 214;
     label(L"Gestalt overrides", 12, row, 420);
     auto list = make(L"LISTBOX", L"", WS_GROUP | WS_BORDER | WS_VSCROLL | WS_TABSTOP | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
                      app_gestalt_list, 12, row + 18, app_width - 24, 54);
@@ -3720,6 +3811,8 @@ uint32_t gestalt_selector(const std::string& statement)
         code = code << 8 | static_cast<unsigned char>(statement[i]);
     return code;
 }
+
+constexpr uint32_t machine_selector = 0x6d616368, architecture_selector = 0x73797361; // mach, sysa
 
 void update_app_gestalt(HWND window, AppPreferences& app, int command)
 {
@@ -3775,6 +3868,10 @@ void update_app_gestalt(HWND window, AppPreferences& app, int command)
         return;
     }
     uint32_t code = gestalt_selector(statement);
+    if (code == machine_selector || code == architecture_selector) {
+        message_box(window, L"Use Macintosh Model or CPU Type to change this value.", MB_OK | MB_ICONWARNING);
+        return;
+    }
     for (size_t i = 0; i < app.gestalts.size(); ++i)
         if ((command == app_gestalt_add || size_t(selected) != i) && gestalt_selector(app.gestalts[i]) == code) {
             message_box(window, L"That selector already exists. Select it and choose Update.", MB_OK | MB_ICONWARNING);
@@ -3800,9 +3897,34 @@ bool save_app_controls(HWND window, const AppPreferences& app)
 {
     AppPreferenceDraft draft;
     draft.fat = app.fat;
+    auto choice = [&](int id) {
+        auto current = SendDlgItemMessageW(window, id, CB_GETCURSEL, 0, 0);
+        return current == CB_ERR ? 0 : int(SendDlgItemMessageW(window, id, CB_GETITEMDATA, current, 0));
+    };
+    draft.model = choice(app_model);
+    draft.cpu = choice(app_cpu);
     for (unsigned i = 0; i < draft.fields.size(); ++i) {
         auto field = GetDlgItem(window, app_first + i);
-        auto value = preference_text(field);
+        auto value = i == 3 ? std::string{} : preference_text(field);
+        if (i == 1) {
+            auto minor = preference_text(GetDlgItem(window, app_minor));
+            auto patch = preference_text(GetDlgItem(window, app_patch));
+            if (!value.empty() && (!minor.empty() || !patch.empty()))
+                value += "." + (minor.empty() ? std::string("0") : minor);
+            if (!value.empty() && !patch.empty())
+                value += "." + patch;
+        }
+        else if (i == 2) {
+            auto height = preference_text(GetDlgItem(window, app_height_field));
+            if (!value.empty() && !height.empty())
+                value += "x" + height;
+            else
+                value.clear();
+        }
+        else if (i == 3) {
+            if (int depth = choice(app_first + 3))
+                value = std::to_string(depth);
+        }
         if (value.empty())
             continue;
         if (i == 0) {
@@ -3822,8 +3944,6 @@ bool save_app_controls(HWND window, const AppPreferences& app)
         }
         draft.fields[i] = std::move(value);
     }
-    if (app.fat && IsDlgButtonChecked(window, app_default_cpu) != BST_CHECKED)
-        draft.prefer_m68k = IsDlgButtonChecked(window, app_68k) == BST_CHECKED;
     draft.gestalts = app.gestalts;
     if (app.save(draft))
         return true;
@@ -4188,6 +4308,8 @@ LRESULT CALLBACK notice_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
     }
     if (msg == WM_COMMAND && data->application) {
         int id = LOWORD(wp);
+        if (HIWORD(wp) == CBN_SELCHANGE && (id == app_model || id == app_cpu || id == app_first + 3))
+            InvalidateRect(GetDlgItem(w, id), nullptr, FALSE);
         if (id == IDOK || id == IDCANCEL) {
             if (id == IDCANCEL || save_app_controls(w, *data->application)) {
                 data->result = id;
@@ -4330,7 +4452,7 @@ static int run_notice(HWND owner, Notice data)
     }
     if (data.application) {
         width = app_width + 2 * alert_frame;
-        height = app_height + 2 * alert_frame + (data.application->fat ? app_cpu_height : 0);
+        height = app_height + 2 * alert_frame;
     }
     if (data.find && data.find->query.field == FindField::name)
         data.simple_name = data.find->query.text;
@@ -4414,10 +4536,26 @@ void about_box(HWND owner)
     run_notice(owner, data);
 }
 
-void configure_app(HWND owner, const std::wstring& name, AppPreferenceDraft draft, int (*validate)(const char*),
+void configure_app(HWND owner, const std::wstring& name, HICON icon, AppPreferenceDraft draft, int (*validate)(const char*),
                    const std::function<bool(const AppPreferenceDraft&)>& save)
 {
-    AppPreferences app{std::move(draft), L"Configure App: " + name, validate, save};
+    // Lift managed overrides out of the generic list, including legacy hex selectors.
+    auto managed = [&](const std::string& line) {
+        auto code = gestalt_selector(line);
+        if (code != machine_selector && code != architecture_selector)
+            return false;
+        auto brace = line.find('{', line[8] == '0' ? 19 : 15);
+        long error, value;
+        if (brace != std::string::npos && sscanf(line.c_str() + brace, "{ %li , %li", &error, &value) == 2 && !error) {
+            if (code == machine_selector)
+                draft.model = int(value);
+            else if (!draft.cpu && (value == 1 || value == 2))
+                draft.cpu = value == 2 ? powerpc_cpu : 68040;
+        }
+        return true;
+    };
+    draft.gestalts.erase(std::remove_if(draft.gestalts.begin(), draft.gestalts.end(), managed), draft.gestalts.end());
+    AppPreferences app{std::move(draft), L"Configure App: " + name, icon, validate, save};
     Notice notice{IDCANCEL, L"Configure App", MB_OKCANCEL};
     notice.application = &app;
     run_notice(owner, notice);

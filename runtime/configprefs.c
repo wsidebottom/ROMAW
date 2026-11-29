@@ -1132,7 +1132,7 @@ int config_prefs_validate_line(const char* line)
     }
     if (key == 12 && !strncasecmp(line, "BitsPerPixel", key)) {
         return (n == 1 && strchr("01248", value[0])) ||
-               (n == 2 && ((!strncmp(value, "16", 2)) || !strncmp(value, "32", 2)));
+               (n == 2 && (!strncmp(value, "16", 2) || !strncmp(value, "24", 2) || !strncmp(value, "32", 2)));
     }
     return 1;
 }
@@ -1159,7 +1159,7 @@ static int config_key(const char* line, size_t length)
 static int app_config_key(const char* line, size_t length, int fat)
 {
     static const char* const fields[] = {
-        "WindowName", "SystemVersion", "Size", "BitsPerPixel", "SysZone", "ApplZone", "SysEnvironsProcessor"
+        "WindowName", "SystemVersion", "Size", "BitsPerPixel", "SysZone", "ApplZone", "DisplayScale", "SysEnvironsProcessor"
     };
     size_t equals, key;
     if (natural_key(line, length, &equals, &key) == 6)

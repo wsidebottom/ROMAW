@@ -159,15 +159,16 @@ void menu_icon(unsigned command, HICON icon);
 int message_box(HWND owner, const wchar_t* text, UINT flags);
 void about_box(HWND owner);
 inline constexpr std::array app_preference_keys{
-    "WindowName", "SystemVersion", "Size", "BitsPerPixel", "SysZone", "ApplZone"
+    "WindowName", "SystemVersion", "Size", "BitsPerPixel", "SysZone", "ApplZone", "DisplayScale"
 };
 struct AppPreferenceDraft {
     std::array<std::string, app_preference_keys.size()> fields;
     std::vector<std::string> gestalts;
     bool fat = false;
-    std::optional<bool> prefer_m68k;
+    int cpu = 0;
+    int model = 0;
 };
-void configure_app(HWND owner, const std::wstring& name, AppPreferenceDraft draft, int (*validate)(const char*),
+void configure_app(HWND owner, const std::wstring& name, HICON icon, AppPreferenceDraft draft, int (*validate)(const char*),
                    const std::function<bool(const AppPreferenceDraft&)>& save);
 // IDYES replaces, IDNO skips, IDCANCEL stops this transfer only.
 int conflict_box(HWND owner, const wchar_t* text);

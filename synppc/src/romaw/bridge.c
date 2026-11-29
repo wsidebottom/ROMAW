@@ -34,6 +34,7 @@
 #if defined(CYGWIN32) && defined(SDL) && defined(SYN68K)
 #include "rsys/everything.h"
 #include "Gestalt.h"
+#include "rsys/gestalt.h"
 #include "BinaryDecimal.h"
 #include "StdFilePkg.h"
 #include "OSUtil.h"
@@ -1939,6 +1940,9 @@ PRIVATE OSErr ppc_gestalt(OSType selector, LONGINT* response)
     if (ppc_active_context && cfm_architecture(ppc_active_context) == kMotorola68KArch)
         return Gestalt(selector, response);
     if (selector == gestaltSysArchitecture) {
+        OSErr configured;
+        if (ROMlib_configured_gestalt(selector, response, &configured))
+            return configured;
         *response = CL(gestaltPowerPC);
         return noErr;
     }

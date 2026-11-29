@@ -2115,9 +2115,13 @@ void configure_application(HWND owner, Item item)
         const auto count = config_prefs_get(prefs.c_str(), section, classic::app_preference_keys[i], value, sizeof value);
         draft.fields[i].assign(value, count);
     }
-    if (draft.fat && config_prefs_get(prefs.c_str(), section, "PreferM68K", value, sizeof value)) {
-        if (strcmp(value, "1") == 0 || strcmp(value, "0") == 0)
-            draft.prefer_m68k = value[0] == '1';
+    config_prefs_get(prefs.c_str(), section, "SysEnvironsProcessor", value, sizeof value);
+    draft.cpu = std::atoi(value);
+    if (!draft.cpu && draft.fat && config_prefs_get(prefs.c_str(), section, "PreferM68K", value, sizeof value)) {
+        if (strcmp(value, "1") == 0)
+            draft.cpu = 68040;
+        else if (strcmp(value, "0") == 0)
+            draft.cpu = 1; // PowerPC has no 68k processor override.
     }
     if (std::unique_ptr<FILE, decltype(&fclose)> script{config_prefs_open(prefs.c_str(), section), fclose}) {
         std::string statement;
@@ -2131,7 +2135,7 @@ void configure_application(HWND owner, Item item)
             statement.clear();
         }
     }
-    classic::configure_app(owner, item.name, std::move(draft), config_prefs_validate_line,
+    classic::configure_app(owner, item.name, item_icon(item), std::move(draft), config_prefs_validate_line,
                            [&](const classic::AppPreferenceDraft& edited) {
         std::unique_ptr<FILE, decltype(&fclose)> script(tmpfile(), fclose);
         if (!script)
@@ -2139,8 +2143,15 @@ void configure_application(HWND owner, Item item)
         for (size_t i = 0; i < edited.fields.size(); ++i)
             if (!edited.fields[i].empty())
                 fprintf(script.get(), "%s=%s\n", classic::app_preference_keys[i], edited.fields[i].c_str());
-        if (edited.prefer_m68k)
-            fprintf(script.get(), "PreferM68K=%d\n", *edited.prefer_m68k);
+        if (edited.cpu) {
+            const bool powerpc = edited.cpu == 1;
+            fprintf(script.get(), "SysEnvironsProcessor=%d\nGestalt('sysa')={0,%d};\n",
+                    powerpc ? 0 : edited.cpu, powerpc ? 2 : 1);
+            if (edited.fat)
+                fprintf(script.get(), "PreferM68K=%d\n", !powerpc);
+        }
+        if (edited.model)
+            fprintf(script.get(), "Gestalt('mach')={0,%d};\n", edited.model);
         for (const auto& statement : edited.gestalts)
             fprintf(script.get(), "%s\n", statement.c_str());
         return !ferror(script.get()) && !fflush(script.get()) &&

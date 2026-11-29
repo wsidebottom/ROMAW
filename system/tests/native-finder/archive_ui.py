@@ -110,6 +110,7 @@ def main():
         + drive_format
         + '\n[APPL.CFGF]\nWindowName="Existing title"\nSize=640x480\nPreferM68K=0\n'
         + "Gestalt('keep')={0,1};\nGestalt('gone')={0,2};\nDisplayScale=125\n"
+        + "Gestalt('mach')={0,4};\nGestalt(0x73797361)={0,2};\n"
     )
     (apps.parent / "ROMAW.ftm").write_text(
         "ZIP,,APPL,BAD!,x,x,Attempted override\nSIT,,APPL,BAD!,x,x,Attempted override\n"
@@ -834,8 +835,23 @@ def main():
         prefs = apps.parent / "ROMAW.prefs"
         dialog = configure("FAT Fixture")
         assert caption(get_item(dialog, 100)) == "Existing title"
-        assert caption(get_item(dialog, 102)) == "640x480"
-        assert send(get_item(dialog, 112), 0xF0) == 1  # BM_GETCHECK
+        assert caption(get_item(dialog, 102)) == "640"
+        assert caption(get_item(dialog, 109)) == "480"
+        assert caption(get_item(dialog, 106)) == "125"
+
+        def choice(id_):
+            combo = get_item(dialog, id_)
+            return send(combo, 0x150, send(combo, 0x147))  # CB_GETITEMDATA, CB_GETCURSEL
+
+        def select_choice(id_, value):
+            combo = get_item(dialog, id_)
+            for index in range(send(combo, 0x146)):  # CB_GETCOUNT
+                if send(combo, 0x150, index) == value:
+                    assert send(combo, 0x14E, index) == index  # CB_SETCURSEL
+                    return
+            raise AssertionError((id_, value))
+
+        assert choice(111) == 1  # Existing PowerPC preference.
         list_ = get_item(dialog, 113)
         assert send(list_, 0x18B) == 2  # LB_GETCOUNT
         assert send(list_, 0x186, 0) == 0  # LB_SETCURSEL
@@ -851,25 +867,31 @@ def main():
         field(dialog, 114, "'TEXT'")
         control_command(dialog, 115)  # Add
         wait(lambda: send(list_, 0x18B) == 2, "add Gestalt")
-        values = ("Configured Finder test", "7.6.1", "800x600", "16", "8m", "32m")
-        for id_, value in enumerate(values, 100):
+        values = {100: "Configured Finder test", 101: "7", 107: "6", 108: "1", 102: "800", 109: "600",
+                  104: "8m", 105: "32m", 106: "150"}
+        for id_, value in values.items():
             field(dialog, id_, value)
-        send(get_item(dialog, 111), 0xF5)  # BM_CLICK
+        select_choice(103, 24)
+        select_choice(110, 512)
+        select_choice(111, 68030)
         control_command(dialog, 1)
         wait(lambda: not is_window(dialog) and enabled(desktop), "save Configure App")
         saved = prefs.read_text()
-        assert "DisplayScale=125" in saved and "Gestalt('gone')" not in saved
+        assert "DisplayScale=150" in saved and "Gestalt('gone')" not in saved
         assert "Gestalt('keep')={0,3};" in saved and "Gestalt(0x74657374)={0,0x54455854};" in saved
-        assert "PreferM68K=1" in saved
+        for line in ("PreferM68K=1", "SystemVersion=7.6.1", "Size=800x600", "BitsPerPixel=24",
+                     "SysEnvironsProcessor=68030", "Gestalt('mach')={0,512};", "Gestalt('sysa')={0,1};"):
+            assert line in saved, line
+        assert "Gestalt(0x73797361)" not in saved
         dialog = configure("FAT Fixture")
-        assert [caption(get_item(dialog, id_)) for id_ in range(100, 106)] == list(values)
-        assert send(get_item(dialog, 111), 0xF0) == 1
+        assert all(caption(get_item(dialog, id_)) == value for id_, value in values.items())
+        assert (choice(103), choice(110), choice(111)) == (24, 512, 68030)
         field(dialog, 100, "discard")
         control_command(dialog, 2)
         wait(lambda: not is_window(dialog), "cancel Configure App")
         assert prefs.read_text() == saved
         dialog = configure("68k Fixture")
-        assert not get_item(dialog, 110)
+        assert (choice(103), choice(110), choice(111)) == (0, 0, 0)
         assert not caption(get_item(dialog, 100))
         field(dialog, 100, "New application settings")
         control_command(dialog, 1)
