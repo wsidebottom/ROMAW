@@ -851,7 +851,7 @@ def main():
                     return
             raise AssertionError((id_, value))
 
-        assert choice(111) == 1  # Existing PowerPC preference.
+        assert (choice(110), choice(111)) == (4, 1)  # Existing Macintosh Plus and PowerPC overrides.
         list_ = get_item(dialog, 113)
         assert send(list_, 0x18B) == 2  # LB_GETCOUNT
         assert send(list_, 0x186, 0) == 0  # LB_SETCURSEL
@@ -890,6 +890,15 @@ def main():
         control_command(dialog, 2)
         wait(lambda: not is_window(dialog), "cancel Configure App")
         assert prefs.read_text() == saved
+        dialog = configure("FAT Fixture")
+        for id_ in (103, 110, 111):
+            select_choice(id_, 0)
+        field(dialog, 106, "")
+        control_command(dialog, 1)
+        wait(lambda: not is_window(dialog), "restore default Configure App settings")
+        cleared = prefs.read_text().split("[APPL.CFGF]", 1)[1].split("\n[", 1)[0]
+        assert all(key not in cleared for key in ("PreferM68K", "SysEnvironsProcessor", "BitsPerPixel", "DisplayScale",
+                                                  "Gestalt('mach')", "Gestalt('sysa')"))
         dialog = configure("68k Fixture")
         assert (choice(103), choice(110), choice(111)) == (0, 0, 0)
         assert not caption(get_item(dialog, 100))
