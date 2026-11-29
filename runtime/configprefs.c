@@ -1161,7 +1161,8 @@ static int config_key(const char* line, size_t length)
 static int app_config_key(const char* line, size_t length, int fat)
 {
     static const char* const fields[] = {
-        "WindowName", "SystemVersion", "Size", "BitsPerPixel", "SysZone", "ApplZone", "DisplayScale", "SysEnvironsProcessor"
+        "WindowName", "SystemVersion", "Size", "BitsPerPixel", "SysZone", "ApplZone", "DisplayScale",
+        "SysEnvironsProcessor", "PretendScript"
     };
     size_t equals, key;
     if (natural_key(line, length, &equals, &key) == 6)
@@ -1177,7 +1178,7 @@ FILE* config_prefs_open(const char* path, const char* section)
     size_t length;
     char* bytes = read_path(path, &length);
     FILE* script = NULL;
-    int active = 0, format = 0, flags = 0;
+    int active = 0, format = 0, flags = 0, pretend_script = -1;
     if (!bytes)
         return NULL;
     script = tmpfile();
@@ -1200,6 +1201,14 @@ FILE* config_prefs_open(const char* path, const char* section)
                 while (v && isspace((unsigned char)value[v - 1]))
                     --v;
                 format = 1;
+                /* This checkbox changes just one flag. Apply it after legacy
+                   option snapshots so it cannot reset or be reset by them. */
+                if (kind == 3 && k == sizeof("PretendScript") - 1 && !strncasecmp(line, "PretendScript", k) &&
+                    v == 1 && (*value == '0' || *value == '1')) {
+                    pretend_script = *value - '0';
+                    offset = next;
+                    continue;
+                }
                 if (kind == 3 && !flags++)
                     fputs("Options={};\n", script);
                 if (kind == 6)
@@ -1215,6 +1224,8 @@ FILE* config_prefs_open(const char* path, const char* section)
         }
         offset = next;
     }
+    if (pretend_script >= 0)
+        fprintf(script, "PretendScript=%d;\n", pretend_script);
     if (!format || ferror(script) || fflush(script) || fseek(script, 0, SEEK_SET))
         goto invalid;
     goto done;

@@ -2117,6 +2117,9 @@ void configure_application(HWND owner, Item item)
     }
     config_prefs_get(prefs.c_str(), section, "SysEnvironsProcessor", value, sizeof value);
     draft.cpu = std::atoi(value);
+    if (!config_prefs_get(prefs.c_str(), section, "PretendScript", value, sizeof value))
+        config_prefs_get(prefs.c_str(), "Defaults", "PretendScript", value, sizeof value);
+    draft.pretend_script = strcmp(value, "1") == 0;
     if (!draft.cpu && draft.fat && config_prefs_get(prefs.c_str(), section, "PreferM68K", value, sizeof value)) {
         if (strcmp(value, "1") == 0)
             draft.cpu = 68040;
@@ -2152,6 +2155,7 @@ void configure_application(HWND owner, Item item)
         }
         if (edited.model)
             fprintf(script.get(), "Gestalt('mach')={0,%d};\n", edited.model);
+        fprintf(script.get(), "PretendScript=%d\n", edited.pretend_script);
         for (const auto& statement : edited.gestalts)
             fprintf(script.get(), "%s\n", statement.c_str());
         return !ferror(script.get()) && !fflush(script.get()) &&

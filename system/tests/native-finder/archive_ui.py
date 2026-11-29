@@ -111,6 +111,7 @@ def main():
         + '\n[APPL.CFGF]\nWindowName="Existing title"\nSize=640x480\nPreferM68K=0\n'
         + "Gestalt('keep')={0,1};\nGestalt('gone')={0,2};\nDisplayScale=125\n"
         + "Gestalt('mach')={0,4};\nGestalt(0x73797361)={0,2};\n"
+        + "PretendScript=1\n"
     )
     (apps.parent / "ROMAW.ftm").write_text(
         "ZIP,,APPL,BAD!,x,x,Attempted override\nSIT,,APPL,BAD!,x,x,Attempted override\n"
@@ -853,6 +854,10 @@ def main():
 
         assert (choice(110), choice(111)) == (4, 1)  # Existing Macintosh Plus and PowerPC overrides.
         list_ = get_item(dialog, 113)
+        get_property = api(user, "GetPropW", w.HANDLE, w.HWND, w.LPCWSTR)
+        assert get_property(list_, "FinderClassicListBox")
+        assert send(get_item(dialog, 119), 0xF0) == 1  # BM_GETCHECK
+        send(get_item(dialog, 119), 0xF5)  # BM_CLICK
         assert send(list_, 0x18B) == 2  # LB_GETCOUNT
         assert send(list_, 0x186, 0) == 0  # LB_SETCURSEL
         control_command(dialog, 113, 1)  # LBN_SELCHANGE
@@ -880,12 +885,14 @@ def main():
         assert "DisplayScale=150" in saved and "Gestalt('gone')" not in saved
         assert "Gestalt('keep')={0,3};" in saved and "Gestalt(0x74657374)={0,0x54455854};" in saved
         for line in ("PreferM68K=1", "SystemVersion=7.6.1", "Size=800x600", "BitsPerPixel=24",
-                     "SysEnvironsProcessor=68030", "Gestalt('mach')={0,512};", "Gestalt('sysa')={0,1};"):
+                     "SysEnvironsProcessor=68030", "Gestalt('mach')={0,512};", "Gestalt('sysa')={0,1};",
+                     "PretendScript=0"):
             assert line in saved, line
         assert "Gestalt(0x73797361)" not in saved
         dialog = configure("FAT Fixture")
         assert all(caption(get_item(dialog, id_)) == value for id_, value in values.items())
         assert (choice(103), choice(110), choice(111)) == (24, 512, 68030)
+        assert send(get_item(dialog, 119), 0xF0) == 0
         field(dialog, 100, "discard")
         control_command(dialog, 2)
         wait(lambda: not is_window(dialog), "cancel Configure App")
@@ -903,9 +910,10 @@ def main():
         assert (choice(103), choice(110), choice(111)) == (0, 0, 0)
         assert not caption(get_item(dialog, 100))
         field(dialog, 100, "New application settings")
+        send(get_item(dialog, 119), 0xF5)
         control_command(dialog, 1)
         wait(lambda: not is_window(dialog), "create Configure App section")
-        assert '[APPL.CFGM]\nWindowName="New application settings"' in prefs.read_text()
+        assert '[APPL.CFGM]\nWindowName="New application settings"\nPretendScript=1' in prefs.read_text()
         print("PASS classic Configure App, FAT CPU selection, Gestalt editing, reload and cancellation", flush=True)
 
         command(win_folder, "OrdinaryWindows", "copy_command")

@@ -64,6 +64,9 @@ int main(int argc, char** argv)
     assert(!config_prefs_validate_line("SysEnvironsProcessor=68060"));
     assert(config_prefs_set("processor.ini", "APPL.BART", "SysEnvironsProcessor", "68000"));
     expect_script("processor.ini", "APPL.BART", "SysEnvironsProcessor=68000;\n");
+    write_text("script-manager.ini", "[APPL.TEST]\nPretendScript=1\n[APPL.OTHR]\nPretendScript=0\nNoClock=1\n");
+    expect_script("script-manager.ini", "APPL.TEST", "PretendScript=1;\n");
+    expect_script("script-manager.ini", "APPL.OTHR", "Options={};\nNoClock=1;\nPretendScript=0;\n");
     assert(config_prefs_set("scale.ini", "APPL.TEST", "DisplayScale", "150"));
     assert(config_prefs_set("scale.ini", "APPL.OTHR", "DisplayScale", "200"));
     expect_script("scale.ini", "APPL.TEST", "DisplayScale=150;\n");

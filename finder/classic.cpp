@@ -3593,7 +3593,8 @@ constexpr const wchar_t* app_labels[] = {
 };
 enum AppControl {
     app_first = 100, app_minor = 107, app_patch, app_height_field, app_model, app_cpu, app_icon,
-    app_gestalt_list, app_gestalt_value, app_gestalt_add, app_gestalt_update, app_gestalt_delete, app_gestalt_type
+    app_gestalt_list, app_gestalt_value, app_gestalt_add, app_gestalt_update, app_gestalt_delete, app_gestalt_type,
+    app_script
 };
 constexpr int powerpc_cpu = 1;
 struct AppChoice { int value; const wchar_t* text; };
@@ -3607,6 +3608,7 @@ constexpr AppChoice app_models[] = {{0, L"Not Set"},
 struct AppPreferences : AppPreferenceDraft {
     std::wstring title;
     HICON icon;
+    HFONT italic;
     int (*validate)(const char*);
     const std::function<bool(const AppPreferenceDraft&)>& save;
 };
@@ -3655,7 +3657,7 @@ struct Notice {
 
 // Match the dBoxProc frame used by the classic Window Manager.
 constexpr int alert_frame = 8;
-constexpr int app_width = 464, app_height = 376;
+constexpr int app_width = 464, app_height = 400;
 
 int app_number(const std::string& text)
 {
@@ -3689,7 +3691,7 @@ LRESULT CALLBACK app_combo_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp, UIN
             if (size >= 0) {
                 std::wstring text(size + 1, L'\0');
                 SendMessageW(window, CB_GETLBTEXT, index, reinterpret_cast<LPARAM>(text.data()));
-                auto old = SelectObject(dc, GetDlgCtrlID(window) == app_cpu ? geneva : chicago);
+                auto old = SelectObject(dc, chicago);
                 RECT label{4, 1, bounds.right - 18, bounds.bottom - 1};
                 draw_text(dc, text.c_str(), -1, &label, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
                 SelectObject(dc, old);
@@ -3774,14 +3776,21 @@ void build_app_controls(HWND window, const AppPreferences& app)
     label(L"Macintosh Model:", 12, 170, 124);
     combo(app_model, app_models, app.model, 140, 167, 312);
     label(L"CPU Type:", 12, 193, 124);
-    combo(app_cpu, app_cpus, app.cpu, 140, 190, 76);
-    label(L"(This setting affects the", 221, 187, 231);
-    label(L"default application run mode)", 229, 201, 223);
-    const int row = 214;
+    combo(app_cpu, app_cpus, app.cpu, 140, 190, 88);
+    for (auto note : {label(L"(This setting affects the", 234, 187, 218),
+                      label(L"default application run mode)", 242, 201, 210)})
+        if (app.italic)
+            SendMessageW(note, WM_SETFONT, reinterpret_cast<WPARAM>(app.italic), FALSE);
+    auto script = make(L"BUTTON", L"Pretend Script Manager", BS_AUTOCHECKBOX | WS_TABSTOP, app_script,
+                       12, 214, 220, 20);
+    style_checkbox(script);
+    SendMessageW(script, BM_SETCHECK, app.pretend_script ? BST_CHECKED : BST_UNCHECKED, 0);
+    const int row = 238;
     label(L"Gestalt overrides", 12, row, 420);
     auto list = make(L"LISTBOX", L"", WS_GROUP | WS_BORDER | WS_VSCROLL | WS_TABSTOP | LBS_NOTIFY |
                                         LBS_NOINTEGRALHEIGHT | LBS_DISABLENOSCROLL,
                      app_gestalt_list, 12, row + 18, app_width - 24, 54);
+    style_listbox(list);
     for (const auto& statement : app.gestalts)
         SendMessageW(list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(preference_wide(statement).c_str()));
     label(L"Type", 12, row + 77, 96);
@@ -3905,6 +3914,7 @@ bool save_app_controls(HWND window, const AppPreferences& app)
     };
     draft.model = choice(app_model);
     draft.cpu = choice(app_cpu);
+    draft.pretend_script = IsDlgButtonChecked(window, app_script) == BST_CHECKED;
     for (unsigned i = 0; i < draft.fields.size(); ++i) {
         auto field = GetDlgItem(window, app_first + i);
         auto value = i == 3 ? std::string{} : preference_text(field);
@@ -4557,10 +4567,18 @@ void configure_app(HWND owner, const std::wstring& name, HICON icon, AppPreferen
         return true;
     };
     draft.gestalts.erase(std::remove_if(draft.gestalts.begin(), draft.gestalts.end(), managed), draft.gestalts.end());
-    AppPreferences app{std::move(draft), L"Configure App: " + name, icon, validate, save};
+    LOGFONTW font{};
+    HFONT italic = nullptr;
+    if (GetObjectW(geneva, sizeof font, &font)) {
+        font.lfItalic = TRUE;
+        italic = CreateFontIndirectW(&font);
+    }
+    AppPreferences app{std::move(draft), L"Configure App: " + name, icon, italic, validate, save};
     Notice notice{IDCANCEL, L"Configure App", MB_OKCANCEL};
     notice.application = &app;
     run_notice(owner, notice);
+    if (italic)
+        DeleteObject(italic);
 }
 
 // Return a standard dialog result from the shared classic notice

@@ -167,6 +167,7 @@ struct AppPreferenceDraft {
     bool fat = false;
     int cpu = 0;
     int model = 0;
+    bool pretend_script = false;
 };
 void configure_app(HWND owner, const std::wstring& name, HICON icon, AppPreferenceDraft draft, int (*validate)(const char*),
                    const std::function<bool(const AppPreferenceDraft&)>& save);
