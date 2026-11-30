@@ -749,11 +749,26 @@ P4(PUBLIC pascal trap, FormatStatus, StringToExtended, Str255, string, NumFormat
 P4(PUBLIC pascal trap, FormatStatus, ExtendedToString, Extended80*, xp, NumFormatStringRec*, formatp, NumberParts*,
    partsp, Str255, string)
 {
+    /* Classic Date & Time supplies a compiled two-digit decimal format.
+       Ignore the three private longwords between its header and terminator. */
+    static const Byte two_digits[] = {
+        0x2e, 0, 0, 3, 0, 0, 0, 0, 0, 3, 0, 3, 0, 3, 0, 2,
+        0,    0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0,
+    };
     ieee_t val;
     FormatStatus retval;
     char buf[256];
 
     val = x80_to_ieee(xp);
+    const Byte* format = (const Byte*)formatp;
+    if (val >= 0 && val < 100 && val == (int)val && script_span(format, 46) &&
+        !memcmp(format, two_digits, sizeof two_digits) && format[44] == 2 && format[45] == 6) {
+        int number = (int)val;
+        string[0] = 2;
+        string[1] = '0' + number / 10;
+        string[2] = '0' + number % 10;
+        return noErr;
+    }
 #if !defined(CYGWIN32)
     sprintf(buf, "%Lg", val);
 #else
