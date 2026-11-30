@@ -22,11 +22,14 @@ Applications calling the Toolbox `GetColor` API use the standard Windows colour
 dialog, owned by the application's host window, with custom colour controls
 expanded. The application prompt appears in the title. The sixteen custom colour
 slots are saved in the resource fork of
-`System Folder:Preferences:ROMAW` as resource `wClr` 128 (sixteen big-endian
-`RGBColor` records), including custom slots added before cancelling the dialog.
+`System Folder:Preferences:ROMAW` as a standard `clut` 128 resource (sixteen indexed
+`ColorSpec` entries), editable with ResEdit. This includes custom slots added
+before cancelling the dialog.
 Windows selects 8-bit RGB components, expanded to
 16-bit Macintosh components on acceptance; Cancel retains the exact original
-colour. Applications implementing their own colour controls are unaffected.
+colour. Existing `wClr` 128 slots migrate automatically to `clut` 128; the old
+record is retained as a recovery copy. Applications implementing their own colour
+controls are unaffected. Restart ROMAW after editing the saved table externally.
 
 ## Window size and display scale
 

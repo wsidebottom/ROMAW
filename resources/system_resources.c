@@ -593,30 +593,50 @@ done:
     return error;
 }
 
-/* Persist the native picker palette with the other editable System overrides. */
+/* Persist a standard ColorTable so ResEdit can edit the native picker slots. */
 int ROMlib_color_picker_custom_colors(unsigned short colors[16][3], int save)
 {
-    const Size size = 16 * 3 * 2;
+    const Size size = 8 + 16 * 8;
     INTEGER previous = C_CurResFile();
     BOOLEAN load = ResLoad;
-    int ok = 0;
+    int ok = 0, legacy = 0;
     Handle resource = NULL;
     if (!preferences_ready)
         return 0;
     C_UseResFile(CW(SysMap));
     ResLoad = TRUE;
-    resource = C_Get1Resource(TICK("wClr"), 128);
+    resource = C_Get1Resource(TICK("clut"), 128);
     /* Get1Resource clears resNotFound for the System 7 compatibility path. */
     if (!resource && C_ResError() != noErr && C_ResError() != resNotFound)
         goto done;
-    /* Preserve malformed or protected saved resources rather than replacing them. */
-    if (resource && (GetHandleSize(resource) != size || (save && (C_GetResAttrs(resource) & resProtected))))
-        goto done;
+    if (!resource && !save) {
+        resource = C_Get1Resource(TICK("wClr"), 128);
+        if (!resource && C_ResError() != noErr && C_ResError() != resNotFound)
+            goto done;
+        legacy = resource != NULL;
+    }
+    /* Validate the whole table before reading any slots or replacing saved data. */
+    if (resource) {
+        if (GetHandleSize(resource) != (legacy ? 96 : size) || (save && (C_GetResAttrs(resource) & resProtected)))
+            goto done;
+        if (!legacy) {
+            const unsigned char* bytes = (const unsigned char*)STARH(resource);
+            unsigned used = 0;
+            if (be16(bytes + 6) != 15)
+                goto done;
+            for (unsigned i = 0; i < 16; ++i) {
+                unsigned slot = be16(bytes + 4) & 0x8000 ? i : be16(bytes + 8 + i * 8);
+                if (slot >= 16 || (used & (1U << slot)))
+                    goto done;
+                used |= 1U << slot;
+            }
+        }
+    }
     if (save && !resource) {
         resource = NewHandleSys(size);
         if (!resource)
             goto done;
-        C_AddResource(resource, TICK("wClr"), 128, (StringPtr) "\023Custom colour slots");
+        C_AddResource(resource, TICK("clut"), 128, (StringPtr) "\023Custom colour slots");
         if (C_ResError() != noErr) {
             DisposHandle(resource);
             goto done;
@@ -624,15 +644,21 @@ int ROMlib_color_picker_custom_colors(unsigned short colors[16][3], int save)
     }
     if (resource) {
         unsigned char* bytes = (unsigned char*)STARH(resource);
+        if (save) {
+            put32(bytes, 0);      /* ctSeed */
+            put16(bytes + 4, 0);  /* ctFlags: explicit slot values */
+            put16(bytes + 6, 15); /* ctSize is the final entry index. */
+        }
         for (unsigned i = 0; i < 16; ++i) {
+            unsigned slot = legacy || save || (be16(bytes + 4) & 0x8000) ? i : be16(bytes + 8 + i * 8);
+            if (save)
+                put16(bytes + 8 + i * 8, i);
             for (unsigned j = 0; j < 3; ++j) {
-                unsigned offset = (i * 3 + j) * 2;
-                if (save) {
-                    bytes[offset] = colors[i][j] >> 8;
-                    bytes[offset + 1] = colors[i][j];
-                }
+                unsigned offset = legacy ? (i * 3 + j) * 2 : 10 + i * 8 + j * 2;
+                if (save)
+                    put16(bytes + offset, colors[slot][j]);
                 else
-                    colors[i][j] = (unsigned short)bytes[offset] << 8 | bytes[offset + 1];
+                    colors[slot][j] = be16(bytes + offset);
             }
         }
         if (save) {
@@ -642,6 +668,10 @@ int ROMlib_color_picker_custom_colors(unsigned short colors[16][3], int save)
             C_UpdateResFile(CW(SysMap));
             if (C_ResError() != noErr)
                 goto done;
+        }
+        else if (legacy) {
+            /* Keep the old record as a recovery copy; the clut takes precedence. */
+            ROMlib_color_picker_custom_colors(colors, 1);
         }
     }
     ok = 1;
