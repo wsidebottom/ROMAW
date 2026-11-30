@@ -16,6 +16,18 @@ their 68K entry path.
 See [synppc](../synppc/README.md) and [application notes](README.md#application-investigations)
 for limits and required local libraries. Proprietary runtime files are not distributed.
 
+## Colour selection
+
+Applications calling the Toolbox `GetColor` API use the standard Windows colour
+dialog, owned by the application's host window, with custom colour controls
+expanded. The application prompt appears in the title. The sixteen custom colour
+slots are saved in the resource fork of
+`System Folder:Preferences:ROMAW` as resource `wClr` 128 (sixteen big-endian
+`RGBColor` records), including custom slots added before cancelling the dialog.
+Windows selects 8-bit RGB components, expanded to
+16-bit Macintosh components on acceptance; Cancel retains the exact original
+colour. Applications implementing their own colour controls are unaffected.
+
 ## Window size and display scale
 
 Window sizes are remembered in the application type/creator section of the

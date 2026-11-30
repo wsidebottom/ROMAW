@@ -80,6 +80,12 @@ matching-window check in `WindowMgr.a`'s `EndUpdate`.
 | 68K runtime and hardware comparison | `syn68k/tests/check-core.sh`, `syn68k/tests/check-hardware.ps1` |
 | PPC runtime and hardware comparison | `synppc/tests/check-core.sh`, `synppc/tests/check-runtime.ps1`, `synppc/tests/check-hardware.ps1` |
 
+`./system/tests/check-ui.ps1 color-slots` saves and reloads all sixteen native
+colour-picker custom slots across two Windows ROMAW processes, using an isolated
+profile and the actual `System Folder:Preferences:ROMAW` resource fork. The
+`native-dialog` check in `check-ui.sh` covers the common dialog and Toolbox reply
+conversion, including cancellation, host failures and aliased input/output.
+
 `./system/tests/check-ui.ps1 print-cancel -ROMAW D:/Source/ROMAW/windows-binaries/bin/ROMAW.exe`
 checks explicit print-dialog cancellation and PrOpenDoc's implicit cancellation,
 retry, host errors and graphics-port preservation under PPC interpreter and JIT

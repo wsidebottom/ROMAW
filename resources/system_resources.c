@@ -5,7 +5,8 @@
 
   Classes:   None.
 
-  Functions: ROMlib_romaw_preferences_spec, ROMlib_load_system_preferences, ROMlib_open_embedded_system, ROMlib_save_system_preferences
+  Functions: ROMlib_romaw_preferences_spec, ROMlib_load_system_preferences, ROMlib_open_embedded_system, ROMlib_save_system_preferences,
+             ROMlib_color_picker_custom_colors
 
   Origin:    Existing repository source in executor/src/resources; original attribution and provenance comments are
              preserved below.
@@ -590,4 +591,62 @@ done:
     free(fork);
     saving = 0;
     return error;
+}
+
+/* Persist the native picker palette with the other editable System overrides. */
+int ROMlib_color_picker_custom_colors(unsigned short colors[16][3], int save)
+{
+    const Size size = 16 * 3 * 2;
+    INTEGER previous = C_CurResFile();
+    BOOLEAN load = ResLoad;
+    int ok = 0;
+    Handle resource = NULL;
+    if (!preferences_ready)
+        return 0;
+    C_UseResFile(CW(SysMap));
+    ResLoad = TRUE;
+    resource = C_Get1Resource(TICK("wClr"), 128);
+    /* Get1Resource clears resNotFound for the System 7 compatibility path. */
+    if (!resource && C_ResError() != noErr && C_ResError() != resNotFound)
+        goto done;
+    /* Preserve malformed or protected saved resources rather than replacing them. */
+    if (resource && (GetHandleSize(resource) != size || (save && (C_GetResAttrs(resource) & resProtected))))
+        goto done;
+    if (save && !resource) {
+        resource = NewHandleSys(size);
+        if (!resource)
+            goto done;
+        C_AddResource(resource, TICK("wClr"), 128, (StringPtr) "\023Custom colour slots");
+        if (C_ResError() != noErr) {
+            DisposHandle(resource);
+            goto done;
+        }
+    }
+    if (resource) {
+        unsigned char* bytes = (unsigned char*)STARH(resource);
+        for (unsigned i = 0; i < 16; ++i) {
+            for (unsigned j = 0; j < 3; ++j) {
+                unsigned offset = (i * 3 + j) * 2;
+                if (save) {
+                    bytes[offset] = colors[i][j] >> 8;
+                    bytes[offset + 1] = colors[i][j];
+                }
+                else
+                    colors[i][j] = (unsigned short)bytes[offset] << 8 | bytes[offset + 1];
+            }
+        }
+        if (save) {
+            C_ChangedResource(resource);
+            if (C_ResError() != noErr)
+                goto done;
+            C_UpdateResFile(CW(SysMap));
+            if (C_ResError() != noErr)
+                goto done;
+        }
+    }
+    ok = 1;
+done:
+    ResLoad = load;
+    C_UseResFile(previous);
+    return ok;
 }

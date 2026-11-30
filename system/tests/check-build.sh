@@ -290,8 +290,7 @@ EOF
         grep -q 'windres.*image-file-icons' "$fixture/image-icons-rebuild.log"
       done
       for pair in 'menu_right_arrow icns menus/stdmdef' 'menu_up_arrow icns menus/stdmdef' \
-        'menu_down_arrow icns menus/stdmdef' 'popup_down_arrow icns controls/ctlPopup' \
-        'color_picker_normal png quickdraw/qColorPicker' 'color_wheel_4 png ui/color_wheel_bits'; do
+        'menu_down_arrow icns menus/stdmdef' 'popup_down_arrow icns controls/ctlPopup'; do
         read -r asset extension consumer <<<"$pair"
         bitmap_output="$obj/generated/$asset.inc"
         cp -p "$bitmap_output" "$fixture/$asset.inc"

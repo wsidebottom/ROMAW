@@ -1,7 +1,7 @@
 /*+===================================================================
   File:      hostdialog.h
 
-  Summary:   Host modal dialogs. No Macintosh UI or guest pointers in this interface. ifndef RSYS_HOSTDIALOG_H
+  Summary:   Host modal dialogs with native values and no guest pointers.
 
   Classes:   None.
 
@@ -27,6 +27,10 @@ typedef struct {
 /* 1 accepted, 0 cancelled, -1 failed. Cancellation preserves settings. */
 int host_print_dialog(int page_setup, host_print_settings* settings);
 int host_print_available(void);
+/* MacRoman title; host-order 16-bit RGB. 1 accepted, 0 cancelled, -1 failed.
+   Cancellation/failure preserves selected RGB components. Custom slots are
+   returned on acceptance or cancellation, and preserved on failure. */
+int host_color_dialog(const char* title, unsigned short components[3], unsigned short custom[16][3]);
 FILE* host_print_spool(char** path);
 int host_print_submit(const char* pdf_path);
 void host_print_reset(void);

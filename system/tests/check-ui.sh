@@ -180,6 +180,12 @@ case "$check" in
         -o "$root/build/native-dialogs-test.exe"
       "$root/build/native-dialogs-test.exe"
 
+      "$cc" -std=gnu17 -g -O0 -DHAVE_CONFIG_H \
+        -Isystem/obj -I. -Iinclude -Ifrontend-sdl -Iplatform/os/mingw32 \
+        -I"platform/arch/$arch" -Iplatform/os/cygwin32 -I"$prefix/include" \
+        system/tests/native_color_reply_test.c -o "$root/build/native-color-reply-test.exe"
+      "$root/build/native-color-reply-test.exe"
+
       "$cc" -std=gnu17 -g -O0 \
         -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables \
         -fno-jump-tables -Wl,--gc-sections -DHAVE_CONFIG_H \

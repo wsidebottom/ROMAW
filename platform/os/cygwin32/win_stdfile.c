@@ -1,12 +1,12 @@
 /*+===================================================================
   File:      win_stdfile.c
 
-  Summary:   Windows common file dialogs. No Macintosh dialog fallback.
+  Summary:   Windows common file and color dialogs. No Macintosh dialog fallback.
 
   Classes:   ImageBackupProgress, ImageBackupProgressVtable.
 
   Functions: host_dialog_error, host_file_dialog, host_file_dialog_filtered, host_image_dialog,
-             host_image_confirm_incomplete
+             host_image_confirm_incomplete, host_color_dialog
 
   Origin:    Existing repository source in executor/src/config/os/cygwin32; original attribution and provenance comments
              are preserved below.
@@ -14,7 +14,7 @@
   Copyright and Legal notices: File-specific notices, where present, are retained below. License reference: COPYING.
 ===================================================================+*/
 
-/* Windows common file dialogs. No Macintosh dialog fallback. */
+/* Windows common file and color dialogs. No Macintosh dialog fallback. */
 #define USE_WINDOWS_NOT_MAC_TYPEDEFS_AND_DEFINES
 #include "rsys/common.h"
 #include "rsys/hostdialog.h"
@@ -102,6 +102,57 @@ static WCHAR* to_wide(const char* text, UINT codepage)
         return NULL;
     }
     return wide;
+}
+
+static UINT_PTR CALLBACK color_dialog_hook(HWND window, UINT message, WPARAM wp, LPARAM lp)
+{
+    (void)wp;
+    if (message == WM_INITDIALOG) {
+        const CHOOSECOLORW* dialog = (const CHOOSECOLORW*)lp;
+        const WCHAR* title = (const WCHAR*)dialog->lCustData;
+        if (title && title[0])
+            SetWindowTextW(window, title);
+    }
+    return 0;
+}
+
+int host_color_dialog(const char* title, unsigned short components[3], unsigned short custom[16][3])
+{
+    COLORREF custom_colors[16];
+    for (unsigned i = 0; i < 16; ++i)
+        custom_colors[i] = RGB(custom[i][0] >> 8, custom[i][1] >> 8, custom[i][2] >> 8);
+    uint32 saved_fpu = ROMlib_get_fcw_fsw();
+    WCHAR* wide_title = to_wide(title, 10000);
+    CHOOSECOLORW dialog = {0};
+    int result = -1;
+    if (title && !wide_title)
+        goto done;
+    dialog.lStructSize = sizeof dialog;
+    dialog.hwndOwner = cygwin_sdlwindow();
+    dialog.rgbResult = RGB(components[0] >> 8, components[1] >> 8, components[2] >> 8);
+    dialog.lpCustColors = custom_colors;
+    dialog.Flags = CC_RGBINIT | CC_FULLOPEN | CC_ENABLEHOOK;
+    dialog.lpfnHook = color_dialog_hook;
+    dialog.lCustData = (LPARAM)wide_title;
+    if (ChooseColorW(&dialog)) {
+        components[0] = GetRValue(dialog.rgbResult) * 257;
+        components[1] = GetGValue(dialog.rgbResult) * 257;
+        components[2] = GetBValue(dialog.rgbResult) * 257;
+        result = 1;
+    }
+    else
+        result = CommDlgExtendedError() ? -1 : 0;
+    if (result >= 0) {
+        for (unsigned i = 0; i < 16; ++i) {
+            custom[i][0] = GetRValue(custom_colors[i]) * 257;
+            custom[i][1] = GetGValue(custom_colors[i]) * 257;
+            custom[i][2] = GetBValue(custom_colors[i]) * 257;
+        }
+    }
+done:
+    free(wide_title);
+    ROMlib_set_fcw_fsw(saved_fpu);
+    return result;
 }
 
 static int file_dialog(int save, const char* title, const char* directory, const char* name, char** path, int images,

@@ -32,6 +32,8 @@ extern int ROMlib_resource_file_already_open(const FSSpec* spec, Boolean* in_cha
 extern INTEGER ROMlib_open_internal_resource(int fd, LONGINT length);
 extern INTEGER ROMlib_open_embedded_system(void);
 extern void ROMlib_load_system_preferences(void);
+/* Sixteen host-order RGB slots stored as big-endian RGBColor records in wClr 128. */
+extern int ROMlib_color_picker_custom_colors(unsigned short colors[16][3], int save);
 extern OSErr ROMlib_save_system_preferences(INTEGER refnum);
 
 #endif

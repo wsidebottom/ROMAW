@@ -29,21 +29,6 @@ from PIL import Image
 
 # Expected native artwork bytes, independent of image-file encoding.
 EXPECTED = {
-    "color_picker_normal.png": (13, 22, 1, "391886f730902a2ded07e139951bf8bec8dc33215cb79cf86158ddcbc765c971"),
-    "color_picker_lower_highlighted.png": (
-        13,
-        22,
-        1,
-        "d5094220205d58fa83a3f31a3311060827b8b760e03dde66c5d4b3fada1e2549",
-    ),
-    "color_picker_upper_highlighted.png": (
-        13,
-        22,
-        1,
-        "ea94b19098ac17a748fe5665cfa754c6c877f8a4c5d569e8550a8a2bba0f973c",
-    ),
-    "color_wheel_4.png": (208, 208, 4, "a3f8ced8e279e16388e4d9a9aa130b8db4e223a0b988fe0912eaf862863f52e9"),
-    "color_wheel_8.png": (208, 208, 8, "447f5c11fc625da88457b6778342534b4ed14585d14e934c3e2cb258cf0e4aa9"),
     "alarm.icns": (16, 16, 1, "a4b09666239bb9dc89b375fd4d196ac7c5e362f5451b28a5d973109c2a6e7728"),
     "scrollbar_track.png": (8, 8, 1, "b05163bb0e8ecf940f4e8897f0835bc32956f656b6960f3e5dbd983833a21545"),
 }
@@ -148,7 +133,7 @@ class BitmapAssetsTest(unittest.TestCase):
         Image.new("RGB", (3, 2)).save(output, format="PNG")
         with self.assertRaises(ValueError):
             bitmaps.read_bitmap(output.getvalue())
-        data = (ROOT / "bitmaps/color_picker_normal.png").read_bytes()
+        data = (ROOT / "bitmaps/scrollbar_track.png").read_bytes()
         for length in (0, 33, 45):
             with self.subTest(length=length), self.assertRaises(ValueError):
                 bitmaps.read_png(data[:length])
@@ -159,7 +144,7 @@ class BitmapAssetsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             bitmaps.read_png(output.getvalue())
         with self.assertRaises(ValueError):
-            bitmaps.initializer(data, (8, 8, 1))
+            bitmaps.initializer(data, (9, 8, 1))
 
     def test_native_bytes_and_dimensions_match_artwork(self):
         self.assertFalse(list((ROOT / "bitmaps").glob("*.bmp")))

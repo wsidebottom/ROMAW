@@ -662,7 +662,6 @@ extern void gd_set_bpp(GDHandle gd, boolean_t color_p, boolean_t fixed_p, int bp
 extern void ROMlib_InitGWorlds(void);
 
 extern void pixmap_set_pixel_fields(PixMap* pixmap, int bpp);
-extern void ROMlib_color_picker_request_close(void);
 extern const rgb_spec_t* pixmap_rgb_spec(const PixMap* pixmap);
 
 extern void pixmap_black_white(const PixMap* pixmap, uint32* black_return, uint32* white_return);

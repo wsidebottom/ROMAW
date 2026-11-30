@@ -24,6 +24,45 @@
 #include <assert.h>
 static int response, deleted, dialog_calls;
 static DWORD extended_error;
+static UINT_PTR CALLBACK color_dialog_hook(HWND window, UINT message, WPARAM wp, LPARAM lp);
+static int real_color_check, color_panel_initialized;
+static BOOL(WINAPI* system_color)(LPCHOOSECOLORW) = ChooseColorW;
+
+static UINT_PTR CALLBACK cancel_color_panel(HWND window, UINT message, WPARAM wp, LPARAM lp)
+{
+    if (message == WM_INITDIALOG) {
+        WCHAR title[256];
+        /* Run the production hook before checking the MacRoman prompt. */
+        color_dialog_hook(window, message, wp, lp);
+        assert(GetWindowTextW(window, title, 256));
+        assert(!wcscmp(title, L"Pick caf\x00e9"));
+        color_panel_initialized = 1;
+        PostMessageW(window, WM_COMMAND, IDCANCEL, 0);
+    }
+    return 0;
+}
+
+static BOOL WINAPI test_color(LPCHOOSECOLORW dialog)
+{
+    assert(dialog->lStructSize == sizeof *dialog);
+    assert(dialog->hwndOwner == (HWND)12345);
+    assert((dialog->Flags & (CC_RGBINIT | CC_FULLOPEN | CC_ENABLEHOOK)) == (CC_RGBINIT | CC_FULLOPEN | CC_ENABLEHOOK));
+    assert(dialog->rgbResult == RGB(0x12, 0x80, 0xff));
+    assert(dialog->lpCustColors && dialog->lpfnHook);
+    assert(!wcscmp((const WCHAR*)dialog->lCustData, L"Pick caf\x00e9"));
+    if (real_color_check) {
+        dialog->hwndOwner = NULL;
+        dialog->lpfnHook = cancel_color_panel;
+        BOOL accepted = system_color(dialog);
+        assert(!accepted && !CommDlgExtendedError());
+        return accepted;
+    }
+    /* Common dialogs may modify rgbResult even when the user cancels. */
+    dialog->rgbResult = RGB(0, 0x81, 0xff);
+    dialog->lpCustColors[3] = RGB(0x10, 0x20, 0x30);
+    return response;
+}
+
 static char remembered_directory[32768];
 static const WCHAR* expected_initial = L"D:\\Folder\\*.*";
 static int unnamed_save;
@@ -90,6 +129,7 @@ static int WINAPI test_caps(HDC dc, int cap)
     abort();
 }
 
+#define ChooseColorW test_color
 #define PrintDlgW test_print
 #define PageSetupDlgW test_page
 #define CommDlgExtendedError test_error
@@ -223,6 +263,25 @@ static BOOL WINAPI test_save(LPOPENFILENAMEW ofn)
 
 int main(void)
 {
+    unsigned short custom[16][3] = {{0}};
+    unsigned short color[3] = {0x1234, 0x80ab, 0xffff};
+    const unsigned short original[3] = {0x1234, 0x80ab, 0xffff};
+    assert(host_color_dialog("Pick caf\216", color, custom) == 0);
+    assert(!memcmp(color, original, sizeof color));
+    assert(custom[3][0] == 0x1010 && custom[3][1] == 0x2020 && custom[3][2] == 0x3030);
+    extended_error = CDERR_INITIALIZATION;
+    assert(host_color_dialog("Pick caf\216", color, custom) == -1);
+    assert(!memcmp(color, original, sizeof color));
+    extended_error = 0;
+    response = 1;
+    assert(host_color_dialog("Pick caf\216", color, custom) == 1);
+    assert(color[0] == 0 && color[1] == 0x8181 && color[2] == 0xffff);
+    memcpy(color, original, sizeof color);
+    real_color_check = 1;
+    assert(host_color_dialog("Pick caf\216", color, custom) == 0 && color_panel_initialized);
+    assert(!memcmp(color, original, sizeof color));
+    real_color_check = 0;
+    response = 0;
     host_print_settings settings = {612, 792, 2, 9, 1, 36, 36, 36, 36};
     host_print_settings before = settings;
     char* path = NULL;
@@ -298,6 +357,6 @@ int main(void)
     DeleteFileA(path);
     free(path);
     puts(
-        "Native Windows dialogs: open/save, print/page setup, cancel, failure, settings, DC ownership and temporary spool passed");
+        "Native Windows dialogs: color conversion/cancel/failure/prompt, open/save, print/page setup, cancel, failure, settings, DC ownership and temporary spool passed");
     return 0;
 }

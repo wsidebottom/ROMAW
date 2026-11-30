@@ -12,6 +12,48 @@
 #   Copyright and Legal notices: Applicable repository license: COPYING.
 # ===================================================================+
 
+function Invoke-Check-color-slots {
+    param(
+        [string]$Gdb = 'C:\msys64\mingw64\bin\gdb.exe',
+        [string]$ROMAW = ''
+    )
+    $ErrorActionPreference = 'Stop'
+    $root = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+    if (-not $ROMAW) { $ROMAW = Join-Path $root 'windows-binaries/bin/ROMAW.exe' }
+    $ROMAW = (Resolve-Path -LiteralPath $ROMAW).Path
+    $fixture = Join-Path $root ('build/color-slots.' + [guid]::NewGuid().ToString('N'))
+    $profileHome = Join-Path $fixture 'profile'
+    New-Item -ItemType Directory -Path (Join-Path $profileHome '.romaw/Apps/System Folder') -Force | Out-Null
+    [IO.File]::WriteAllText((Join-Path $profileHome '.romaw/ROMAW.prefs'), "[HostDrives]`nSidecarDrives=none`n")
+    $previousHome = $env:USERPROFILE
+    $probe = (Join-Path $PSScriptRoot 'color_slots_probe.py').Replace('\', '/')
+    try {
+        $env:USERPROFILE = $profileHome
+        foreach ($reload in @(0, 1)) {
+            $commands = Join-Path $fixture "reload-$reload.gdb"
+            @('set pagination off', 'set confirm off', 'break romaw_finder_main', 'run -sdlaudio test',
+                "set `$color_reload = $reload", "source $probe", 'quit') | Set-Content -LiteralPath $commands
+            $log = Join-Path $fixture "reload-$reload.log"
+            $errors = Join-Path $fixture "reload-$reload.err"
+            $process = Start-Process -FilePath $Gdb -WindowStyle Hidden -PassThru `
+                -ArgumentList @('-batch', '-x', ('"' + $commands + '"'), ('"' + $ROMAW + '"')) `
+                -WorkingDirectory $fixture -RedirectStandardOutput $log -RedirectStandardError $errors
+            if (-not $process.WaitForExit(60000)) {
+                $process.Kill()
+                throw "Color slot persistence check timed out: $fixture"
+            }
+            $output = Get-Content -LiteralPath $log
+            if ($process.ExitCode -ne 0 -or -not ($output -match 'COLOR_SLOTS_OK:')) {
+                throw "Color slot persistence check failed: $fixture"
+            }
+        }
+    }
+    finally {
+        $env:USERPROFILE = $previousHome
+    }
+    Write-Output "Sixteen custom colors persisted across Windows ROMAW processes: $fixture"
+}
+
 function Invoke-Check-print-cancel {
     param(
         [string]$Gdb = 'C:\msys64\mingw64\bin\gdb.exe',
@@ -821,4 +863,4 @@ DisplayScale=100
 }
 
 . (Join-Path $PSScriptRoot '../../tools/regression-support.ps1')
-Invoke-RegressionCheck -Names @('control-panel-host', 'display-scale-options', 'display-scaling', 'document-open', 'document-transition', 'macwrite-quit', 'menu-banner', 'mouse-input', 'print-cancel', 'puzzle', 'startup-window', 'window-resize', 'window-size-options', 'window-startup') -CheckArguments $args
+Invoke-RegressionCheck -Names @('color-slots', 'control-panel-host', 'display-scale-options', 'display-scaling', 'document-open', 'document-transition', 'macwrite-quit', 'menu-banner', 'mouse-input', 'print-cancel', 'puzzle', 'startup-window', 'window-resize', 'window-size-options', 'window-startup') -CheckArguments $args

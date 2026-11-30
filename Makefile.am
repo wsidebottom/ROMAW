@@ -53,20 +53,11 @@ $(bitmap_files): generated/%.inc: $(shared_icons_dir)/%.icns $(srcdir)/tools/rom
 	mkdir -p generated
 	$(PYTHON) $(srcdir)/tools/romaw/icns_to_c.py $< $(if $(filter generated/wind_scroll_thumb.inc,$@),--scroll-thumb) $(if $(filter generated/wind_scroll_arrow_clicked.inc generated/wind_scroll_arrow_active.inc generated/wind_scroll_arrow_inactive.inc,$@),--scroll-arrow) > $@
 
-packed_bitmap_files = generated/color_picker_normal.inc \
-                      generated/color_picker_lower_highlighted.inc generated/color_picker_upper_highlighted.inc \
-                      generated/color_wheel_4.inc generated/color_wheel_8.inc
-packed_bitmap_inputs = $(patsubst generated/%.inc,$(srcdir)/bitmaps/%.png,$(packed_bitmap_files)) \
-                       $(srcdir)/bitmaps/scrollbar_track.png $(srcdir)/bitmaps/alarm.icns \
+packed_bitmap_inputs = $(srcdir)/bitmaps/scrollbar_track.png $(srcdir)/bitmaps/alarm.icns \
                        $(srcdir)/bitmaps/3061.icns $(srcdir)/bitmaps/arrow_closed.icns
-CLEANFILES += $(packed_bitmap_files) generated/alarm.inc generated/popup_down_arrow.inc \
+CLEANFILES += generated/alarm.inc generated/popup_down_arrow.inc \
               generated/menu_right_arrow.inc generated/menu_up_arrow.inc generated/menu_down_arrow.inc
-$(packed_bitmap_files): generated/%.inc: $(srcdir)/bitmaps/%.png $(srcdir)/tools/bitmaps.py
-	$(PYTHON) $(srcdir)/tools/bitmaps.py $< $@ --expect $(bitmap_geometry)
 
-generated/color_picker_normal.inc generated/color_picker_lower_highlighted.inc generated/color_picker_upper_highlighted.inc: bitmap_geometry = 13 22 1
-generated/color_wheel_4.inc: bitmap_geometry = 208 208 4
-generated/color_wheel_8.inc: bitmap_geometry = 208 208 8
 generated/alarm.inc: $(srcdir)/bitmaps/alarm.icns $(srcdir)/tools/bitmaps.py $(shared_icon_tool_inputs)
 	$(PYTHON) $(srcdir)/tools/bitmaps.py $< $@ --expect 16 16 1
 
@@ -84,8 +75,6 @@ generated/menu_up_arrow.inc: $(srcdir)/bitmaps/arrow_closed.icns $(srcdir)/tools
 
 menus/stdmdef.$(OBJEXT): generated/menu_right_arrow.inc generated/menu_up_arrow.inc generated/menu_down_arrow.inc
 controls/ctlPopup.$(OBJEXT): generated/popup_down_arrow.inc
-quickdraw/qColorPicker.$(OBJEXT): generated/color_picker_normal.inc generated/color_picker_lower_highlighted.inc generated/color_picker_upper_highlighted.inc
-ui/color_wheel_bits.$(OBJEXT): generated/color_wheel_4.inc generated/color_wheel_8.inc
 events/toolevent.$(OBJEXT): generated/alarm.inc
 
 system_resource_inputs = $(wildcard $(system_resources_dir)/*.r $(system_resources_dir)/keyboards/*.rinc) $(shared_icon_inputs) $(shared_icon_tool_inputs) $(shared_tools_dir)/pictures.py $(shared_tools_dir)/finder_guest_resources.py $(shared_tools_dir)/native_code_resources.py
@@ -217,7 +206,7 @@ text_sources = text/font.c text/iu.c text/script.c text/string.c text/fontIMVI.c
 host_sources = host/slash.c host/trash.c host/diskimages.c host/macinfo.c host/fauxdbm.c host/application_instance.c
 display_sources = display/refresh.c display/autorefresh.c display/redrawscreen.c
 ui_sources = ui/afpChooser.c ui/afpClassicChooser.c ui/desk.c ui/deskfiles.c ui/aboutbox.c ui/licensetext.c ui/preferences.c ui/balloon.c \
-  ui/color_wheel_bits.c ui/icon.c ui/appearance.c
+  ui/icon.c ui/appearance.c
 diagnostic_sources = diagnostics/dump.c diagnostics/trapname.c diagnostics/syserr.c diagnostics/syserr_procedures.c diagnostics/desperate.c \
   diagnostics/error.c diagnostics/system_error.c
 file_sources += files/disk.c files/diskinit.c files/stdfile.c files/alias.c files/finder.c files/suffix_maps.c \
@@ -283,7 +272,6 @@ include_sources = include/rsys/component.h \
                   include/rsys/check_structs.h \
                   include/rsys/checkpoint.h \
                   include/rsys/cleanup.h \
-                  include/rsys/color_wheel_bits.h \
                   include/rsys/common.h \
                   include/rsys/commonevt.h \
                   include/rsys/cquick.h \
