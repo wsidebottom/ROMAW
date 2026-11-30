@@ -92,6 +92,7 @@ SUPPORTED_TYPES = SYSTEM_TYPES | {
     "DITL",
     "lMnu",
     "clut",
+    "cctb",
     "wctb",
     "DSAT",
 }
@@ -369,7 +370,7 @@ def compile_resource(kind, body, decode_string, read_icon=None, read_artwork=Non
             raise ValueError("Typed Rez item list exceeds signed count")
         result.extend(struct.pack(">h", len(items) - 1))
         result.extend(b"".join(items))
-    elif kind in {"clut", "wctb"}:
+    elif kind in {"clut", "cctb", "wctb"}:
         seed = fields.number(-2147483648, 4294967295)
         fields.expect(",")
         flags = fields.number(-32768, 65535)

@@ -34,10 +34,15 @@ extern void C_ROMlib_wakeup(void);
 
 extern LONGINT ROMlib_GMTcorrect; /* Correction for GMT to localtime */
 
-enum { ROMLIB_MACHINE_LOCATION_SIZE = 12, ROMLIB_MACHINE_LOCATION_XPRAM = 0x000c00e4 };
+enum {
+    ROMLIB_MACHINE_LOCATION_SIZE = 12,
+    ROMLIB_MACHINE_LOCATION_XPRAM = 0x000c00e4,
+    ROMLIB_HIGHLIGHT_COLOR_XPRAM = 0x00060082,
+};
 
 void ROMlib_read_machine_location(void* location);
 void ROMlib_write_machine_location(const void* location);
+void ROMlib_write_highlight_color(const void* color);
 int32 ROMlib_machine_gmt_delta(void);
 uint64 ROMlib_get_local_clock(void);
 OSErr ROMlib_set_local_clock(uint64 value);

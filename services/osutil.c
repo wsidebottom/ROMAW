@@ -8,7 +8,8 @@
   Functions: C_ROMlib_wakeup, GetDateTime, GetMMUMode, GetSysPPtr, GetTime, NGetTrapAddress, ROMlib_RelString,
              ROMlib_UprString, ROMlib_get_local_clock, ROMlib_long_long_secs, ROMlib_machine_gmt_delta,
              ROMlib_read_machine_location, ROMlib_set_local_clock, ROMlib_set_mmu_mode,
-             ROMlib_strcmp, ROMlib_strip_diacritics, ROMlib_write_machine_location, RestoreA5, SetTime, SetUpA5,
+             ROMlib_strcmp, ROMlib_strip_diacritics, ROMlib_write_highlight_color, ROMlib_write_machine_location,
+             RestoreA5, SetTime, SetUpA5,
              StripAddress, SwapMMUMode, date_to_swapped_fields
 
   Origin:    Existing repository source in executor/src/services; original attribution and provenance comments are
@@ -682,6 +683,8 @@ PUBLIC LONGINT ROMlib_GMTcorrect;
 static Byte machine_location[ROMLIB_MACHINE_LOCATION_SIZE];
 static Boolean machine_location_set;
 static const Byte location_tag[] = {'L', 'o', 'c', '1'};
+static const Byte highlight_tag[] = {'H', 'l', 't', '1'};
+enum { highlight_offset = sizeof(SysParmType) + sizeof location_tag + sizeof machine_location };
 
 static void load_machine_location(INTEGER ref)
 {
@@ -693,6 +696,15 @@ static void load_machine_location(INTEGER ref)
                            !memcmp(record, location_tag, sizeof location_tag);
     if (machine_location_set)
         memcpy(machine_location, record + sizeof location_tag, sizeof machine_location);
+}
+
+static void load_highlight_color(INTEGER ref)
+{
+    Byte record[sizeof highlight_tag + sizeof HiliteRGB];
+    LONGINT count = sizeof record;
+    if (SetFPos(ref, fsFromStart, highlight_offset) == noErr && FSRead(ref, &count, (Ptr)record) == noErr &&
+        count == sizeof record && !memcmp(record, highlight_tag, sizeof highlight_tag))
+        memcpy(&HiliteRGB, record + sizeof highlight_tag, sizeof HiliteRGB);
 }
 
 int32 ROMlib_machine_gmt_delta(void)
@@ -708,24 +720,35 @@ void ROMlib_read_machine_location(void* location)
     memcpy(location, machine_location, sizeof machine_location);
 }
 
-void ROMlib_write_machine_location(const void* location)
+static void write_parameter_record(LONGINT offset, const Byte* record, LONGINT count)
 {
     INTEGER ref;
-    memcpy(machine_location, location, sizeof machine_location);
-    machine_location_set = TRUE;
     if (openparam(&ref) != noErr)
         return;
     LONGINT length;
     if (GetEOF(ref, &length) == noErr &&
-        (CL(length) >= sizeof(SysParmType) || SetEOF(ref, sizeof(SysParmType)) == noErr) &&
-        SetFPos(ref, fsFromStart, sizeof(SysParmType)) == noErr) {
-        Byte record[sizeof location_tag + sizeof machine_location];
-        LONGINT count = sizeof record;
-        memcpy(record, location_tag, sizeof location_tag);
-        memcpy(record + sizeof location_tag, machine_location, sizeof machine_location);
+        (CL(length) >= offset || SetEOF(ref, offset) == noErr) && SetFPos(ref, fsFromStart, offset) == noErr)
         FSWrite(ref, &count, (Ptr)record);
-    }
     FSClose(ref);
+}
+
+void ROMlib_write_machine_location(const void* location)
+{
+    Byte record[sizeof location_tag + sizeof machine_location];
+    memcpy(machine_location, location, sizeof machine_location);
+    machine_location_set = TRUE;
+    memcpy(record, location_tag, sizeof location_tag);
+    memcpy(record + sizeof location_tag, machine_location, sizeof machine_location);
+    write_parameter_record(sizeof(SysParmType), record, sizeof record);
+}
+
+void ROMlib_write_highlight_color(const void* color)
+{
+    Byte record[sizeof highlight_tag + sizeof HiliteRGB];
+    memcpy(record, highlight_tag, sizeof highlight_tag);
+    memcpy(record + sizeof highlight_tag, color, sizeof HiliteRGB);
+    memcpy(&HiliteRGB, record + sizeof highlight_tag, sizeof HiliteRGB);
+    write_parameter_record(highlight_offset, record, sizeof record);
 }
 
 A0(PRIVATE, void, deriveglobals)
@@ -794,8 +817,10 @@ A0(PUBLIC trap, OSErrRET, InitUtil) /* IMII-380 */
         else
             badread = TRUE;
     }
-    if (err == noErr)
+    if (err == noErr) {
         load_machine_location(rn);
+        load_highlight_color(rn);
+    }
     if (err != noErr || badread)
         setdefaults();
     deriveglobals();

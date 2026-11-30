@@ -3693,6 +3693,9 @@ STUB(IMVI_ReadXPRam)
 {
     if (EM_D0 == ROMLIB_MACHINE_LOCATION_XPRAM && EM_A0)
         ROMlib_read_machine_location(SYN68K_TO_US(EM_A0));
+    else if (EM_D0 == ROMLIB_HIGHLIGHT_COLOR_XPRAM && EM_A0 &&
+             (uint64)EM_A0 + sizeof HiliteRGB <= ROMlib_guest_memory_size)
+        memcpy(SYN68K_TO_US(EM_A0), &HiliteRGB, sizeof HiliteRGB);
     RTS();
 }
 
@@ -3700,6 +3703,9 @@ STUB(IMVI_WriteXPRam)
 {
     if (EM_D0 == ROMLIB_MACHINE_LOCATION_XPRAM && EM_A0)
         ROMlib_write_machine_location(SYN68K_TO_US(EM_A0));
+    else if (EM_D0 == ROMLIB_HIGHLIGHT_COLOR_XPRAM && EM_A0 &&
+             (uint64)EM_A0 + sizeof HiliteRGB <= ROMlib_guest_memory_size)
+        ROMlib_write_highlight_color(SYN68K_TO_US(EM_A0));
     RTS();
 }
 
