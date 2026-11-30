@@ -163,6 +163,12 @@ data 'SICN' (-15744) {
     $$read("SICN--15744-5.icns")
 };
 
+/* Down arrow used by classic control-panel pop-up buttons. */
+data 'SICN' (-3990, purgeable) {
+    $"0000 0000 0000 0000 0000 0000 1FF0 0FE0"
+    $"07C0 0380 0100 0000 0000 0000 0000 0000"
+};
+
 data 'icl4' (-4000, purgeable) {
     $$read("type_generic.icns")
 };

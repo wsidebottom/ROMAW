@@ -68,10 +68,11 @@ class SystemResourcesTest(unittest.TestCase):
     def test_all_resources(self):
         records = builder.read_resources(SOURCE)
         fork = ResourceFork(builder.build_fork(records))
-        self.assertEqual(len(records), 262)
+        self.assertEqual(len(records), 263)
         self.assertEqual(len(fork.records), len(records))
         catalog = builder.load_scope(SOURCE)[0]
         self.assertEqual(len(catalog["resources"]), len(records))
+        self.assertEqual(len(fork.records[b"SICN", -3990][0]), 32)
         for kind, count in ((b"wctb", 13), (b"cctb", 15)):
             table = fork.records[kind, 0][0]
             self.assertEqual(len(table), 8 + 8 * count)
