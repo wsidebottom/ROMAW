@@ -187,7 +187,6 @@ static option_t common_opts[] = {
     {"sticky", "sticky menus", opt_no_arg, NULL},
     {"pceditkeys", "have Delete key delete one character forward", opt_no_arg, NULL},
     {"bpp", "default screen depth", opt_sep, NULL},
-    {"size", "startup client size WIDTHxHEIGHT; overrides saved application size", opt_sep, NULL},
     {"window-size", "startup client size WIDTHxHEIGHT (minimum 512x342); overrides saved size", opt_sep, NULL},
 #if defined(SDL)
     {"fixed-window-size", "lock client size to WIDTHxHEIGHT; disables resizing and maximizing", opt_sep, NULL},
@@ -1048,9 +1047,6 @@ A2(PUBLIC, int, main, int, argc, char**, argv)
         ROMlib_set_realmodecd(TRUE);
 #endif
 
-    if (opt_val(common_db, "size", &arg))
-        if (!parse_size_opt("size", arg))
-            exit(-10);
     if (opt_val(common_db, "window-size", &arg))
         if (!parse_size_opt("window-size", arg))
             exit(-10);

@@ -30,10 +30,10 @@ Override the saved size for a run:
 
     ROMAW.exe -window-size 800x600 "Apps\Coloring Book 3.2"
 
-The existing -size option also works. Explicit sizes
-override saved preferences and become the application's latest size. Supported
-client sizes range from 512x342 to 4096x4096, subject to the display/memory mode.
-If both are specified, -window-size takes precedence over -size.
+Explicit sizes override saved preferences and become the application's latest
+size. Supported client sizes range from 512x342 to 4096x4096, subject to the
+display/memory mode. Replace `-size` with `-window-size` in older shortcuts and
+scripts.
 
 Lock the client area to a specified size and disable border resizing and
 maximizing for this run:

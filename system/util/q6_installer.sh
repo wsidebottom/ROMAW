@@ -225,7 +225,7 @@ else
             x = 600;
 	  if (y > 800)
 	    y = 800;
-	  printf ("-size %dx%d", x, y);
+	  printf ("-window-size %dx%d", x, y);
         }')
 fi
 

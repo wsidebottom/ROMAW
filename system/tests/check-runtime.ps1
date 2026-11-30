@@ -615,7 +615,7 @@ function Invoke-Check-help {
                 throw "$($case.Arguments) exited with $($process.ExitCode)"
             }
             $text = [IO.File]::ReadAllText($output)
-            foreach ($option in @('-help', '-debug', '-size', '-window-size', '-fixed-window-size', '-display-scale', '-bpp', '-system', '-ramlog', '-netatalk', '-afpd', '-basiliskii', '-executor')) {
+            foreach ($option in @('-help', '-debug', '-window-size', '-fixed-window-size', '-display-scale', '-bpp', '-system', '-ramlog', '-netatalk', '-afpd', '-basiliskii', '-executor')) {
                 if (-not $text.Contains($option)) {
                     throw "$($case.Arguments) omitted $option from help"
                 }
@@ -623,6 +623,7 @@ function Invoke-Check-help {
             foreach ($removed in @('-browser', '-nobrowser')) {
                 if ($text.Contains($removed)) { throw "Help still advertises retired option $removed" }
             }
+            if ($text -match '(?m)^\s*-size(?:\s|$)') { throw 'Help still advertises retired option -size' }
             if ((Get-Item -LiteralPath $errors).Length -ne 0) {
                 throw "$($case.Arguments) wrote unexpected startup diagnostics"
             }

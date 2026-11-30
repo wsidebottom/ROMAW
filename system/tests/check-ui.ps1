@@ -753,7 +753,7 @@ function Invoke-Check-window-size-options {
         $env:SDL_VIDEODRIVER = 'romaw-size-test-invalid'
         foreach ($arguments in @('-window-size 511x342', '-window-size 512x341',
                 '-window-size 999999999999999999999x480',
-                '-window-size 4097x480', '-size 800x600junk',
+                '-window-size 4097x480', '-window-size 800x600junk',
                 '-fixed-window-size 511x342',
                 '-fixed-window-size 800x341',
                 '-fixed-window-size 4097x600',

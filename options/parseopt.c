@@ -81,7 +81,7 @@ boolean_t parse_system_version(const char* vers)
     return retval;
 }
 
-/* Parse -size option, e.g. "romaw -size 640x480".  Returns FALSE
+/* Parse window dimensions, e.g. "romaw -window-size 640x480". Returns FALSE
  * on parse error.
  */
 boolean_t parse_size_opt(const char* opt, const char* arg)
@@ -98,7 +98,7 @@ boolean_t parse_size_opt(const char* opt, const char* arg)
         }
         else
 #else
-#warning we should support "-size maximum"
+#warning we should support "-window-size maximum"
 #endif
         {
             char* end;
