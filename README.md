@@ -23,27 +23,14 @@ Extract the entire ZIP, then run `ROMAW.exe`. Windows 10 or later is required.
 See the [version 1.1.1 release](https://github.com/wsidebottom/ROMAW/releases/tag/v1.1.1)
 for release notes and the SHA-256 checksum.
 
-## Screenshots
+## Configure App
 
-### Super ResEdit 2.1.3
+Use Configure App to set window, system, CPU, and Gestalt preferences for an
+individual application. Blank fields inherit ROMAW defaults.
 
-![Super ResEdit 2.1.3 showing its About window in ROMAW](docs/screenshots/super-resedit.png)
+![Configure App dialog with per-application window, machine, and Gestalt settings](docs/screenshots/configure-app.png)
 
-### ClarisWorks 5.0
-
-![ClarisWorks 5.0 showing a word-processing document and its About window in ROMAW](docs/screenshots/clarisworks.png)
-
-### StuntCopter 2.0
-
-![StuntCopter 2.0 showing its title screen in ROMAW](docs/screenshots/stuntcopter.png)
-
-### SimFarm
-
-![SimFarm showing a farm and map window in ROMAW](docs/screenshots/simfarm.png)
-
-### Tetris
-
-![Spectrum HoloByte Tetris showing its title screen in ROMAW](docs/screenshots/tetris.png)
+[Browse the screenshot gallery](docs/screenshots/README.md).
 
 ## Build and run
 
@@ -113,13 +100,11 @@ Open **Apple > Chooser** in ROMAW's Finder. Select a server that advertises
 AFP over TCP or enter its hostname or IPv4 address and click **Connect**.
 Select a volume and click **Mount**.
 
-![ROMAW Chooser with STORAGE-PROXY selected and the Macintosh volume mounted](docs/screenshots/afp-chooser.png)
-
 In the login dialog, choose **Registered User** and enter your AFP credentials,
 or choose **Guest** if the server allows it. Click **Log In**. The dialog shows
 the password protection method available for account sign-in.
 
-![AFP login for STORAGE-PROXY showing Guest and Registered User options and DHX2 password protection](docs/screenshots/afp-login.png)
+[See the Chooser and sign-in screenshots](docs/screenshots/README.md#afp-network-shares).
 
 A mounted volume appears on the Finder desktop. Double-click it or select it
 in Chooser and click **Open** to browse its files. AFP shares allow writes where the server grants permission.
