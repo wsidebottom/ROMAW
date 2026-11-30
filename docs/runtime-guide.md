@@ -65,7 +65,7 @@ to verify startup scaling, preference precedence and invalid options.
 
 ## Application architecture and system version
 
-FAT applications prefer PowerPC by default. In Preferences ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ Advanced, select
+FAT applications prefer PowerPC by default. On the Advanced page in Preferences, select
 **Prefer m68k for FAT apps** and click **Save** to use the 68K entry on the next
 launch. The equivalent app preference is `PreferM68K=1`. A single-architecture
 application still uses its available entry. The command-line `-ppc` option
