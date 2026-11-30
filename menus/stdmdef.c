@@ -762,23 +762,13 @@ A5(PRIVATE, void, popuprect, MenuHandle, mh, Rect*, rp, Point, p, INTEGER*, item
     rp->top = CW(p.v - tablep->entry[CW(*itemp) - 1].top);
     rp->left = CW(p.h);
     rp->right = CW(CW(rp->left) + Hx(mh, menuWidth));
-    vmax = CW(screenBitsX.bounds.bottom) - 2; /* subtract 2 for frame */
-    int height = Hx(mh, menuHeight);
-    int minimum_top = CW(MBarHeight);
-    if (ROMlib_desk_host_active && height > 0 && height <= vmax - minimum_top) {
-        /* Keep short menus fully visible in a hosted panel, even when the
-           selected entry would normally put the first rows offscreen. */
-        int top = MIN(MAX(CW(rp->top), minimum_top), vmax - height);
-        rp->top = *itemp = CW(top);
-        rp->bottom = CW(top + height);
-        return;
-    }
     *itemp = rp->top;
 
     for (tp = tablep->entry; CW(rp->top) < CW(MBarHeight); tp++)
         rp->top = CW(CW(rp->top) + (tp[1].top - tp[0].top));
 
     rp->bottom = CW(CW(rp->top) + Hx(mh, menuHeight));
+    vmax = CW(screenBitsX.bounds.bottom) - 2; /* subtract 2 for frame */
 
     for (tp = tablep->entry + tablep->count - 1; CW(rp->bottom) > vmax; --tp)
         rp->bottom = CW(CW(rp->bottom) - (tp[1].top - tp[0].top));

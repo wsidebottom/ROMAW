@@ -28,9 +28,11 @@
 
 #include "rsys/file.h"
 #include "rsys/cquick.h"
+#include "rsys/desk.h"
 #include "rsys/menu.h"
 #include "rsys/wind.h"
 #include "rsys/prefs.h"
+#include "rsys/vdriver.h"
 
 P1(PUBLIC pascal trap, void, InitProcMenu, INTEGER, mbid)
 {
@@ -120,6 +122,18 @@ P4(PUBLIC pascal trap, LONGINT, PopUpMenuSelect, MenuHandle, mh, INTEGER, top, I
     THEPORT_SAVE_EXCURSION(MR(wmgr_port), {
         tempi = CW(tempi);
         MENUCALL(mPopUpRect, mh, &saver, p, &tempi);
+        if (ROMlib_desk_host_active) {
+            /* Even a custom MDEF may keep its selected row under the pointer
+               by scrolling off earlier entries. Fit short hosted menus in full. */
+            int height = Hx(mh, menuHeight);
+            int bottom = vdriver_height - 2;
+            int top_limit = CW(MBarHeight);
+            if (height > 0 && height <= bottom - top_limit) {
+                int top = MIN(MAX(CW(tempi), top_limit), bottom - height);
+                saver.top = tempi = CW(top);
+                saver.bottom = CW(top + height);
+            }
+        }
         TopMenuItem = tempi;
         where = ROMlib_mentosix(Hx(mh, menuID));
 
