@@ -460,6 +460,7 @@ static OSErr run_panel(StringPtr title)
     SetPort((GrafPtr)dialog);
     TextFont(1);
     TextSize(9);
+    C_InitPack(bdConv);
     if (machine && GetHandleSize(machine) >= 4 && !memcmp(STARH(machine), "\000\000\377\377", 4) &&
         panel_call(code, 8, 0, &event, 3, dialog) != 1) {
         DisposDialog(dialog);

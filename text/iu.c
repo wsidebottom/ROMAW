@@ -209,7 +209,7 @@ P1(PUBLIC pascal trap, Handle, IUGetIntl, INTEGER, id) /* IMI-505 */
 
         warning_unimplemented(NULL_STRING);
         if (!h)
-            h = NewHandleClear(100);
+            h = NewHandleClear(sizeof(NumberParts));
         retval = h;
     }
 
