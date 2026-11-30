@@ -32,6 +32,7 @@
 #include "rsys/wind.h"
 #include "rsys/desk.h"
 #include "rsys/layers.h"
+#include "rsys/menu.h"
 #include "rsys/region.h"
 #include "rsys/options.h"
 
@@ -102,8 +103,31 @@ int ROMlib_sdl_display_scale(void)
 
 static int title_left, title_top, title_right, title_bottom;
 static uint64_t desk_shape_key;
+static boolean_t desk_menu_visible;
 
-static void desk_shape(void)
+static Rect desk_menu_bounds(void)
+{
+    Rect bounds = {0};
+    if (!MBSaveLoc || !STARH(MBSAVELOC))
+        return bounds;
+    Size size = GetHandleSize((Handle)MBSAVELOC);
+    if (size < (Size)sizeof(mbdfheader))
+        return bounds;
+    int last = Hx(MBSAVELOC, lastMBSave);
+    const Byte* saved = (const Byte*)STARH(MBSAVELOC);
+    for (int offset = sizeof(mbdfentry); offset <= last && offset <= size - (Size)sizeof(mbdfentry);
+         offset += sizeof(mbdfentry)) {
+        Rect rect = ((const mbdfentry*)(saved + offset))->mbRectSave;
+        rect.top = CW(CW(rect.top) - 1);
+        rect.left = CW(CW(rect.left) - 1);
+        rect.bottom = CW(CW(rect.bottom) + 2);
+        rect.right = CW(CW(rect.right) + 2);
+        UnionRect(&bounds, &rect, &bounds);
+    }
+    return bounds;
+}
+
+static void desk_shape(Rect* menu)
 {
     uint64_t key = 14695981039346656037ULL;
     RgnHandle region;
@@ -123,6 +147,9 @@ static void desk_shape(void)
         }
     key ^= (uint64_t)(unsigned)view_left << 32 | (unsigned)view_top;
     key ^= display_scale;
+    const Byte* bounds = (const Byte*)menu;
+    for (size_t i = 0; i < sizeof *menu; ++i)
+        key = (key ^ bounds[i]) * 1099511628211ULL;
     if (key == desk_shape_key)
         return;
     region = C_NewRgn();
@@ -131,6 +158,14 @@ static void desk_shape(void)
     for (w = ROMlib_window_first_all(); w; w = ROMlib_window_next_all(w))
         if (WINDOW_VISIBLE(w) && WINDOW_STRUCT_REGION(w))
             C_UnionRgn(region, WINDOW_STRUCT_REGION(w), region);
+    if (!EmptyRect(menu)) {
+        RgnHandle popup = C_NewRgn();
+        if (!popup)
+            goto done;
+        RectRgn(popup, menu);
+        C_UnionRgn(region, popup, region);
+        C_DisposeRgn(popup);
+    }
     for (y = 0; y < view_height; ++y)
         for (x = 0; x < view_width;) {
             Point p = {y + view_top, x + view_left};
@@ -184,6 +219,7 @@ static int desk_view(void)
     int left = vdriver_width, top = vdriver_height, right = 0, bottom = 0;
     WindowPeek front = NULL;
     if (!ROMlib_desk_host_active || !screen) {
+        desk_menu_visible = FALSE;
         if (desk_shape_key && screen && ROMlib_sdl_desk_shape(NULL, 0))
             desk_shape_key = 0;
         return 0;
@@ -198,6 +234,14 @@ static int desk_view(void)
             right = MAX(right, CW(bounds.right));
             bottom = MAX(bottom, CW(bounds.bottom));
         }
+    Rect menu = desk_menu_bounds();
+    boolean_t menu_visible = !EmptyRect(&menu);
+    if (menu_visible) {
+        left = MIN(left, CW(menu.left));
+        top = MIN(top, CW(menu.top));
+        right = MAX(right, CW(menu.right));
+        bottom = MAX(bottom, CW(menu.bottom));
+    }
     left = MAX(0, left);
     top = MAX(0, top);
     right = MIN(vdriver_width, right);
@@ -213,6 +257,8 @@ static int desk_view(void)
         title_bottom = CW(content.top) - top;
     }
     int changed = left != view_left || top != view_top;
+    int host_x, host_y;
+    boolean_t move = changed && (menu_visible || desk_menu_visible) && ROMlib_sdl_desk_origin(&host_x, &host_y);
     if (view_width != right - left || view_height != bottom - top || !(screen->flags & SDL_NOFRAME)) {
         SDL_Color colors[256];
         int count = MIN(256, screen->format->palette->ncolors);
@@ -231,9 +277,13 @@ static int desk_view(void)
         desk_shape_key = 0;
         changed = 1;
     }
+    if (move)
+        ROMlib_sdl_desk_move(host_x + ROMlib_scale_edge(left, display_scale) - ROMlib_scale_edge(view_left, display_scale),
+                            host_y + ROMlib_scale_edge(top, display_scale) - ROMlib_scale_edge(view_top, display_scale));
+    desk_menu_visible = menu_visible;
     view_left = left;
     view_top = top;
-    desk_shape();
+    desk_shape(&menu);
     return changed;
 }
 

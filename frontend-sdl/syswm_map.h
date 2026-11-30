@@ -24,6 +24,8 @@
 extern int sdl_syswm_init(void);
 extern int sdl_syswm_event(const SDL_Event* event);
 extern int ROMlib_sdl_desk_shape(const SDL_Rect* rects, int count);
+extern int ROMlib_sdl_desk_origin(int* x, int* y);
+extern void ROMlib_sdl_desk_move(int x, int y);
 #if defined(_WIN32)
 extern void ROMlib_sdl_apply_title(void);
 #endif

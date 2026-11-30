@@ -5,8 +5,8 @@
 
   Classes:   None.
 
-  Functions: ROMlib_sdl_desk_drag, ROMlib_sdl_desk_shape, ROMlib_sdl_startup_begin, ROMlib_sdl_startup_ready,
-             sdl_syswm_event, sdl_syswm_init
+  Functions: ROMlib_sdl_desk_drag, ROMlib_sdl_desk_shape, ROMlib_sdl_desk_origin, ROMlib_sdl_desk_move,
+             ROMlib_sdl_startup_begin, ROMlib_sdl_startup_ready, sdl_syswm_event, sdl_syswm_init
 
   Origin:    Existing repository source in executor/src/config/front-ends/sdl; original attribution and provenance
              comments are preserved below.
@@ -120,6 +120,21 @@ int ROMlib_sdl_desk_shape(const SDL_Rect* rects, int count)
     }
     /* Windows owns shape after a successful SetWindowRgn. */
     return 1;
+}
+
+int ROMlib_sdl_desk_origin(int* x, int* y)
+{
+    RECT rect;
+    if (!GetWindowRect(SDL_Window, &rect))
+        return 0;
+    *x = rect.left;
+    *y = rect.top;
+    return 1;
+}
+
+void ROMlib_sdl_desk_move(int x, int y)
+{
+    SetWindowPos(SDL_Window, NULL, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 /* Move the host window, leaving the Macintosh desktop/port coordinates fixed.
