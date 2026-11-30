@@ -451,7 +451,11 @@ static OSErr run_panel(StringPtr title)
     }
     items = item_copy;
     GetPort(&saved_port);
-    dialog = NewDialog(NULL, &bounds, title, FALSE, documentProc, (WindowPtr)-1, TRUE, 0, items);
+    /* Color control panels draw swatches with RGB patterns in their dialog port. */
+    if (vdriver_bpp > 1)
+        dialog = (DialogPtr)NewCDialog(NULL, &bounds, title, FALSE, documentProc, (WindowPtr)-1, TRUE, 0, items);
+    else
+        dialog = NewDialog(NULL, &bounds, title, FALSE, documentProc, (WindowPtr)-1, TRUE, 0, items);
     if (!dialog) {
         DisposHandle(items);
         HSetState(code, code_state);
