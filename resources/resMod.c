@@ -530,6 +530,9 @@ P1(PUBLIC pascal trap, void, UpdateResFile, INTEGER, rn)
     OSErr err;
     ioParam iopb;
 
+    /* Classic control panels use the System file alias accepted by UseResFile. */
+    if (rn == 0)
+        rn = CW(SysMap);
     map = ROMlib_resource_file_map(rn);
     if (!map) {
         ROMlib_setreserr(resFNotFound);

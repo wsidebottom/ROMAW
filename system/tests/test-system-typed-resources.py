@@ -56,6 +56,12 @@ class TypedSystemResourcesTests(unittest.TestCase):
 
                     validate_intl1_localization(payload)
                     payload = payload[:330] + struct.pack(">H", 20085)
+                # The Color control panel needs the full window color table.
+                # Preserve the five historical entries and their original bounds.
+                if (record["type"], record["id"]) == ("wctb", 0):
+                    self.assertEqual(len(payload), 112)
+                    self.assertEqual(struct.unpack_from(">H", payload, 6)[0], 12)
+                    payload = payload[:6] + struct.pack(">H", 4) + payload[8:48]
                 self.assertEqual(len(payload), record["length"])
                 self.assertEqual(hashlib.sha256(payload).hexdigest(), record["sha256"])
 
