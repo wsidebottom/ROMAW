@@ -94,7 +94,7 @@ quit 1
 end
 set $check=(void*)C_Get1Resource(0x54737421,30000)
 printf "ADDED_HANDLE=%p CHECK=%p\n",$h,$check
-call C_UpdateResFile($sys)
+call C_UpdateResFile(0)
 set $err = *(unsigned short *)(ROMlib_offset + 0xA60)
 printf "SAVE_ERROR=%d\n",$err
 if $err != 0

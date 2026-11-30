@@ -3640,6 +3640,6 @@ resource 'dcmp' (0, locked) {
 };
 
 /* MacTCP resolver: public C selector ABI, native definition slot 17. */
-data 'dnrp' (0, "DNR", sysheap, locked) {
-    $"2078 0058 2068 0044 4ED0"
+resource 'dnrp' (0, "DNR", sysheap, locked) {
+    P_dnrp
 };

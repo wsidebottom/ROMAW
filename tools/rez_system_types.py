@@ -30,6 +30,7 @@ NATIVE_OFFSETS = {
     "P_snth5": 28,
     "P_cdef1008": 36,
     "P_dcmp_template": 40,
+    "P_dnrp": 68,
 }
 NATIVE_TYPES = {
     "CDEF": {0, 4, 36},
@@ -39,6 +40,7 @@ NATIVE_TYPES = {
     "MBDF": {24},
     "snth": {28},
     "dcmp": {40},
+    "dnrp": {68},
 }
 SYSTEM_TYPES = set(NATIVE_TYPES) | {"INTL", "KCHR", "KMAP", "fwst", "itlb", "movp", "ppat", "PAT ", "PAT#"}
 

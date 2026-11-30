@@ -27,6 +27,7 @@
 #define P_snth5 28
 #define P_cdef1008 36
 #define P_dcmp_template 40
+#define P_dnrp 68
 
 /* MOVEA.L $58.W,A0; MOVEA.L offset(A0),A0; JMP (A0).
    Only the native definition-table byte offset is supplied by the instance. */
@@ -40,6 +41,7 @@ type 'LDEF' as 'CDEF';
 type 'MBDF' as 'CDEF';
 type 'snth' as 'CDEF';
 type 'dcmp' as 'CDEF';
+type 'dnrp' as 'CDEF';
 
 type 'INTL' {
     switch {
