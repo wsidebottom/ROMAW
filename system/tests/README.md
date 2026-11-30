@@ -83,7 +83,7 @@ matching-window check in `WindowMgr.a`'s `EndUpdate`.
 `./system/tests/check-ui.ps1 color-slots` saves and reloads all sixteen native
 colour-picker custom slots across two Windows ROMAW processes, using an isolated
 profile and the actual `System Folder:Preferences:ROMAW` resource fork. It checks
-standard `clut` encoding, legacy `wClr` migration, ResEdit-style colour edits,
+standard `clut` encoding, ResEdit-style colour edits,
 reordered entries and malformed/protected tables. The `native-dialog` check in `check-ui.sh` covers the common dialog and Toolbox reply
 conversion, including cancellation, host failures and aliased input/output.
 

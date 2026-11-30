@@ -1,7 +1,7 @@
 # +===================================================================
 #   File:      color_slots_probe.py
 #
-#   Summary:   Verify standard clut slots, legacy migration, ResEdit edits and preferences resource-fork reload.
+#   Summary:   Verify standard clut slots, ResEdit edits and preferences resource-fork reload.
 #
 #   Classes:   None.
 #
@@ -33,9 +33,6 @@ def main():
     def data_address(handle):
         return offset + int.from_bytes(memory.read_memory(handle, 4), "big")
 
-    def invoke(expression):
-        gdb.execute("call (void)" + expression)
-
     previous = number("(int)C_CurResFile()")
     memory.write_memory(scratch, bytes(128))
     assert number("(int)ROMlib_color_picker_custom_colors((void *)%d,0)" % scratch) == 1
@@ -43,17 +40,8 @@ def main():
         assert bytes(memory.read_memory(scratch, 96)) == expected
     else:
         assert bytes(memory.read_memory(scratch, 96)) == bytes(96)
-        # Simulate a palette saved by the earlier wClr implementation.
-        legacy = number("(void *)_NewHandle_flags(96,1,0)")
-        assert legacy
-        memory.write_memory(data_address(legacy), struct.pack(">48H", *values))
-        invoke("C_UseResFile(0)")
-        invoke("C_AddResource((void *)%d,0x77436c72,128,(void *)%d)" % (legacy, scratch + 100))
-        assert number("(int)C_ResError()") == 0
-        invoke("C_ChangedResource((void *)%d)" % legacy)
-        invoke("C_UpdateResFile(%d)" % number("(int)C_CurResFile()"))
-        assert number("(int)C_ResError()") == 0
-        invoke("C_UseResFile(%d)" % previous)
+        memory.write_memory(scratch, expected)
+        assert number("(int)ROMlib_color_picker_custom_colors((void *)%d,1)" % scratch) == 1
         memory.write_memory(scratch, bytes(96))
         assert number("(int)ROMlib_color_picker_custom_colors((void *)%d,0)" % scratch) == 1
         assert bytes(memory.read_memory(scratch, 96)) == expected
@@ -103,7 +91,7 @@ def main():
     assert number("(int)ROMlib_color_picker_custom_colors((void *)%d,1)" % scratch) == 1
     assert number("(int)C_CurResFile()") == previous
     gdb.execute("call (void)DisposPtr((void *)%d)" % scratch)
-    print("COLOR_SLOTS_OK: standard clut, legacy migration, ResEdit edits, validation and restart persistence passed")
+    print("COLOR_SLOTS_OK: standard clut, ResEdit edits, validation and restart persistence passed")
 
 
 try:

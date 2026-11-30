@@ -27,9 +27,8 @@ slots are saved in the resource fork of
 before cancelling the dialog.
 Windows selects 8-bit RGB components, expanded to
 16-bit Macintosh components on acceptance; Cancel retains the exact original
-colour. Existing `wClr` 128 slots migrate automatically to `clut` 128; the old
-record is retained as a recovery copy. Applications implementing their own colour
-controls are unaffected. Restart ROMAW after editing the saved table externally.
+colour. Applications implementing their own colour controls are unaffected.
+Restart ROMAW after editing the saved table externally.
 
 ## Window size and display scale
 
