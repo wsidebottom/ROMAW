@@ -563,7 +563,7 @@ P1(PUBLIC pascal trap, void, UpdateResFile, INTEGER, rn)
         iopb.ioRefNum = HxX(map, resfn);
         err = PBFlushFile((ParmBlkPtr)&iopb, FALSE);
         if (err == noErr && modified)
-            err = ROMlib_save_system_preferences(rn);
+            err = ROMlib_save_system_preferences(CW(HxX(map, resfn)));
         if (err != noErr && modified && HxX(map, resfn) == SysMap)
             HxX(map, resfatr) |= CWC(mapChanged);
         ROMlib_setreserr(err);

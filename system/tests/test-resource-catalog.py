@@ -121,7 +121,7 @@ class ResourceCatalogTests(unittest.TestCase):
             for entry in manifest["resources"]:
                 for name in entry.get("files", [entry.get("file")]):
                     self.assertTrue(catalog.resource_path(directory, name).is_file(), name)
-        self.assertEqual(total, 510)
+        self.assertEqual(total, 514)
         for name, path in {
             "application_manifest": ROOT / "platform/os/cygwin32/ROMAW.manifest",
             "label_menu": ROOT / "finder/resources/label-menu.r",
