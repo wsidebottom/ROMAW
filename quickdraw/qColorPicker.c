@@ -5,7 +5,7 @@
 
   Classes:   None.
 
-  Functions: No externally linked function definitions.
+  Functions: ROMlib_color_picker_request_close
 
   Origin:    Existing repository source in executor/src/quickdraw; original attribution and provenance comments are
              preserved below.
@@ -27,13 +27,13 @@
 #include "EventMgr.h"
 #include "ToolboxEvent.h"
 #include "OSEvent.h"
+#include "MemoryMgr.h"
 
 #include "rsys/cquick.h"
 #include "rsys/ctl.h"
 
 /* ### hack for `image_bits ()' */
 #include "rsys/menu.h"
-#include "rsys/color_wheel_bits.h"
 #include "rsys/osevent.h"
 #include "rsys/options.h"
 
@@ -151,6 +151,7 @@ TEHandle te;
 static struct text_box* te_box;
 
 static WindowPtr color_picker_window;
+static boolean_t color_picker_close_requested;
 
 static ControlHandle cancel_button, ok_button;
 
@@ -170,7 +171,6 @@ static void val_if(int val, int max, int* integer_return, int* fractional_return
 static int if_val(int max, int integer, int fractional);
 
 static void color_wheel_update(void);
-static void color_wheel_notice_lightness_change(void);
 static void color_wheel_target_update(boolean_t short_cut_p);
 
 #define red_index (0)
@@ -545,8 +545,7 @@ static void text_box_update_value_1(struct text_box* box, int newval, boolean_t 
     case saturation_index:
         if (update_color_wheel_target_p)
             color_wheel_target_update(TRUE);
-    case lightness_index:
-        color_wheel_notice_lightness_change();
+        break;
     }
 
     /* redraw the box with the `cannonicalized' value */
@@ -704,12 +703,20 @@ static void text_box_set_te(struct text_box* box)
     TEActivate(te);
 }
 
+void ROMlib_color_picker_request_close(void)
+{
+    if (color_picker_window)
+        color_picker_close_requested = TRUE;
+}
+
 static boolean_t event_loop(void)
 {
     EventRecord evt;
 
     for (;;) {
         GetNextEvent((mDownMask | mUpMask | keyDownMask | keyUpMask | autoKeyMask | updateMask | activMask), &evt);
+        if (color_picker_close_requested)
+            return FALSE;
 
         TEIdle(te);
 
@@ -909,8 +916,7 @@ static boolean_t event_loop(void)
 
 static PixMap color_wheel_pixmap;
 
-static CTabHandle color_wheel_color_table;
-static ColorSpec* color_wheel_colors;
+enum { color_wheel_radius = 96, color_wheel_size = 208 };
 
 static int current_target_x, current_target_y;
 
@@ -919,9 +925,11 @@ static StringPtr label_90_degs = (StringPtr) "\00390\241";
 static StringPtr label_180_degs = (StringPtr) "\004180\241";
 static StringPtr label_270_degs = (StringPtr) "\004270\241";
 
-static void color_wheel_init(void)
+static Ptr color_wheel_init(void)
 {
-    int bpp;
+    Ptr pixels = NewPtrSys(color_wheel_size * color_wheel_size * 4);
+    if (!pixels)
+        return NULL;
 
     *color_wheel_bounds = *template_color_wheel_bounds;
     OffsetRect(color_wheel_bounds, -StringWidth(label_0_degs), font_height);
@@ -933,17 +941,36 @@ static void color_wheel_init(void)
      really 208 pixels to handle target overlap */
     InsetRect(color_wheel_bounds, -8, -8);
 
-    bpp = PIXMAP_PIXEL_SIZE(GD_PMAP(MR(MainDevice)));
-    FIELD_ASSIGN_RAW(
-        color_wheel_pixmap.baseAddr,
-        RM((bpp == 8) ? (Ptr)color_wheel_bits_8 : (bpp == 4 ? (Ptr)color_wheel_bits_4 : (gui_abort(), NULL))));
-    color_wheel_pixmap.rowBytes = CW((bpp == 8) ? 0x80D0 : (bpp == 4 ? 0x8068 : (gui_abort(), -1)));
-    SetRect(&color_wheel_pixmap.bounds, 0, 0, 208, 208);
-    pixmap_set_pixel_fields(&color_wheel_pixmap, bpp);
-    FIELD_ASSIGN_RAW(color_wheel_pixmap.pmTable, RM(no_stdbits_color_conversion_color_table));
+    for (int row = 0; row < color_wheel_size; ++row) {
+        for (int column = 0; column < color_wheel_size; ++column) {
+            int x = column - color_wheel_size / 2;
+            int y = row - color_wheel_size / 2;
+            double distance = sqrt(x * x + y * y);
+            RGBColor rgb = ROMlib_white_rgb_color;
+            if (distance < color_wheel_radius - 1) {
+                HSLColor hsl;
+                hsl.hue = CW((uint16)((atan2(y, -x) + M_PI) * (65535 / (2 * M_PI))));
+                hsl.saturation = CW((uint16)(distance * (65535.0 / color_wheel_radius)));
+                hsl.lightness = CWC(0x8000);
+                HSL2RGB(&hsl, &rgb);
+            }
+            else if (distance < color_wheel_radius)
+                rgb = ROMlib_black_rgb_color;
+            uint8* pixel = (uint8*)pixels + 4 * (row * color_wheel_size + column);
+            pixel[0] = 0;
+            pixel[1] = CW(rgb.red) >> 8;
+            pixel[2] = CW(rgb.green) >> 8;
+            pixel[3] = CW(rgb.blue) >> 8;
+        }
+    }
+    FIELD_ASSIGN_RAW(color_wheel_pixmap.baseAddr, RM(pixels));
+    color_wheel_pixmap.rowBytes = CWC(0x8000 | (color_wheel_size * 4));
+    SetRect(&color_wheel_pixmap.bounds, 0, 0, color_wheel_size, color_wheel_size);
+    pixmap_set_pixel_fields(&color_wheel_pixmap, 32);
 
     current_target_x = color_wheel_center_x;
     current_target_y = color_wheel_center_y;
+    return pixels;
 }
 
 static void color_wheel_target_update(boolean_t short_cut_p)
@@ -1023,74 +1050,11 @@ static void color_wheel_update(void)
     color_wheel_target_update(FALSE);
 }
 
-static int color_wheel_noticed_lightness;
-
-static void color_wheel_notice_lightness_change(void)
-{
-    struct {
-        double angle;
-        double dist;
-    } color_desc[13] = {{0.0, 0.9375},
-                        {60.0, 0.9375},
-                        {120.0, 0.9375},
-                        {180.0, 0.9375},
-                        {240.0, 0.9375},
-                        {300.0, 0.9375},
-
-                        {
-                            30.0,
-                            0.625,
-                        },
-                        {
-                            90.0,
-                            0.625,
-                        },
-                        {
-                            150.0,
-                            0.625,
-                        },
-                        {
-                            210.0,
-                            0.625,
-                        },
-                        {
-                            270.0,
-                            0.625,
-                        },
-                        {
-                            330.0,
-                            0.625,
-                        },
-
-                        {0.0, 0.0}};
-
-    HSLColor hsl_color;
-    RGBColor rgb_color;
-    int i;
-
-    if (color_wheel_noticed_lightness == lightness)
-        return;
-
-    color_wheel_noticed_lightness = lightness;
-
-    for (i = 0; i < (int)NELEM(color_desc); i++) {
-        /* one half */
-        hsl_color.lightness = CW(lightness);
-        hsl_color.hue = CW(color_desc[i].angle * 0xFFFF / 360.0);
-        hsl_color.saturation = CW(color_desc[i].dist * 0xFFFF);
-
-        HSL2RGB(&hsl_color, &rgb_color);
-
-        color_wheel_colors[i].rgb = rgb_color;
-    }
-    AnimatePalette(color_picker_window, color_wheel_color_table, 0, 1, 13);
-}
-
 /* color picker entry point */
 
 P4(PUBLIC pascal trap, BOOLEAN, GetColor, Point, where, Str255, prompt, RGBColor*, in_color, RGBColor*, out_color)
 {
-    PaletteHandle palette;
+    Ptr wheel_pixels;
     boolean_t retval;
 
     /* compute relevent font information */
@@ -1119,8 +1083,6 @@ P4(PUBLIC pascal trap, BOOLEAN, GetColor, Point, where, Str255, prompt, RGBColor
         saturation = CW(hsl_color->saturation);
         lightness = CW(hsl_color->lightness);
 
-        color_wheel_noticed_lightness = -1;
-
         orig_color = *in_color;
         current_color = *in_color;
     }
@@ -1128,79 +1090,47 @@ P4(PUBLIC pascal trap, BOOLEAN, GetColor, Point, where, Str255, prompt, RGBColor
     prompt_text = prompt;
 
     compute_bounds(where);
-    color_wheel_init();
+    wheel_pixels = color_wheel_init();
+    if (!wheel_pixels) {
+        *out_color = *in_color;
+        return FALSE;
+    }
 
+    color_picker_close_requested = FALSE;
     color_picker_window = _NewCWindow(NULL, color_picker_window_bounds,
                                       /* no title */
                                       NULL,
                                       /* visible */
                                       TRUE, dBoxProc, (WindowPtr)-1, FALSE, /* dummy */ -1);
 
-    /* #### the correct thing to do is have a 24bpp color wheel, and
-     draw it to the screen dithered, with a reasonable colormap
-     guaranteed by a reasonable palette.
-     
-     instead, we are going to use an animated palette and a constant
-     dither pattern, which won't work on non-clut devices (palette
-     manager will probably just eat flaming death)
-     
-     it also won't work very well on 16bpp devices (which the mac does
-     reasonably well)
-     
-     of course, even the mac doesn't try it on 4bpp or b/w devices */
+    if (!color_picker_window) {
+        DisposPtr(wheel_pixels);
+        *out_color = *in_color;
+        return FALSE;
+    }
 
-    palette = NewPalette(16, NULL, pmAnimated | pmExplicit, -1);
-    NSetPalette(color_picker_window, palette, pmAllUpdates);
-
-    SetEntryUsage(palette, 0, pmCourteous, -1);
-    SetEntryColor(palette, 0, &ROMlib_white_rgb_color);
-    SetEntryUsage(palette, 15, pmCourteous, -1);
-    SetEntryColor(palette, 15, &ROMlib_black_rgb_color);
-
-    /* sometimes the animated palette entries suck up the hilite color */
-    SetEntryUsage(palette, 14, pmTolerant, 1);
-    SetEntryColor(palette, 14, &HiliteRGB);
-
-    /* #### add palette entries for the {current, orig}_colors? */
-
-    color_wheel_color_table = (CTabHandle)NewHandle(CTAB_STORAGE_FOR_SIZE(23));
-    LOCK_HANDLE_EXCURSION_1(color_wheel_color_table, {
-        CTAB_SIZE_X(color_wheel_color_table) = CW(23);
-        color_wheel_colors = CTAB_TABLE(color_wheel_color_table);
-
-        color_wheel_notice_lightness_change();
-
-        ActivatePalette(color_picker_window);
-
-        THEPORT_SAVE_EXCURSION(color_picker_window, {
-            Rect* dummy_rect = alloca(sizeof *dummy_rect);
-            memset(dummy_rect, '\000', sizeof *dummy_rect);
-
-            ok_button = NewControl(color_picker_window, ok_button_bounds, (StringPtr) "\002OK",
-                                   /* visible */
+    THEPORT_SAVE_EXCURSION(color_picker_window, {
+        Rect dummy_rect = {0};
+        ok_button = NewControl(color_picker_window, ok_button_bounds, (StringPtr) "\002OK",
+                               TRUE, 0, 0, 1, pushButProc, -1);
+        cancel_button = NewControl(color_picker_window, cancel_button_bounds, (StringPtr) "\006Cancel",
                                    TRUE, 0, 0, 1, pushButProc, -1);
-            cancel_button = NewControl(color_picker_window, cancel_button_bounds, (StringPtr) "\006Cancel",
-                                       /* visible */
-                                       TRUE, 0, 0, 1, pushButProc, -1);
-
-            te = TENew(dummy_rect, dummy_rect);
+        te = TENew(&dummy_rect, &dummy_rect);
+        retval = FALSE;
+        if (ok_button && cancel_button && te) {
             TESetJust(teFlushRight, te);
             text_box_init();
-
-            /* event loop exits when one of `Cancel' (returning zero) or
-	       `OK' (returning one) are clicked */
             retval = event_loop();
-
+        }
+        if (te)
             TEDispose(te);
-            te_box = NULL;
-        });
+        te_box = NULL;
     });
 
-    DisposHandle((Handle)color_wheel_color_table);
-
-    DisposePalette(palette);
-
+    DisposPtr(wheel_pixels);
+    HIDDEN_RAW_SET(color_wheel_pixmap.baseAddr, 0);
     DisposeWindow(color_picker_window);
+    color_picker_window = NULL;
 
     *out_color = retval ? current_color : orig_color;
     return retval;

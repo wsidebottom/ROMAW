@@ -341,6 +341,10 @@ P1(PUBLIC pascal trap, BOOLEAN, IsDialogEvent, /* IMI-416 */
     DialogPeek dp;
     Point p;
 
+    /* Leave Apple events to the application's event dispatcher even when a
+       modeless dialog is frontmost. DialogSelect does not process them. */
+    if (evt->what == CWC(kHighLevelEvent))
+        return FALSE;
     if (evt->what == CWC(activateEvt) || evt->what == CWC(updateEvt))
         /*-->*/ return ((WindowPeek)MR(evt->message))->windowKind == CWC(dialogKind);
     dp = (DialogPeek)FrontWindow();

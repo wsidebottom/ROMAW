@@ -886,9 +886,10 @@ syn68k_addr_t handle_sdl_events(syn68k_addr_t interrupt_addr, void* unused)
                 ROMlib_desk_host_close = TRUE;
                 break;
             }
-            if (sdl_close_is_quit())
+            if (sdl_close_is_quit()) {
+                ROMlib_color_picker_request_close();
                 ROMlib_send_quit();
-            else {
+            } else {
                 ROMlib_exit = 1;
                 ExitToShell();
             }
