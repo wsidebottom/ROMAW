@@ -5,7 +5,7 @@
 
   Classes:   None.
 
-  Functions: ROMlib_set_realmodecd, dosdisk_close, dosdisk_open, dosdisk_read, dosdisk_seek, dosdisk_write, is_win_nt,
+  Functions: dosdisk_close, dosdisk_open, dosdisk_read, dosdisk_seek, dosdisk_write, is_win_nt,
              win_GetLogicalDriveStrings, win_access, win_direct_accessible_disk
 
   Origin:    Existing repository source in executor/src/config/os/cygwin32; original attribution and provenance comments
@@ -38,18 +38,6 @@
 
 #include "cdenable.h"
 #include "vxdiface.h"
-
-PRIVATE HMODULE hB2Win32 = 0;
-PRIVATE boolean_t cdrom_realmode_p = FALSE;
-
-PUBLIC int ROMlib_set_realmodecd(int value)
-{
-    int retval;
-
-    retval = cdrom_realmode_p;
-    cdrom_realmode_p = value;
-    return retval;
-}
 
 enum { MAX_OPEN_DISKS = 30 }; /* arbitrary */
 
@@ -87,10 +75,6 @@ PRIVATE dosdisk_info_t* disk_number_to_disk_info(int number)
 PRIVATE void win_disk_shutdown(void)
 {
     VxdFinal();
-    if (hB2Win32) {
-        FreeLibrary(hB2Win32);
-        hB2Win32 = 0;
-    }
 }
 
 PRIVATE void init_vwin32(void)
@@ -107,7 +91,6 @@ PRIVATE void init_vwin32(void)
             which = WIN32_95;
             if (!VxdInit()) {
                 warning_unexpected("VxdInit failed");
-                cdrom_realmode_p = FALSE;
             }
             else {
                 VxdPatch(1);
@@ -515,44 +498,11 @@ PRIVATE int win_95_dosdisk_disk_xfer(int disk, dosdisk_info_t* d, void* buf, uin
     return retval;
 }
 
-PRIVATE int win_95_dosdisk_cdrom_xfer(int disk, dosdisk_info_t* d, void* buf, uint32 offset, int num_bytes,
-                                      DeviceIoControl_function_t func)
-{
-    int retval;
-    static BOOL(WINAPI * GetSectors)(BYTE drive, DWORD start_sector, WORD nsectors, LPBYTE buf);
-
-    if (cdrom_realmode_p && !GetSectors) {
-        hB2Win32 = LoadLibrary("B2Win32.dll");
-        if (hB2Win32)
-            GetSectors = (void*)GetProcAddress(hB2Win32, "GETCDSECTORS");
-        if (!GetSectors)
-            cdrom_realmode_p = FALSE;
-    }
-
-    if (!cdrom_realmode_p)
-        retval = VxdReadCdSectors(disk, offset, num_bytes, buf);
-    else {
-        char disk_char;
-
-        disk_char = 'a' + disk;
-        if (func == VWIN32_SECTOR_READ &&
-            GetSectors(disk_char, offset / d->sector_size, num_bytes / d->sector_size, buf))
-            retval = num_bytes;
-        else
-            retval = 0;
-    }
-    return retval;
-}
-
 PRIVATE int win_95_dosdisk_xfer(int disk, dosdisk_info_t* d, void* buf, uint32 offset, int num_bytes,
                                 DeviceIoControl_function_t func)
 {
-    int retval;
-
-    retval = d->cdrom_p ? win_95_dosdisk_cdrom_xfer(disk, d, buf, offset, num_bytes, func)
-                        : win_95_dosdisk_disk_xfer(disk, d, buf, offset, num_bytes, func);
-
-    return retval;
+    return d->cdrom_p ? VxdReadCdSectors(disk, offset, num_bytes, buf)
+                      : win_95_dosdisk_disk_xfer(disk, d, buf, offset, num_bytes, func);
 }
 
 PRIVATE int dosdisk_xfer(int disk, void* buf, uint32 offset, int num_bytes, DeviceIoControl_function_t func)

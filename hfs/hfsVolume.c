@@ -158,7 +158,6 @@ PRIVATE OSErr initcache(HVCB* vcbp)
     return noErr;
 }
 
-PUBLIC boolean_t ROMlib_hfs_plus_support = FALSE;
 
 PRIVATE boolean_t is_hfs_plus_wrapper(volumeinfoPtr vp)
 {

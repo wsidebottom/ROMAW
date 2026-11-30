@@ -97,7 +97,6 @@ extern int geteuid(void);
         ((uint16)tmp.st_ino << 16) | ((uint16)tmp.st_rdev); \
     })
 
-extern int ROMlib_set_realmodecd(int value);
 extern int ROMlib_launch_native_app(int n_filenames, char** filenames);
 
 #endif /* !_OS_CYGWIN32_H_ */

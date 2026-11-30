@@ -108,7 +108,6 @@
 #include "rsys/desktop.h"
 #include "rsys/text.h"
 #include "rsys/appearance.h"
-#include "rsys/hfs_plus.h"
 
 #include "rsys/check_structs.h"
 
@@ -308,10 +307,6 @@ static option_t common_opts[] = {
     {"notnative", "don't use native code in syn68k", opt_no_arg, NULL},
 #endif
 
-#if defined(CYGWIN32)
-    {"logerr", "log diagnostic output to error log file", opt_no_arg, NULL},
-#endif
-
     {"grayscale", "\
 specify that romaw should run in grayscale mode even if it is \
 capable of color.",
@@ -381,17 +376,12 @@ capable of color.",
      "your system.",
      opt_no_arg, NULL},
 
-#if defined(CYGWIN32)
-    {"realmodecd", "try to use real-mode cd-rom driver", opt_no_arg, NULL},
-#endif
-
     {"appearance",
      "(mac or windows) specify the appearance of windows and "
      "menus.  For example \"ROMAW -appearance windows\" will make each "
      "window have a blue title bar",
      opt_sep, NULL},
 
-    {"hfsplusro", "unsupported -- do not use", opt_no_arg, NULL},
 };
 
 opt_database_t* common_db;
@@ -1037,14 +1027,6 @@ A2(PUBLIC, int, main, int, argc, char**, argv)
                        !opt_val(common_db, "no-ppc-jit", NULL));
     ROMlib_ppc_set_aot(opt_val(common_db, "ppc-aot", NULL) && !opt_val(common_db, "no-ppc-jit", NULL));
     ROMlib_ppc_set_system(opt_val(common_db, "ppc-system", NULL));
-#endif
-
-    if (opt_val(common_db, "hfsplusro", NULL))
-        ROMlib_hfs_plus_support = TRUE;
-
-#if defined(CYGWIN32)
-    if (opt_val(common_db, "realmodecd", NULL))
-        ROMlib_set_realmodecd(TRUE);
 #endif
 
     if (opt_val(common_db, "window-size", &arg))

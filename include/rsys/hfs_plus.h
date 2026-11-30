@@ -196,6 +196,5 @@ typedef struct PACKED HFSPlusAttrExtents {
     HFSPlusExtentRecord extents;
 } HFSPlusAttrExtents;
 
-extern boolean_t ROMlib_hfs_plus_support;
 
 #endif

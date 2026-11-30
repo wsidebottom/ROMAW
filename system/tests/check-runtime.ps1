@@ -623,7 +623,9 @@ function Invoke-Check-help {
             foreach ($removed in @('-browser', '-nobrowser')) {
                 if ($text.Contains($removed)) { throw "Help still advertises retired option $removed" }
             }
-            if ($text -match '(?m)^\s*-size(?:\s|$)') { throw 'Help still advertises retired option -size' }
+            if ($text -match '(?m)^\s*-(?:size|logerr|hfsplusro|realmodecd)(?:\s|$)') {
+                throw "Help still advertises retired option $($Matches[0].Trim())"
+            }
             if ((Get-Item -LiteralPath $errors).Length -ne 0) {
                 throw "$($case.Arguments) wrote unexpected startup diagnostics"
             }
