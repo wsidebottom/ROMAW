@@ -28,11 +28,13 @@
 
 #include "paramline.h"
 #include "generated/build_version.h"
+#include "rsys/application_instance.h"
 #include "rsys/desktop.h"
 
 #include "SDL/SDL.h"
 
 extern int romaw_finder_main(void);
+extern int romaw_finder_open(void);
 
 /* Decide before SDL or the emulator can write startup diagnostics. */
 static int debug_output_requested(int argc, char** argv)
@@ -118,6 +120,8 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR szCmdLine, int sw)
         return print_output(ROMlib_command_line_help());
     if (ROMlib_version_requested(argc, argv))
         return print_output(ROMAW_VERSION "\n");
+    if (ROMlib_mount_instance_forward(argc, argv))
+        return 0;
 
     /* The built-in desktop uses the same initialized QuickDraw/Window/Menu
        Managers as applications. SDL's presentation window stays hidden; the
@@ -126,6 +130,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR szCmdLine, int sw)
     /* Argument parsing disables this default when an application is
        supplied. Options such as -debug trace still open the native desktop. */
     ROMlib_desktop_set_entry(romaw_finder_main);
+    ROMlib_desktop_set_open(romaw_finder_open);
 
     /* A PATH launch can leave argv[0] as just "romaw".  Runtime
 	 * folders must be located relative to the executable, not that name

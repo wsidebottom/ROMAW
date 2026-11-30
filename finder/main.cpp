@@ -6,7 +6,8 @@
   Classes:   Declared: DriveMetadata, Item, FolderWindow, FolderCallback, Operation, InfoData, ClipboardView, SuitcaseView;
              Used: Copies, History, DesktopIcons, DragImage, Search, HostClipboard.
 
-  Functions: romaw_finder_main, ROMlib_finder_style_afp_chooser, ROMlib_finder_afp_mount_icon, ROMlib_finder_afp_system_font, ROMlib_finder_open_afp. UI command handlers and window procedures have internal linkage.
+  Functions: romaw_finder_main, romaw_finder_open, ROMlib_finder_style_afp_chooser, ROMlib_finder_afp_mount_icon,
+             ROMlib_finder_afp_system_font, ROMlib_finder_open_afp. UI handlers have internal linkage.
 
   Origin:    Existing Executor native Finder frontend; reference artwork and behavior originate in finder7.
 
@@ -41,6 +42,7 @@
 #include "finder/views.h"
 #include "finder/desktop_icons.h"
 #include "rsys/configprefs.h"
+#include "rsys/desktop.h"
 extern "C" {
 #include "rsys/prefpanel.h"
 }
@@ -258,6 +260,7 @@ struct Operation {
 
 HINSTANCE instance;
 HWND desktop;
+bool embedded_finder;
 HFONT font;
 HICON app_icon;
 HICON volume_lock_icon = nullptr;
@@ -6613,6 +6616,8 @@ LRESULT CALLBACK folder_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
         case WM_TIMER:
+            if (f->desktop && !embedded_finder)
+                ROMlib_desktop_poll_mount();
             if (f->desktop && !folder_input_active()) {
                 bool changed = false;
                 for (const auto& [path, metadata] : drive_metadata)
@@ -6782,7 +6787,15 @@ LRESULT CALLBACK folder_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
                     if (!folder->desktop && !folder->search)
                         save(L"Session", L"Window" + std::to_wstring(++n), folder->path.wstring());
                 save(L"Session", L"Count", std::to_wstring(n));
-                PostQuitMessage(0);
+                if (embedded_finder) {
+                    auto windows = folders;
+                    for (auto* folder : windows)
+                        if (folder->window != w)
+                            DestroyWindow(folder->window);
+                    ShowWindow(w, SW_HIDE);
+                }
+                else
+                    PostQuitMessage(0);
             }
             else
                 DestroyWindow(w);
@@ -7136,8 +7149,9 @@ extern "C" int ROMlib_finder_open_afp(int16_t reference)
 
 // Run the native desktop after shared Toolbox initialization; restore the session
 // and release windows, workers and owned artwork on shutdown.
-extern "C" int romaw_finder_main(void)
+static int run_finder(bool embedded)
 {
+    embedded_finder = embedded;
     HINSTANCE h = GetModuleHandleW(nullptr);
     instance = h;
     try {
@@ -7233,6 +7247,8 @@ extern "C" int romaw_finder_main(void)
                     open_folder(p);
             }
         }
+        if (embedded)
+            return 0;
         MSG msg;
         while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
             if (ROMlib_finder_afp_message(&msg) || classic::translate_menu_key(msg))
@@ -7276,4 +7292,21 @@ extern "C" int romaw_finder_main(void)
         failure(nullptr, e);
         return 1;
     }
+}
+
+extern "C" int romaw_finder_main(void)
+{
+    return run_finder(false);
+}
+
+extern "C" int romaw_finder_open(void)
+{
+    if (!desktop && run_finder(true))
+        return 1;
+    if (IsIconic(desktop))
+        ShowWindow(desktop, SW_RESTORE);
+    else if (!IsWindowVisible(desktop))
+        ShowWindow(desktop, SW_SHOW);
+    SetForegroundWindow(desktop);
+    return 0;
 }

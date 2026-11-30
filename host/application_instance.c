@@ -5,7 +5,9 @@
 
   Classes:   None.
 
-  Functions: ROMlib_instance_claim, ROMlib_instance_file_identity, ROMlib_instance_take, ROMlib_instance_close
+  Functions: ROMlib_instance_claim, ROMlib_instance_file_identity, ROMlib_instance_take, ROMlib_instance_close,
+             ROMlib_mount_instance_forward, ROMlib_mount_instance_start, ROMlib_mount_instance_finder,
+             ROMlib_mount_instance_take.
 
   Origin:    Executor Windows application launch integration.
 
@@ -21,6 +23,9 @@
 #define INSTANCE_CLASS "ROMAW.ApplicationInstance.1"
 #define INSTANCE_MESSAGE 0x45584931
 #define INSTANCE_LIMIT 65536
+#define MOUNT_CLASS "ROMAW.ImageOpen.1"
+#define MOUNT_MESSAGE 0x524d4931
+#define MOUNT_FINDER "ROMAW.ImageOpen.Finder"
 
 typedef struct instance_request {
     struct instance_request* next;
@@ -33,6 +38,9 @@ static HWND owner_window;
 static char* owner_identity;
 static instance_request *pending_first, *pending_last;
 static unsigned pending_count;
+static HWND mount_window;
+static instance_request *mount_first, *mount_last;
+static unsigned mount_count;
 
 char* ROMlib_instance_file_identity(const char* path, const char* suffix)
 {
@@ -160,6 +168,124 @@ static BOOL CALLBACK foreground_window(HWND window, LPARAM process)
         ShowWindow(window, SW_RESTORE);
     SetForegroundWindow(window);
     return FALSE;
+}
+
+static char* mount_profile(void)
+{
+    char home[32768];
+    DWORD length = GetEnvironmentVariableA("USERPROFILE", home, sizeof home);
+    return length && length < sizeof home ? ROMlib_instance_file_identity(home, ":disk-images") : NULL;
+}
+
+static LRESULT CALLBACK mount_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+    if (message != WM_COPYDATA)
+        return DefWindowProcA(window, message, wparam, lparam);
+    const COPYDATASTRUCT* copy = (const COPYDATASTRUCT*)lparam;
+    if (!copy || copy->dwData != MOUNT_MESSAGE || !copy->lpData || copy->cbData < 3 ||
+        copy->cbData > 32769 || mount_count >= 16)
+        return 0;
+    const unsigned char* data = copy->lpData;
+    size_t size = copy->cbData - 1;
+    if (data[0] > 2 || !data[1] || memchr(data + 1, 0, size) != data + size)
+        return 0;
+    instance_request* request = malloc(sizeof *request + size);
+    if (!request)
+        return 0;
+    request->next = NULL;
+    request->count = data[0];
+    memcpy(request->paths, data + 1, size);
+    if (mount_last)
+        mount_last->next = request;
+    else
+        mount_first = request;
+    mount_last = request;
+    ++mount_count;
+    return 1;
+}
+
+void ROMlib_mount_instance_start(int finder)
+{
+    char* profile = mount_profile();
+    if (!profile)
+        return;
+    WNDCLASSA wc = {0};
+    wc.lpfnWndProc = mount_proc;
+    wc.hInstance = GetModuleHandleA(NULL);
+    wc.lpszClassName = MOUNT_CLASS;
+    if (RegisterClassA(&wc) || GetLastError() == ERROR_CLASS_ALREADY_EXISTS)
+        mount_window = CreateWindowExA(0, MOUNT_CLASS, profile, 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, wc.hInstance, NULL);
+    free(profile);
+    if (finder)
+        ROMlib_mount_instance_finder();
+}
+
+void ROMlib_mount_instance_finder(void)
+{
+    if (mount_window)
+        SetPropA(mount_window, MOUNT_FINDER, (HANDLE)1);
+}
+
+char* ROMlib_mount_instance_take(int* mode)
+{
+    instance_request* request = mount_first;
+    if (!request)
+        return NULL;
+    mount_first = request->next;
+    if (!mount_first)
+        mount_last = NULL;
+    --mount_count;
+    *mode = (int)request->count - 1;
+    memmove(request, request->paths, strlen(request->paths) + 1);
+    return (char*)request;
+}
+
+int ROMlib_mount_instance_forward(int argc, char** argv)
+{
+    /* Only a standalone mount is eligible for handoff. -new-instance and
+       options meant for a launched classic application go through startup. */
+    if (argc != 3 || !argv[2][0])
+        return 0;
+    unsigned char mode;
+    if (!strcmp(argv[1], "-mount"))
+        mode = 1;
+    else if (!strcmp(argv[1], "-mount-ro"))
+        mode = 0;
+    else if (!strcmp(argv[1], "-mount-rw"))
+        mode = 2;
+    else
+        return 0;
+    char* profile = mount_profile();
+    if (!profile)
+        return 0;
+    unsigned char data[32769];
+    DWORD size = GetFullPathNameA(argv[2], sizeof data - 1, (char*)data + 1, NULL);
+    if (!size || size >= sizeof data - 1) {
+        free(profile);
+        return 0;
+    }
+    data[0] = mode;
+    COPYDATASTRUCT copy = {MOUNT_MESSAGE, size + 2, data};
+    int accepted = 0;
+    for (int finder = 1; finder >= 0 && !accepted; --finder)
+        for (HWND window = NULL;
+             (window = FindWindowExA(HWND_MESSAGE, window, MOUNT_CLASS, profile));) {
+            if ((GetPropA(window, MOUNT_FINDER) != NULL) != finder)
+                continue;
+            DWORD pid = 0;
+            GetWindowThreadProcessId(window, &pid);
+            if (pid)
+                AllowSetForegroundWindow(pid);
+            DWORD_PTR answer = 0;
+            if (SendMessageTimeoutA(window, WM_COPYDATA, 0, (LPARAM)&copy, SMTO_ABORTIFHUNG | SMTO_BLOCK, 1000,
+                                    &answer) &&
+                answer) {
+                accepted = 1;
+                break;
+            }
+        }
+    free(profile);
+    return accepted;
 }
 
 uint32_t ROMlib_instance_claim(const char* identity, const char* const* documents, uint32_t count, int* reused)

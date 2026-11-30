@@ -30,6 +30,7 @@
 #include "rsys/common.h"
 #include "rsys/application_event.h"
 #include "rsys/application_instance.h"
+#include "rsys/desktop.h"
 
 #include "QuickDraw.h"
 #include "MemoryMgr.h"
@@ -547,6 +548,7 @@ A3(PRIVATE, BOOLEAN, OSEventCommon, INTEGER, evmask, EventRecord*, eventp, BOOLE
 #if defined(SDL)
     /* if we are running SDL with the event thread disabled... */
     handle_sdl_events(/* dummy */ -1, /* dummy */ NULL);
+    ROMlib_desktop_poll_mount();
 
 #endif /* SDL */
 

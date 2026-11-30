@@ -422,6 +422,7 @@ PUBLIC void SFSaveDisk_Update(INTEGER vrefnum, Str255 filename)
 }
 
 PUBLIC uint32 ROMlib_version_long;
+PUBLIC boolean_t ROMlib_new_instance_p;
 
 PRIVATE boolean_t launch_handle_body_valid_p(Handle h)
 {
@@ -653,7 +654,7 @@ PRIVATE void launchchain(StringPtr fName, INTEGER vRefNum, BOOLEAN resetmemory, 
         C_ExitToShell();
         return;
     }
-    {
+    if (!ROMlib_new_instance_p) {
         FSSpec spec;
         int reused = 0;
         err = C_FSMakeFSSpec(ROMlib_exevrefnum, 0, ROMlib_exefname, &spec);

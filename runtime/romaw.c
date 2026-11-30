@@ -49,6 +49,7 @@
 #include "rsys/cquick.h"
 #include "rsys/file.h"
 #include "rsys/application_registry.h"
+#include "rsys/application_instance.h"
 #include "rsys/notmac.h"
 #include "rsys/soundopts.h"
 #include "rsys/pstuff.h"
@@ -560,6 +561,7 @@ PUBLIC void romaw_main(void)
     fprintf(stderr, "trace: romaw_main toolbox init complete\n");
     fflush(stderr);
 
+    ROMlib_mount_instance_start(ROMlib_desktop_active());
     if (ROMlib_desktop_run()) {
         ROMlib_exit = TRUE;
         return;

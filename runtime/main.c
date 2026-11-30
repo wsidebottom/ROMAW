@@ -220,6 +220,7 @@ static option_t common_opts[] = {
     {"mount", "mount a disk image (optical images default to read-only)", opt_sep, NULL},
     {"mount-ro", "mount a disk image read-only", opt_sep, NULL},
     {"mount-rw", "request read/write disk image access (including optical images)", opt_sep, NULL},
+    {"new-instance", "open a disk image or classic application in a separate ROMAW process", opt_no_arg, NULL},
     {"nodiskcache", "disable internal disk cache.", opt_no_arg, NULL},
     {"ramlog",
      "log debugging information to RAM; alt-shift-7 dumps the "
@@ -1028,6 +1029,7 @@ A2(PUBLIC, int, main, int, argc, char**, argv)
 
     if (opt_val(common_db, "ppc", NULL))
         ROMlib_set_ppc(TRUE);
+    ROMlib_new_instance_p = opt_val(common_db, "new-instance", NULL);
 
 #if defined(CYGWIN32) && defined(SDL) && defined(SYN68K)
     if (argc > 1)

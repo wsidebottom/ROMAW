@@ -24,6 +24,12 @@ char* ROMlib_instance_file_identity(const char* host_path, const char* suffix);
 char* ROMlib_instance_take(uint32_t* count);
 void ROMlib_instance_close(void);
 
+/* Windows shell image opens use a profile-scoped endpoint independent of the app claim. */
+int ROMlib_mount_instance_forward(int argc, char** argv);
+void ROMlib_mount_instance_start(int finder);
+void ROMlib_mount_instance_finder(void);
+char* ROMlib_mount_instance_take(int* mode);
+
 /* Toolbox-facing integration, called on the emulation thread. */
 void ROMlib_poll_application_instance(void);
 #endif

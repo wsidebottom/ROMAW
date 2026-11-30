@@ -77,11 +77,19 @@ The mounted volume appears on the desktop; double-click it to browse its files.
 Use Put Away, Eject or drag the volume to Trash to unmount it. Mounted images and
 their access settings are remembered for subsequent launches.
 
+Opening an associated image from Windows reuses the running native Finder. If
+only a classic app is running, ROMAW mounts the image and opens Finder in that
+same process.
+
 You can also mount an image from PowerShell:
 
 ```powershell
 .\windows-binaries\bin\ROMAW.exe -mount-ro "D:\Mac Images\Macintosh.img"
 ```
+
+Add `-new-instance` to open the image in a separate ROMAW process. The same
+option also opens a separate copy of a classic application that is already
+running.
 
 ROMAW reads MFS, classic HFS, HFS+/HFSX, ISO 9660 and supported DMG images
 directly, without extracting their contents. Common image extensions include

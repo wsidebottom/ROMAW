@@ -24,6 +24,7 @@
  */
 
 extern uint32 ROMlib_version_long;
+extern boolean_t ROMlib_new_instance_p;
 extern void ROMlib_set_ppc(boolean_t val);
 extern int ROMlib_uaf;
 

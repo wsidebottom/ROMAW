@@ -16,9 +16,19 @@
 #ifndef ROMAW_RSYS_DESKTOP_H
 #define ROMAW_RSYS_DESKTOP_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 void ROMlib_desktop_set_entry(int (*entry)(void));
+void ROMlib_desktop_set_open(int (*open)(void));
 int ROMlib_desktop_active(void);
 int ROMlib_desktop_is_ui_thread(void);
 int ROMlib_desktop_run(void);
+void ROMlib_desktop_poll_mount(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif
