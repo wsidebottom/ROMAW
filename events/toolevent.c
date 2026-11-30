@@ -74,6 +74,10 @@
 #include "rsys/toolevent.h"
 #include "rsys/menu.h"
 
+#if defined(SDL)
+#include "sdl.h"
+#endif
+
 /* #define	EVENTTRACE */
 
 #if defined(EVENTTRACE)
@@ -642,6 +646,10 @@ P0(PUBLIC pascal trap, BOOLEAN, WaitMouseUp)
 
 P1(PUBLIC pascal trap, void, GetKeys, unsigned char*, keys)
 {
+#if defined(SDL)
+    /* Some animation loops poll the key map without fetching Toolbox events. */
+    handle_sdl_events(0, NULL);
+#endif
     BlockMove((Ptr)KeyMap, (Ptr)keys, (Size)sizeof_KeyMap);
 }
 

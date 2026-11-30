@@ -144,10 +144,13 @@ P2(PUBLIC pascal trap, OSErr, HMBalloonPict, HMMessageRecord*, messp, PicHandle*
     return hmHelpManagerNotInited;
 }
 
-P1(PUBLIC pascal trap, OSErr, HMGetBalloonWindow, WindowPtr*, windowpp)
+P1(PUBLIC pascal trap, OSErr, HMGetBalloonWindow, HIDDEN_WindowPtr*, windowpp)
 {
-    warning_unimplemented(NULL_STRING);
-    return hmHelpManagerNotInited;
+    if (!windowpp)
+        return paramErr;
+    /* The Help Manager currently displays no balloon windows. */
+    HIDDEN_RAW_SET(*windowpp, 0);
+    return noErr;
 }
 
 P5(PUBLIC pascal trap, OSErr, HMExtractHelpMsg, ResType, type, INTEGER, resid, INTEGER, msg, INTEGER, state,

@@ -99,7 +99,7 @@ extern trap OSErr C_HMBalloonRect(HMMessageRecord* messp, Rect* rectp);
 
 extern trap OSErr C_HMBalloonPict(HMMessageRecord* messp, PicHandle* pictp);
 
-extern trap OSErr C_HMGetBalloonWindow(WindowPtr* windowpp);
+extern trap OSErr C_HMGetBalloonWindow(HIDDEN_WindowPtr* windowpp);
 
 extern trap OSErr C_HMExtractHelpMsg(ResType type, INTEGER resid, INTEGER msg, INTEGER state,
                                      HMMessageRecord* helpmsgp);
