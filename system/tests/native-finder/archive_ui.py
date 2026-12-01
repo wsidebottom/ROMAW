@@ -98,9 +98,11 @@ def main():
     parser.add_argument("--simpletext-shortcut", type=Path, help="Use the supplied SimpleText application as a fixture.")
     parser.add_argument("--windows-shortcut-drop", action="store_true",
                         help="Use the mouse in a visible Finder to test and clean up Windows Desktop links.")
+    parser.add_argument("--folder-alias-drop", action="store_true", help="Use the mouse to check Finder folder alias drops.")
     args = parser.parse_args()
-    if args.windows_shortcut_drop and args.import_format:
-        parser.error("Windows Desktop mouse checks and private import checks must run separately.")
+    live_mouse = args.windows_shortcut_drop or args.folder_alias_drop
+    if (live_mouse and args.import_format) or (args.windows_shortcut_drop and args.folder_alias_drop):
+        parser.error("Run one mouse check at a time and run private import checks separately.")
     runtime = args.runtime.resolve()
     digest = hashlib.sha256(runtime.read_bytes()).hexdigest()
     base = Path(tempfile.mkdtemp(prefix="romaw-archive-ui-"))
@@ -181,6 +183,9 @@ def main():
         (verify / name).write_bytes(b"Get Info deletion fixture")
     (verify / "Alias Target").mkdir()
     (verify / "Alias Target" / "Proof").write_bytes(b"Alias target")
+    if args.folder_alias_drop:
+        for name in ("Move via Alias", "Copy via Alias", "Copy to Image"):
+            (verify / name).write_bytes(name.encode("ascii"))
     drop_name = "ROMAW Drop " + uuid.uuid4().hex[:10]
     if args.windows_shortcut_drop:
         (profile / "Desktop").mkdir()
@@ -452,7 +457,7 @@ def main():
         "APPDATA": str(profile / "AppData/Roaming"),
     }
     print(f"Archive UI profile: {base}; Windows destination: {windows}", flush=True)
-    desktop_context = interactive_desktop if args.windows_shortcut_drop else private_desktop
+    desktop_context = interactive_desktop if live_mouse else private_desktop
     with desktop_context() as (station, launch):
         process = launch([str(runtime), "-mount-rw", str(image)], cwd=base, env=environment)
         user, kernel = c.WinDLL("user32", use_last_error=True), c.WinDLL("kernel32", use_last_error=True)
@@ -948,6 +953,116 @@ def main():
             print("PASS SimpleText alias contains its original six icon resources and masks", flush=True)
             print(f"PASS SimpleText exports all six frames with inverted opacity and clear XOR pixels: {output}",
                   flush=True)
+        if live_mouse:
+            set_bounds = api(user, "SetWindowPos", w.BOOL, w.HWND, w.HWND, c.c_int, c.c_int, c.c_int, c.c_int, w.UINT)
+            ancestor = api(user, "GetAncestor", w.HWND, w.HWND, w.UINT)
+            frame = ancestor(desktop, 2)  # GA_ROOT
+            assert set_bounds(frame, w.HWND(-1), 0, 0, 0, 0, 3)  # HWND_TOPMOST, keep the isolated window geometry.
+            map_point = api(user, "MapWindowPoints", c.c_int, w.HWND, w.HWND, c.POINTER(w.POINT), w.UINT)
+            foreground = api(user, "SetForegroundWindow", w.BOOL, w.HWND)
+            window_at = api(user, "WindowFromPoint", w.HWND, w.POINT)
+            set_cursor = api(user, "SetCursorPos", w.BOOL, c.c_int, c.c_int)
+            get_cursor = api(user, "GetCursorPos", w.BOOL, c.POINTER(w.POINT))
+            button_state = api(user, "GetAsyncKeyState", w.SHORT, c.c_int)
+            mouse = api(user, "mouse_event", None, w.DWORD, w.DWORD, w.DWORD, w.DWORD, word)
+            key = api(user, "keybd_event", None, w.BYTE, w.BYTE, w.DWORD, word)
+
+            def hit_list(listing, point):
+                hit = window_at(point)
+                while hit and hit != listing:
+                    hit = get_parent(hit)
+                return hit == listing
+
+            def icon_center(window, name):
+                listing, names = rows(window)
+                index = names.index(name)
+                send(listing, 0x1013, index, 0)  # LVM_ENSUREVISIBLE
+                bounds = w.RECT(1, 0, 0, 0)  # LVIR_ICON
+                assert write(handle, remote, c.byref(bounds), c.sizeof(bounds), None)
+                assert send(listing, 0x100E, index, remote)
+                assert read(handle, remote, c.byref(bounds), c.sizeof(bounds), None)
+                return w.POINT((bounds.left + bounds.right) // 2, (bounds.top + bounds.bottom) // 2)
+
+            def mouse_drop(source, name, destination, release, copy=False):
+                select(source, name)
+                listing = rows(source)[0]
+                destination_list = rows(destination)[0]
+                start = icon_center(source, name)
+                if isinstance(release, str):
+                    release = icon_center(destination, release)
+                map_point(listing, None, c.byref(start), 1)
+                map_point(destination_list, None, c.byref(release), 1)
+                foreground(desktop)
+                assert hit_list(listing, start) and hit_list(destination_list, release), (
+                    "The test windows must be visible",
+                    (start.x, start.y, window_at(start), listing),
+                    (release.x, release.y, window_at(release), destination_list),
+                    caption(window_at(start)), caption(window_at(release)),
+                )
+                previous = w.POINT()
+                assert button_state(1) >= 0 and get_cursor(c.byref(previous))
+
+                def move(point, expected):
+                    current = w.POINT()
+                    assert get_cursor(c.byref(current))
+                    assert (current.x, current.y) == (expected.x, expected.y), "Concurrent mouse movement"
+                    assert set_cursor(point.x, point.y)
+                    time.sleep(0.12)
+
+                move(start, previous)
+                mouse(0x0002, 0, 0, 0, 0)
+                try:
+                    time.sleep(0.12)
+                    threshold = w.POINT(start.x + 12, start.y)
+                    move(threshold, start)
+                    move(release, threshold)
+                    if copy:
+                        key(0x11, 0, 0, 0)
+                        time.sleep(0.06)
+                finally:
+                    mouse(0x0004, 0, 0, 0, 0)
+                    if copy:
+                        time.sleep(0.10)
+                        key(0x11, 0, 2, 0)
+                move(previous, release)
+
+        if args.folder_alias_drop:
+            assert post(target, 0x10, 0, 0)
+            wait(lambda: not is_window(target), "close the host alias target")
+            assert set_bounds(check_folder, None, 20, 45, 650, 415, 0)
+            for name, copying in (("Move via Alias", False), ("Copy via Alias", True)):
+                mouse_drop(check_folder, name, check_folder, "Alias Target alias", copy=copying)
+                original = verify / name
+                published = verify / "Alias Target" / name
+                wait(lambda: published.is_file() and original.exists() == copying,
+                     f"{name} follows the folder alias")
+                assert published.read_bytes() == name.encode("ascii")
+                wait(finished, "alias transfer complete")
+                time.sleep(0.20)
+            print("PASS folder alias receives a same-volume move and Control-drag copy", flush=True)
+            command(desktop, "Desktop Metadata", "open_command")
+            mounted = wait(lambda: named(desktop, "FinderFolder", "Desktop Metadata"), "open writable HFS")
+            assert post(mounted, 0x111, commands["new_folder_command"], 0)
+            wait(lambda: "Untitled Folder" in rows(mounted)[1], "create the HFS folder target")
+            command(mounted, "Untitled Folder", "alias_command")
+            alias_name = "Untitled Folder alias"
+            wait(lambda: alias_name in rows(mounted)[1], "create the HFS folder alias")
+            assert set_bounds(check_folder, None, 20, 45, 300, 225, 0)
+            assert set_bounds(mounted, None, 335, 45, 380, 280, 0)
+            mouse_drop(check_folder, "Copy to Image", mounted, alias_name)
+            wait(finished, "host-to-HFS alias transfer")
+            assert (verify / "Copy to Image").is_file()
+            command(mounted, "Untitled Folder", "open_command")
+            hfs_target = wait(lambda: named(desktop, "FinderFolder", "Untitled Folder"), "open the HFS alias target")
+            wait(lambda: "Copy to Image" in rows(hfs_target)[1], "cross-volume copy arrived inside the HFS target")
+            assert "Copy to Image" not in rows(mounted)[1]
+            print("PASS folder alias on a mounted HFS image receives the cross-volume copy", flush=True)
+            assert free(handle, remote, 0, 0x8000)
+            assert post(desktop, 0x10, 0, 0)
+            assert process.wait(30) == 0
+            assert hashlib.sha256(runtime.read_bytes()).hexdigest() == digest
+            return
+
         if args.windows_shortcut_drop:
             shell = c.WinDLL("shell32")
             ole = c.WinDLL("ole32")
@@ -969,58 +1084,12 @@ def main():
             wait(lambda: drop_name + " alias" in rows(check_folder)[1], "create an alias to reject")
             command(desktop, "Windows Desktop", "open_command")
             windows_folder = wait(lambda: named(desktop, "FinderFolder", "Windows Desktop"), "open Windows Desktop")
-            set_bounds = api(user, "SetWindowPos", w.BOOL, w.HWND, w.HWND, c.c_int, c.c_int, c.c_int, c.c_int, w.UINT)
-            map_point = api(user, "MapWindowPoints", c.c_int, w.HWND, w.HWND, c.POINTER(w.POINT), w.UINT)
             assert set_bounds(check_folder, None, 20, 45, 300, 225, 0)
             assert set_bounds(windows_folder, None, 335, 45, 300, 225, 0)
             destination_list = rows(windows_folder)[0]
-            foreground = api(user, "SetForegroundWindow", w.BOOL, w.HWND)
-            window_at = api(user, "WindowFromPoint", w.HWND, w.POINT)
-            set_cursor = api(user, "SetCursorPos", w.BOOL, c.c_int, c.c_int)
-            get_cursor = api(user, "GetCursorPos", w.BOOL, c.POINTER(w.POINT))
-            button_state = api(user, "GetAsyncKeyState", w.SHORT, c.c_int)
-            mouse = api(user, "mouse_event", None, w.DWORD, w.DWORD, w.DWORD, w.DWORD, word)
-
-            def hit_list(listing, point):
-                hit = window_at(point)
-                while hit and hit != listing:
-                    hit = get_parent(hit)
-                return hit == listing
 
             def drop_on_windows_desktop(name):
-                listing, names = rows(check_folder)
-                index = names.index(name)
-                send(listing, 0x1013, index, 0)  # LVM_ENSUREVISIBLE
-                bounds = w.RECT(1, 0, 0, 0)  # LVIR_ICON
-                assert write(handle, remote, c.byref(bounds), c.sizeof(bounds), None)
-                assert send(listing, 0x100E, index, remote)
-                assert read(handle, remote, c.byref(bounds), c.sizeof(bounds), None)
-                start = w.POINT((bounds.left + bounds.right) // 2, (bounds.top + bounds.bottom) // 2)
-                release = w.POINT(105, 85)
-                map_point(listing, None, c.byref(start), 1)
-                map_point(destination_list, None, c.byref(release), 1)
-                foreground(desktop)
-                assert hit_list(listing, start) and hit_list(destination_list, release), "The test windows must be visible"
-                previous = w.POINT()
-                assert button_state(1) >= 0 and get_cursor(c.byref(previous))
-
-                def move(point, expected):
-                    current = w.POINT()
-                    assert get_cursor(c.byref(current))
-                    assert (current.x, current.y) == (expected.x, expected.y), "Concurrent mouse movement"
-                    assert set_cursor(point.x, point.y)
-                    time.sleep(0.12)
-
-                move(start, previous)
-                mouse(0x0002, 0, 0, 0, 0)
-                try:
-                    time.sleep(0.12)
-                    threshold = w.POINT(start.x + 12, start.y)
-                    move(threshold, start)
-                    move(release, threshold)
-                finally:
-                    mouse(0x0004, 0, 0, 0, 0)
-                move(previous, release)
+                mouse_drop(check_folder, name, windows_folder, w.POINT(105, 85))
 
             try:
                 drop_on_windows_desktop(drop_name)
