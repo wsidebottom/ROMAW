@@ -18,6 +18,7 @@
 #include <windows.h>
 #include <commctrl.h>
 #include "classic-ui/host_graphics.h"
+#include "rsys/gestalt_cpu.h"
 #include <array>
 #include <cstddef>
 #include <functional>
@@ -161,6 +162,31 @@ void about_box(HWND owner);
 inline constexpr std::array app_preference_keys{
     "WindowName", "SystemVersion", "Size", "BitsPerPixel", "SysZone", "ApplZone", "DisplayScale"
 };
+inline constexpr int app_cpu_powerpc = 1;
+
+inline int app_native_cpu_type(int cpu)
+{
+    return ROMlib_is_powerpc_gestalt_cpu(cpu) ? cpu : ROMlib_sys_environs_cpu_code(cpu) - 1;
+}
+
+struct AppCpuHardware {
+    int fpu;
+    int mmu;
+};
+
+inline AppCpuHardware app_cpu_hardware(int cpu)
+{
+    switch (cpu) {
+#define ROMAW_M68K_CPU(symbol, value, processor, fpu, mmu, label) case processor: return {fpu, mmu};
+#define ROMAW_POWERPC_CPU(symbol, value, family, label)
+#include "rsys/gestalt_cpus.inc"
+#undef ROMAW_POWERPC_CPU
+#undef ROMAW_M68K_CPU
+    default:
+        return {-1, -1};
+    }
+}
+
 struct AppPreferenceDraft {
     std::array<std::string, app_preference_keys.size()> fields;
     std::vector<std::string> gestalts;
@@ -168,6 +194,8 @@ struct AppPreferenceDraft {
     int cpu = 0;
     int model = 0;
     bool pretend_script = false;
+    bool fpu = false;
+    bool mmu = false;
 };
 void configure_app(HWND owner, const std::wstring& name, HICON icon, AppPreferenceDraft draft, int (*validate)(const char*),
                    const std::function<bool(const AppPreferenceDraft&)>& save);

@@ -85,24 +85,13 @@
 
 enum {
     gestaltNativeCPUtype = T('c', 'p', 'u', 't'),
+    gestaltNativeCPUfamily = T('c', 'p', 'u', 'f'),
     gestaltSysArchitecture = T('s', 'y', 's', 'a'),
 };
 
+#include "rsys/gestalt_cpu.h"
+
 enum {
-    gestaltMacQuadra610 = 53,
-    gestaltCPU68040 = 4,
-
-    gestaltCPU601 = 0x101,
-    gestaltCPU603 = 0x103,
-    gestaltCPU604 = 0x104,
-    gestaltCPU603e = 0x106,
-    gestaltCPU603ev = 0x107,
-    gestaltCPU750 = 0x108, /* G3 */
-    gestaltCPU604e = 0x109,
-    gestaltCPU604ev = 0x10A,
-    gestaltCPUG4 = 0x10C, /* determined by running test app on Sybil */
-
-    gestaltNoMMU = 0,
     gestalt68k = 1,
     gestaltPowerPC = 2,
 };
@@ -119,9 +108,8 @@ enum {
 #define gestaltHasSCI 7
 
 #define gestaltEasyAccessOff (1 << 0)
-#define gestalt68881 1
 #define gestaltMacKbd 1
-#define gestalt68040MMu 4
+#define gestalt68040MMu gestalt68040MMU
 #define gestalt68000 1
 #define gestalt68040 5
 
@@ -148,21 +136,17 @@ enum {
 #define gestaltStandardTimeMgr 1
 #define gestaltVMPresent (1 << 0)
 
-#define gestaltClassic 1
-#define gestaltMacXL 2
-#define gestaltMac512KE 3
-#define gestaltMacPlus 4
-#define gestaltMacSE 5
-#define gestaltMacII 6
-#define gestaltMacIIx 7
-#define gestaltMacIIcx 8
-#define gestaltMacSE30 9
-#define gestaltPortable 10
-#define gestaltMacIIci 11
-#define gestaltMacIIfx 13
-#define gestaltMacClassic 17
-#define gestaltMacIIsi 18
-#define gestaltMacLC 19
+/* gestaltMachineType return values */
+enum {
+#define ROMAW_MACINTOSH_MODEL(symbol, value, label) symbol = value,
+#define ROMAW_MACINTOSH_MODEL_ID(symbol, value) symbol = value,
+#define ROMAW_MACINTOSH_MODEL_ALIAS(symbol, model) symbol = model,
+#include "rsys/macintosh_models.inc"
+#undef ROMAW_MACINTOSH_MODEL_ALIAS
+#undef ROMAW_MACINTOSH_MODEL_ID
+#undef ROMAW_MACINTOSH_MODEL
+    gestaltMacSE30 = gestaltMacSE030,
+};
 
 enum { gestaltHasFSSpecCalls = (1 << 1) };
 

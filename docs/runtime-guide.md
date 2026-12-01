@@ -307,9 +307,16 @@ ROMAW always enables playback. Older profiles containing sound-mode flags
 still load.
 
 `SysEnvironsProcessor=68000` changes the processor reported by the classic
-`SysEnvirons` call for that application. It accepts `68000`, `68020`, `68030`,
-and `68040`. Set it to `0` to use the normal processor report. The setting
+`SysEnvirons` call for that application. It accepts `68000`, `68010`, `68020`,
+`68030`, and `68040`. Set it to `0` to use the normal processor report. The setting
 does not change the execution core or Gestalt responses.
+
+Configure App saves a specific CPU choice as `Gestalt('cput')` for the model
+and `Gestalt('cpuf')` for the family. For example, a PPC 603ev reports
+`0x107` for the model and `0x103` for the family. For FAT apps, choosing a
+PowerPC or 68K CPU also selects the corresponding executable slice.
+The FPU and MMU checkboxes set the classic `Gestalt('fpu ')` and
+`Gestalt('mmu ')` reports for the selected 68K CPU.
 
 MacCheck uses the `[APPL.BART]` section. If it shows its requirements alert
 despite reporting Macintosh Plus and System 7.0.1, set `PretendScript=1` in

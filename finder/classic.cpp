@@ -3605,16 +3605,28 @@ constexpr const wchar_t* app_labels[] = {
 enum AppControl {
     app_first = 100, app_minor = 107, app_patch, app_height_field, app_model, app_cpu, app_icon,
     app_gestalt_list, app_gestalt_value, app_gestalt_add, app_gestalt_update, app_gestalt_delete, app_gestalt_type,
-    app_script
+    app_script, app_fpu, app_mmu
 };
-constexpr int powerpc_cpu = 1;
 struct AppChoice { int value; const wchar_t* text; };
 constexpr AppChoice app_colors[] = {{0, L"Not Set"}, {1, L"Monochrome"}, {4, L"16"}, {8, L"256"},
                                     {24, L"24-Bit"}, {32, L"32-Bit"}};
-constexpr AppChoice app_cpus[] = {{0, L"Not Set"}, {68000, L"68000"}, {68020, L"68020"}, {68030, L"68030"},
-                                  {68040, L"68040"}, {powerpc_cpu, L"PowerPC"}};
+constexpr AppChoice app_cpus[] = {
+    {0, L"Not Set"},
+    {app_cpu_powerpc, L"PowerPC"},
+#define ROMAW_M68K_CPU(symbol, value, processor, fpu, mmu, label) {processor, label},
+#define ROMAW_POWERPC_CPU(symbol, value, family, label) {symbol, label},
+#include "rsys/gestalt_cpus.inc"
+#undef ROMAW_POWERPC_CPU
+#undef ROMAW_M68K_CPU
+};
 constexpr AppChoice app_models[] = {{0, L"Not Set"},
-#include "macintosh_models.inc"
+#define ROMAW_MACINTOSH_MODEL(symbol, value, label) {value, label},
+#define ROMAW_MACINTOSH_MODEL_ID(symbol, value)
+#define ROMAW_MACINTOSH_MODEL_ALIAS(symbol, model)
+#include "rsys/macintosh_models.inc"
+#undef ROMAW_MACINTOSH_MODEL_ALIAS
+#undef ROMAW_MACINTOSH_MODEL_ID
+#undef ROMAW_MACINTOSH_MODEL
 };
 struct AppPreferences : AppPreferenceDraft {
     std::wstring title;
@@ -3799,15 +3811,24 @@ void build_app_controls(HWND window, const AppPreferences& app)
     label(L"Macintosh Model:", 12, 170, 124);
     combo(app_model, app_models, app.model, 140, 167, 312);
     label(L"CPU Type:", 12, 193, 124);
-    combo(app_cpu, app_cpus, app.cpu, 140, 190, 88);
-    for (auto note : {label(L"(This setting affects the", 234, 187, 218),
-                      label(L"default application run mode)", 242, 201, 210)})
+    combo(app_cpu, app_cpus, app.cpu, 140, 190, 102);
+    for (auto note : {label(L"(This setting affects the", 248, 187, 204),
+                      label(L"default application run mode)", 256, 201, 196)})
         if (app.italic)
             SendMessageW(note, WM_SETFONT, reinterpret_cast<WPARAM>(app.italic), FALSE);
     auto script = make(L"BUTTON", L"Pretend Script Manager", BS_AUTOCHECKBOX | WS_TABSTOP, app_script,
                        12, 214, 220, 20);
     style_checkbox(script);
     SendMessageW(script, BM_SETCHECK, app.pretend_script ? BST_CHECKED : BST_UNCHECKED, 0);
+    const auto hardware = app_cpu_hardware(app.cpu);
+    auto hardware_box = [&](const wchar_t* title, int id, int x, int type, bool checked) {
+        auto checkbox = make(L"BUTTON", title, BS_AUTOCHECKBOX | WS_TABSTOP, id, x, 214, 65, 20);
+        style_checkbox(checkbox);
+        EnableWindow(checkbox, type > 0);
+        SendMessageW(checkbox, BM_SETCHECK, type > 0 && checked ? BST_CHECKED : BST_UNCHECKED, 0);
+    };
+    hardware_box(L"FPU", app_fpu, 238, hardware.fpu, app.fpu);
+    hardware_box(L"MMU", app_mmu, 310, hardware.mmu, app.mmu);
     const int row = 238;
     label(L"Gestalt overrides", 12, row, 420);
     auto list = make(L"LISTBOX", L"", WS_GROUP | WS_BORDER | WS_VSCROLL | WS_TABSTOP | LBS_NOTIFY |
@@ -3847,6 +3868,25 @@ uint32_t gestalt_selector(const std::string& statement)
 }
 
 constexpr uint32_t machine_selector = 0x6d616368, architecture_selector = 0x73797361; // mach, sysa
+constexpr uint32_t native_cpu_selector = 0x63707574; // cput
+constexpr uint32_t cpu_family_selector = 0x63707566; // cpuf
+constexpr uint32_t fpu_selector = 0x66707520; // fpu followed by a space
+constexpr uint32_t mmu_selector = 0x6d6d7520; // mmu followed by a space
+
+std::optional<long> gestalt_success_value(const std::string& line)
+{
+    const auto brace = line.find('{', line[8] == '0' ? 19 : 15);
+    long error, value;
+    if (brace == std::string::npos || sscanf(line.c_str() + brace, "{ %li , %li", &error, &value) != 2 || error)
+        return std::nullopt;
+    return value;
+}
+
+int app_combo_choice(HWND window, int id)
+{
+    const auto selected = SendDlgItemMessageW(window, id, CB_GETCURSEL, 0, 0);
+    return selected == CB_ERR ? 0 : int(SendDlgItemMessageW(window, id, CB_GETITEMDATA, selected, 0));
+}
 
 void update_app_gestalt(HWND window, AppPreferences& app, int command)
 {
@@ -3902,7 +3942,12 @@ void update_app_gestalt(HWND window, AppPreferences& app, int command)
         return;
     }
     uint32_t code = gestalt_selector(statement);
-    if (code == machine_selector || code == architecture_selector) {
+    const bool cpu_selector = code == native_cpu_selector || code == cpu_family_selector;
+    const bool hardware_selector = code == fpu_selector || code == mmu_selector;
+    const int cpu = app_combo_choice(window, app_cpu);
+    if (code == machine_selector || code == architecture_selector ||
+        (cpu_selector && app_native_cpu_type(cpu) >= 0) ||
+        (hardware_selector && app_cpu_hardware(cpu).fpu >= 0)) {
         message_box(window, L"Use Macintosh Model or CPU Type to change this value.", MB_OK | MB_ICONWARNING);
         return;
     }
@@ -3931,13 +3976,11 @@ bool save_app_controls(HWND window, const AppPreferences& app)
 {
     AppPreferenceDraft draft;
     draft.fat = app.fat;
-    auto choice = [&](int id) {
-        auto current = SendDlgItemMessageW(window, id, CB_GETCURSEL, 0, 0);
-        return current == CB_ERR ? 0 : int(SendDlgItemMessageW(window, id, CB_GETITEMDATA, current, 0));
-    };
-    draft.model = choice(app_model);
-    draft.cpu = choice(app_cpu);
+    draft.model = app_combo_choice(window, app_model);
+    draft.cpu = app_combo_choice(window, app_cpu);
     draft.pretend_script = IsDlgButtonChecked(window, app_script) == BST_CHECKED;
+    draft.fpu = IsDlgButtonChecked(window, app_fpu) == BST_CHECKED;
+    draft.mmu = IsDlgButtonChecked(window, app_mmu) == BST_CHECKED;
     for (unsigned i = 0; i < draft.fields.size(); ++i) {
         auto field = GetDlgItem(window, app_first + i);
         auto value = i == 3 ? std::string{} : preference_text(field);
@@ -3957,7 +4000,7 @@ bool save_app_controls(HWND window, const AppPreferences& app)
                 value.clear();
         }
         else if (i == 3) {
-            if (int depth = choice(app_first + 3))
+            if (int depth = app_combo_choice(window, app_first + 3))
                 value = std::to_string(depth);
         }
         if (value.empty())
@@ -3980,6 +4023,14 @@ bool save_app_controls(HWND window, const AppPreferences& app)
         draft.fields[i] = std::move(value);
     }
     draft.gestalts = app.gestalts;
+    const bool specific_cpu = app_native_cpu_type(draft.cpu) >= 0;
+    const bool specific_hardware = app_cpu_hardware(draft.cpu).fpu >= 0;
+    draft.gestalts.erase(std::remove_if(draft.gestalts.begin(), draft.gestalts.end(), [&](const auto& statement) {
+        const auto selector = gestalt_selector(statement);
+        return (selector == machine_selector && draft.model) ||
+               ((selector == native_cpu_selector || selector == cpu_family_selector) && specific_cpu) ||
+               ((selector == fpu_selector || selector == mmu_selector) && specific_hardware);
+    }), draft.gestalts.end());
     if (app.save(draft))
         return true;
     message_box(window, L"ROMAW could not save the application's preferences.", MB_OK | MB_ICONERROR);
@@ -4351,6 +4402,15 @@ LRESULT CALLBACK notice_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
                 DestroyWindow(w);
             }
         }
+        else if (id == app_cpu && HIWORD(wp) == CBN_SELCHANGE) {
+            const auto hardware = app_cpu_hardware(app_combo_choice(w, app_cpu));
+            for (auto [control, type] : {std::pair{app_fpu, hardware.fpu}, std::pair{app_mmu, hardware.mmu}}) {
+                auto checkbox = GetDlgItem(w, control);
+                EnableWindow(checkbox, type > 0);
+                if (type <= 0)
+                    SendMessageW(checkbox, BM_SETCHECK, BST_UNCHECKED, 0);
+            }
+        }
         else if ((id == app_gestalt_list && HIWORD(wp) == LBN_SELCHANGE) ||
                  (id >= app_gestalt_add && id <= app_gestalt_delete && HIWORD(wp) == BN_CLICKED))
             update_app_gestalt(w, *data->application, id);
@@ -4577,19 +4637,50 @@ void configure_app(HWND owner, const std::wstring& name, HICON icon, AppPreferen
     // Lift managed overrides out of the generic list, including legacy hex selectors.
     auto managed = [&](const std::string& line) {
         auto code = gestalt_selector(line);
-        if (code != machine_selector && code != architecture_selector)
+        if (code != machine_selector && code != architecture_selector && code != native_cpu_selector)
             return false;
-        auto brace = line.find('{', line[8] == '0' ? 19 : 15);
-        long error, value;
-        if (brace != std::string::npos && sscanf(line.c_str() + brace, "{ %li , %li", &error, &value) == 2 && !error) {
-            if (code == machine_selector)
+        if (auto configured = gestalt_success_value(line)) {
+            const long value = *configured;
+            if (code == native_cpu_selector) {
+                if (!ROMlib_is_powerpc_gestalt_cpu(value))
+                    return value >= 0 && app_native_cpu_type(draft.cpu) == value;
+                if (draft.cpu && draft.cpu != app_cpu_powerpc && draft.cpu != value)
+                    return false;
+                draft.cpu = int(value);
+            }
+            else if (code == machine_selector) {
+                if (!std::any_of(std::begin(app_models), std::end(app_models),
+                                 [value](const auto& choice) { return choice.value == value; }))
+                    return false;
                 draft.model = int(value);
+            }
             else if (!draft.cpu && (value == 1 || value == 2))
-                draft.cpu = value == 2 ? powerpc_cpu : 68040;
+                draft.cpu = value == 2 ? app_cpu_powerpc : 68040;
         }
+        else
+            return code == architecture_selector;
         return true;
     };
     draft.gestalts.erase(std::remove_if(draft.gestalts.begin(), draft.gestalts.end(), managed), draft.gestalts.end());
+    if (app_native_cpu_type(draft.cpu) >= 0) {
+        draft.gestalts.erase(std::remove_if(draft.gestalts.begin(), draft.gestalts.end(), [](const auto& line) {
+            return gestalt_selector(line) == cpu_family_selector;
+        }), draft.gestalts.end());
+    }
+    const auto hardware = app_cpu_hardware(draft.cpu);
+    if (hardware.fpu >= 0) {
+        draft.gestalts.erase(std::remove_if(draft.gestalts.begin(), draft.gestalts.end(), [&](const auto& line) {
+            const auto selector = gestalt_selector(line);
+            if (selector != fpu_selector && selector != mmu_selector)
+                return false;
+            const auto value = gestalt_success_value(line);
+            if (selector == fpu_selector)
+                draft.fpu = hardware.fpu > 0 && value && *value > 0;
+            else
+                draft.mmu = hardware.mmu > 0 && value && *value > 0;
+            return true;
+        }), draft.gestalts.end());
+    }
     LOGFONTW font{};
     HFONT italic = nullptr;
     if (GetObjectW(geneva, sizeof font, &font)) {

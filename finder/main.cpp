@@ -2153,7 +2153,7 @@ void configure_application(HWND owner, Item item)
         if (strcmp(value, "1") == 0)
             draft.cpu = 68040;
         else if (strcmp(value, "0") == 0)
-            draft.cpu = 1; // PowerPC has no 68k processor override.
+            draft.cpu = classic::app_cpu_powerpc;
     }
     if (std::unique_ptr<FILE, decltype(&fclose)> script{config_prefs_open(prefs.c_str(), section), fclose}) {
         std::string statement;
@@ -2176,9 +2176,19 @@ void configure_application(HWND owner, Item item)
             if (!edited.fields[i].empty())
                 fprintf(script.get(), "%s=%s\n", classic::app_preference_keys[i], edited.fields[i].c_str());
         if (edited.cpu) {
-            const bool powerpc = edited.cpu == 1;
+            const bool powerpc_model = ROMlib_is_powerpc_gestalt_cpu(edited.cpu);
+            const bool powerpc = edited.cpu == classic::app_cpu_powerpc || powerpc_model;
             fprintf(script.get(), "SysEnvironsProcessor=%d\nGestalt('sysa')={0,%d};\n",
                     powerpc ? 0 : edited.cpu, powerpc ? 2 : 1);
+            const int cpu_type = classic::app_native_cpu_type(edited.cpu);
+            if (cpu_type >= 0)
+                fprintf(script.get(), "Gestalt('cput')={0,0x%X};\nGestalt('cpuf')={0,0x%X};\n",
+                        unsigned(cpu_type), unsigned(ROMlib_gestalt_cpu_family(cpu_type)));
+            const auto hardware = classic::app_cpu_hardware(edited.cpu);
+            if (hardware.fpu >= 0)
+                fprintf(script.get(), "Gestalt('fpu ')={0,%d};\n", edited.fpu ? hardware.fpu : gestaltNoFPU);
+            if (hardware.mmu >= 0)
+                fprintf(script.get(), "Gestalt('mmu ')={0,%d};\n", edited.mmu ? hardware.mmu : gestaltNoMMU);
             if (edited.fat)
                 fprintf(script.get(), "PreferM68K=%d\n", !powerpc);
         }

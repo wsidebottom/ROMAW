@@ -62,6 +62,9 @@ int main(void)
     ROMlib_sys_environs_processor = env68000;
     assert(SysEnvirons(1, &guarded.record) == noErr);
     assert(CW(guarded.record.processor) == env68000);
+    ROMlib_sys_environs_processor = env68010;
+    assert(SysEnvirons(1, &guarded.record) == noErr);
+    assert(CW(guarded.record.processor) == env68010);
     ROMlib_sys_environs_processor = 0;
     assert(SysEnvirons(1, &guarded.record) == noErr);
     assert(guarded.record.processor == processor);

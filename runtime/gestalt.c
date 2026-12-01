@@ -208,6 +208,10 @@ PRIVATE gestaltentry_t gtable[] = {
         gestaltCPU68040,
     },
     {
+        gestaltNativeCPUfamily,
+        gestaltCPU68040,
+    },
+    {
         gestaltMachineType,
         gestaltMacQuadra610,
     },
@@ -1065,7 +1069,9 @@ A2(PUBLIC trap, OSErrRET, Gestalt, OSType, selector, LONGINT*, responsep)
 #if defined(CYGWIN32) && defined(SDL) && defined(SYN68K)
     {
         OSErr configured;
-        if (selector == gestaltSysArchitecture && ROMlib_configured_gestalt(selector, responsep, &configured))
+        if ((selector == gestaltSysArchitecture || selector == gestaltNativeCPUtype ||
+             selector == gestaltNativeCPUfamily) &&
+            ROMlib_configured_gestalt(selector, responsep, &configured))
             return configured;
         extern int ROMlib_ppc_gestalt(OSType, LONGINT*);
         if (ROMlib_ppc_gestalt(selector, responsep))

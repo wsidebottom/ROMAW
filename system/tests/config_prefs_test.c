@@ -60,10 +60,13 @@ int main(int argc, char** argv)
     assert(config_prefs_validate_line("PreferM68K=1"));
     assert(!config_prefs_validate_line("PreferM68K=2"));
     assert(config_prefs_validate_line("SysEnvironsProcessor=68000"));
+    assert(config_prefs_validate_line("SysEnvironsProcessor=68010"));
     assert(config_prefs_validate_line("SysEnvironsProcessor=0"));
     assert(!config_prefs_validate_line("SysEnvironsProcessor=68060"));
     assert(config_prefs_set("processor.ini", "APPL.BART", "SysEnvironsProcessor", "68000"));
     expect_script("processor.ini", "APPL.BART", "SysEnvironsProcessor=68000;\n");
+    assert(config_prefs_set("processor.ini", "APPL.BART", "SysEnvironsProcessor", "68010"));
+    expect_script("processor.ini", "APPL.BART", "SysEnvironsProcessor=68010;\n");
     write_text("script-manager.ini", "[APPL.TEST]\nPretendScript=1\n[APPL.OTHR]\nPretendScript=0\nNoClock=1\n");
     expect_script("script-manager.ini", "APPL.TEST", "PretendScript=1;\n");
     expect_script("script-manager.ini", "APPL.OTHR", "Options={};\nNoClock=1;\nPretendScript=0;\n");

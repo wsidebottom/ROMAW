@@ -101,6 +101,7 @@ typedef struct PACKED {
 
 #define envCPUUnknown 0
 #define env68000 1
+#define env68010 2
 #define env68020 3
 #define env68030 4
 #define env68040 5

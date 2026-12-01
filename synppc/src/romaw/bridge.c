@@ -1928,7 +1928,7 @@ PUBLIC int ROMlib_ppc_gestalt(OSType selector, LONGINT* response)
         *response = CL(cfm_architecture(ppc_active_context) == kMotorola68KArch ? gestalt68k : gestaltPowerPC);
         return 1;
     }
-    if (selector == gestaltNativeCPUtype) {
+    if (selector == gestaltNativeCPUtype || selector == gestaltNativeCPUfamily) {
         *response = CL(cfm_architecture(ppc_active_context) == kMotorola68KArch ? gestaltCPU68040 : gestaltCPU750);
         return 1;
     }
@@ -1939,15 +1939,11 @@ PRIVATE OSErr ppc_gestalt(OSType selector, LONGINT* response)
 {
     if (ppc_active_context && cfm_architecture(ppc_active_context) == kMotorola68KArch)
         return Gestalt(selector, response);
-    if (selector == gestaltSysArchitecture) {
+    if (selector == gestaltSysArchitecture || selector == gestaltNativeCPUtype || selector == gestaltNativeCPUfamily) {
         OSErr configured;
         if (ROMlib_configured_gestalt(selector, response, &configured))
             return configured;
-        *response = CL(gestaltPowerPC);
-        return noErr;
-    }
-    if (selector == gestaltNativeCPUtype) {
-        *response = CL(gestaltCPU750);
+        *response = CL(selector == gestaltSysArchitecture ? gestaltPowerPC : gestaltCPU750);
         return noErr;
     }
     OSErr error = Gestalt(selector, response);

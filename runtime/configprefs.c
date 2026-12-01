@@ -21,6 +21,7 @@
 /* SPDX-License-Identifier: MIT */
 /* Readable application settings and first-start defaults. */
 #include "rsys/configprefs.h"
+#include "rsys/gestalt_cpu.h"
 #include "rsys/prefspacing.h"
 #include "rsys/mac_storage.h"
 #include <dirent.h>
@@ -1109,7 +1110,7 @@ int config_prefs_validate_line(const char* line)
     if (matches_key(line, length, "SysEnvironsProcessor", &equals)) {
         long long number;
         return settings_number(value, n, 0, &number) &&
-               (number == 0 || number == 68000 || number == 68020 || number == 68030 || number == 68040);
+               ROMlib_sys_environs_cpu_code(number) >= 0;
     }
     if (kind == 1) {
         static const char* const text_keys[] = {"Comments", "WindowName"};
@@ -1136,7 +1137,7 @@ const char* config_prefs_parameter_help(void)
     return "Text (quoted): Comments, WindowName, DongleFamily.\n"
            "Numbers: BitsPerPixel, RefreshNumber, Delay, AppleChar, RightButtonModifier.\n"
            "Versions: SystemVersion, PrVers (for example 7.1.1). Memory: SysZone, ApplZone (bytes or k/m suffix).\n"
-           "SysEnvironsProcessor: 0 (default), 68000, 68020, 68030 or 68040. Changes the reported processor only.\n"
+           "SysEnvironsProcessor: 0 (default), 68000, 68010, 68020, 68030 or 68040. Changes the reported processor only.\n"
            "Coordinates: ScreenSize=w,h; MacSize=w,h. Host window: Size=WxH; Location=x,y. DisplayScale=100 (percent, 25..1600; 150 means 1.5x).\n"
            "Flags (0/1): BlitAtTrapEnd, BlitInOSEvent, BlitOften, CloseIsQuit, Debug, DirectDiskAccess, DisposHandleHack, FlushOften, NoClock, NoPrefPanel, NoSuspend, NoWarn32, PretendAlias, PretendEdition, PretendHelp, PretendScript, RectScreen, Refresh, StripAddress, TextDisableHack.\n"
            "Advanced: Gestalt('fs  ')={0,1}; and Rule000000=Version(...){...};. Use the same syntax as ROMAW.prefs. Existing window geometry and other application sections are retained.";

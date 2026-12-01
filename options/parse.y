@@ -21,6 +21,7 @@
 #include "rsys/parse.h"
 #include "rsys/parseopt.h"
 #include "rsys/gestalt.h"
+#include "rsys/gestalt_cpu.h"
 #include "rsys/launch.h"
 #include "rsys/print.h"
 #include "rsys/version.h"
@@ -140,14 +141,11 @@ assignment:	stringassignment
 	| zoneassignment
 	| SYS_ENVIRONS_PROCESSOR '=' number ';'
 	{ if (validblock) {
-            switch ($3) {
-            case 0: ROMlib_sys_environs_processor = 0; break;
-            case 68000: ROMlib_sys_environs_processor = env68000; break;
-            case 68020: ROMlib_sys_environs_processor = env68020; break;
-            case 68030: ROMlib_sys_environs_processor = env68030; break;
-            case 68040: ROMlib_sys_environs_processor = env68040; break;
-            default: yyerror("SysEnvironsProcessor must be 0, 68000, 68020, 68030 or 68040");
-            }
+            int processor = ROMlib_sys_environs_cpu_code($3);
+            if (processor < 0)
+              yyerror("SysEnvironsProcessor must be 0, 68000, 68010, 68020, 68030 or 68040");
+            else
+              ROMlib_sys_environs_processor = processor;
           } }
 	| DISPLAY_SCALE '=' number ';'
 	{ if (validblock) {

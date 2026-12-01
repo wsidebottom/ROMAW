@@ -1087,10 +1087,19 @@ def main():
             for index in range(send(combo, 0x146)):  # CB_GETCOUNT
                 if send(combo, 0x150, index) == value:
                     assert send(combo, 0x14E, index) == index  # CB_SETCURSEL
+                    send(dialog, 0x111, id_ | 1 << 16)  # CBN_SELCHANGE
                     return
             raise AssertionError((id_, value))
 
         assert (choice(110), choice(111)) == (4, 1)  # Existing Macintosh Plus and PowerPC overrides.
+        model_picker = get_item(dialog, 110)
+        model_ids = [send(model_picker, 0x150, index) for index in range(send(model_picker, 0x146))]
+        assert model_ids.count(512) == 1
+        assert not ({83, 408, 107, 46, 101, 111, 110, 64} & set(model_ids))
+        cpu_picker = get_item(dialog, 111)
+        assert {send(cpu_picker, 0x150, index) for index in range(send(cpu_picker, 0x146))} == {
+            0, 1, 68000, 68010, 68020, 68030, 68040, 0x101, 0x103, 0x104, 0x106, 0x107, 0x108, 0x109, 0x10A, 0x10C,
+        }
         list_ = get_item(dialog, 113)
         get_property = api(user, "GetPropW", w.HANDLE, w.HWND, w.LPCWSTR)
         assert get_property(list_, "FinderClassicListBox")
@@ -1139,26 +1148,50 @@ def main():
             field(dialog, id_, value)
         select_choice(103, 24)
         select_choice(110, 512)
-        select_choice(111, 68030)
+        select_choice(111, 68010)
         control_command(dialog, 1)
         wait(lambda: not is_window(dialog) and enabled(desktop), "save Configure App")
         saved = prefs.read_text()
         assert "DisplayScale=150" in saved and "Gestalt('gone')" not in saved
         assert "Gestalt('keep')={0,3};" in saved and "Gestalt(0x74657374)={0,0x54455854};" in saved
         for line in ("PreferM68K=1", "SystemVersion=7.6.1", "Size=800x600", "BitsPerPixel=24",
-                     "SysEnvironsProcessor=68030", "Gestalt('mach')={0,512};", "Gestalt('sysa')={0,1};",
-                     "PretendScript=0"):
+                     "SysEnvironsProcessor=68010", "Gestalt('mach')={0,512};", "Gestalt('sysa')={0,1};",
+                     "Gestalt('cput')={0,0x1};", "Gestalt('cpuf')={0,0x1};", "PretendScript=0"):
             assert line in saved, line
         assert "Gestalt(0x73797361)" not in saved
         dialog = configure("FAT Fixture")
         assert all(caption(get_item(dialog, id_)) == value for id_, value in values.items())
-        assert (choice(103), choice(110), choice(111)) == (24, 512, 68030)
+        assert (choice(103), choice(110), choice(111)) == (24, 512, 68010)
+        assert not enabled(get_item(dialog, 120)) and not enabled(get_item(dialog, 121))
         assert send(get_item(dialog, 119), 0xF0) == 0
         field(dialog, 100, "discard")
         control_command(dialog, 2)
         wait(lambda: not is_window(dialog), "cancel Configure App")
         assert prefs.read_text() == saved
         dialog = configure("FAT Fixture")
+        select_choice(111, 68040)
+        for id_ in (120, 121):
+            assert enabled(get_item(dialog, id_))
+            send(get_item(dialog, id_), 0xF5)  # BM_CLICK
+        control_command(dialog, 1)
+        wait(lambda: not is_window(dialog), "save 68040 with FPU and MMU")
+        saved = prefs.read_text()
+        for line in ("SysEnvironsProcessor=68040", "Gestalt('fpu ')={0,3};", "Gestalt('mmu ')={0,4};"):
+            assert line in saved, line
+        dialog = configure("FAT Fixture")
+        assert choice(111) == 68040
+        assert all(send(get_item(dialog, id_), 0xF0) == 1 for id_ in (120, 121))  # BM_GETCHECK
+        assert send(get_item(dialog, 113), 0x18B) == 2  # Hardware and CPU overrides are hidden.
+        select_choice(111, 0x107)
+        control_command(dialog, 1)
+        wait(lambda: not is_window(dialog), "save PPC 603ev")
+        saved = prefs.read_text()
+        for line in ("PreferM68K=0", "SysEnvironsProcessor=0", "Gestalt('sysa')={0,2};",
+                     "Gestalt('cput')={0,0x107};", "Gestalt('cpuf')={0,0x103};"):
+            assert line in saved, line
+        dialog = configure("FAT Fixture")
+        assert choice(111) == 0x107
+        assert send(get_item(dialog, 113), 0x18B) == 2  # CPU type and family are managed by the picker.
         for id_ in (103, 110, 111):
             select_choice(id_, 0)
         field(dialog, 106, "")
@@ -1166,7 +1199,8 @@ def main():
         wait(lambda: not is_window(dialog), "restore default Configure App settings")
         cleared = prefs.read_text().split("[APPL.CFGF]", 1)[1].split("\n[", 1)[0]
         assert all(key not in cleared for key in ("PreferM68K", "SysEnvironsProcessor", "BitsPerPixel", "DisplayScale",
-                                                  "Gestalt('mach')", "Gestalt('sysa')"))
+                                                  "Gestalt('mach')", "Gestalt('sysa')", "Gestalt('cput')", "Gestalt('cpuf')",
+                                                  "Gestalt('fpu ')", "Gestalt('mmu ')"))
         dialog = configure("68k Fixture")
         assert (choice(103), choice(110), choice(111)) == (0, 0, 0)
         assert not caption(get_item(dialog, 100))
@@ -1175,6 +1209,12 @@ def main():
         control_command(dialog, 1)
         wait(lambda: not is_window(dialog), "create Configure App section")
         assert '[APPL.CFGM]\nWindowName="New application settings"\nPretendScript=1' in prefs.read_text()
+        prefs.write_text(prefs.read_text().replace("[APPL.CFGM]\n", "[APPL.CFGM]\nGestalt('mach')={0,110};\n", 1))
+        dialog = configure("68k Fixture")
+        assert choice(110) == 0
+        control_command(dialog, 1)
+        wait(lambda: not is_window(dialog), "save an app with a legacy machine override")
+        assert "Gestalt('mach')={0,110};" in prefs.read_text()
         print("PASS classic Configure App, FAT CPU selection, Gestalt editing, reload and cancellation", flush=True)
 
         command(win_folder, "OrdinaryWindows", "copy_command")
