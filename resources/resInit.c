@@ -26,6 +26,7 @@
 #include "MemoryMgr.h"
 #include "FileMgr.h"
 #include "AliasMgr.h"
+#include "FontMgr.h"
 
 #include "rsys/resource.h"
 #include "rsys/file.h"
@@ -36,6 +37,121 @@
 #include "rsys/system_resources.h"
 #include "rsys/notmac.h"
 #include <sys/stat.h>
+#if defined(_WIN32)
+#include "rsys/winfont.h"
+#endif
+
+#if defined(_WIN32)
+typedef struct {
+    size_t budget;
+    INTEGER strike_id;
+} windows_font_install;
+
+static int install_windows_font(const unsigned char* name, const void* face, void* context)
+{
+    static const INTEGER sizes[] = {12, 18, 24};
+    static const unsigned count = sizeof sizes / sizeof sizes[0];
+    windows_font_install* install = context;
+    Handle strikes[sizeof sizes / sizeof sizes[0]] = {0};
+    struct PACKED {
+        FamRec header;
+        INTEGER count_minus_one;
+        INTEGER associations[sizeof sizes / sizeof sizes[0]][3];
+    } family = {0};
+    size_t used = sizeof family;
+    unsigned installed = 0;
+    uint32 hash = 2166136261U;
+    INTEGER family_id;
+    Handle resource;
+
+    if (install->budget < 8192)
+        return 0;
+    if (C_Get1NamedResource(TICK("FOND"), (StringPtr)name) ||
+        C_Get1NamedResource(TICK("FONT"), (StringPtr)name) ||
+        C_Get1NamedResource(TICK("NFNT"), (StringPtr)name))
+        return 1;
+    for (unsigned i = 1; i <= name[0]; ++i) {
+        unsigned byte = name[i];
+        if (byte >= 'A' && byte <= 'Z')
+            byte += 'a' - 'A';
+        hash = (hash ^ byte) * 16777619U;
+    }
+    /* Keep family IDs in a private range, with a stable ID for a given name
+       unless it collides with an existing family. */
+    for (unsigned i = 0; i < 10000; ++i) {
+        family_id = 20000 + (hash % 10000 + i) % 10000;
+        if (!C_Get1Resource(TICK("FOND"), family_id))
+            break;
+        if (i == 9999)
+            return 0;
+    }
+    family.header.ffFlags = CWC(0x6000);
+    family.header.ffFamID = CW(family_id);
+    family.header.ffFirstChar = CWC(32);
+    family.header.ffLastChar = CWC(255);
+    family.header.ffVersion = CWC(1);
+    family.count_minus_one = CW(count - 1);
+    for (unsigned i = 0; i < count; ++i) {
+        size_t length;
+        unsigned char* bytes = ROMlib_win_font_strike(face, sizes[i], &length);
+        if (!bytes)
+            goto rollback;
+        resource = length <= install->budget - used ? NewHandleSys(length) : NULL;
+        if (resource)
+            memcpy(STARH(resource), bytes, length);
+        free(bytes);
+        if (!resource)
+            goto rollback;
+        while (install->strike_id < -16384 && C_Get1Resource(TICK("NFNT"), install->strike_id))
+            --install->strike_id;
+        if (install->strike_id >= -16384) {
+            DisposHandle(resource);
+            goto rollback;
+        }
+        C_AddResource(resource, TICK("NFNT"), install->strike_id, (StringPtr)"\0");
+        if (C_ResError() != noErr) {
+            DisposHandle(resource);
+            goto rollback;
+        }
+        strikes[installed++] = resource;
+        family.associations[i][0] = CW(sizes[i]);
+        family.associations[i][2] = CW(install->strike_id--);
+        used += length;
+    }
+    resource = NewHandleSys(sizeof family);
+    if (resource) {
+        memcpy(STARH(resource), &family, sizeof family);
+        C_AddResource(resource, TICK("FOND"), family_id, (StringPtr)name);
+        if (C_ResError() == noErr) {
+            install->budget -= used;
+            return 1;
+        }
+        DisposHandle(resource);
+    }
+rollback:
+    while (installed) {
+        Handle strike = strikes[--installed];
+        C_RmveResource(strike);
+        DisposHandle(strike);
+    }
+    return 1;
+}
+
+static void install_windows_fonts(void)
+{
+    INTEGER previous = C_CurResFile();
+    BOOLEAN load = ResLoad;
+    LONGINT available = FreeMemSys();
+    if (!ROMlib_win_fonts_enabled || available <= 0)
+        return;
+    windows_font_install install = {(size_t)available / 3, -32767};
+    C_UseResFile(CW(SysMap));
+    C_SetResLoad(FALSE);
+    ROMlib_win_font_families(install_windows_font, &install);
+    C_SetResLoad(load);
+    C_UseResFile(previous);
+}
+#endif
 
 /* extracts an int32 from a string of the form [^(]*([0-9]*).*
  * () == 0, any invalid string == -1
@@ -164,6 +280,9 @@ P0(PUBLIC pascal trap, INTEGER, InitResources)
                 }
             }
         }
+#if defined(_WIN32)
+        install_windows_fonts();
+#endif
         ROMlib_load_system_preferences();
     });
 

@@ -16,7 +16,13 @@
 #ifndef RSYS_WINFONT_H
 #define RSYS_WINFONT_H
 
+#include <stddef.h>
+
 void ROMlib_win_font_set_directory(const char* installation);
+
+extern int ROMlib_win_fonts_enabled;
+void ROMlib_win_font_families(int (*visit)(const unsigned char* name, const void* face, void* context), void* context);
+unsigned char* ROMlib_win_font_strike(const void* face, int size, size_t* length);
 
 /* Render a MacRoman run using the supplied TrueType outlines, with caller-supplied
    glyph origins so Macintosh text measurement and placement remain unchanged.

@@ -27,6 +27,9 @@
 #include "rsys/desk.h"
 #include "rsys/configprefs.h"
 #include "rsys/options.h"
+#if defined(_WIN32)
+#include "rsys/winfont.h"
+#endif
 
 #include "QuickDraw.h"
 #include "CQuickDraw.h"
@@ -219,6 +222,9 @@ static option_t common_opts[] = {
     {"mount-ro", "mount a disk image read-only", opt_sep, NULL},
     {"mount-rw", "request read/write disk image access (including optical images)", opt_sep, NULL},
     {"new-instance", "open a disk image or classic application in a separate ROMAW process", opt_no_arg, NULL},
+#if defined(_WIN32)
+    {"windows-fonts", "include installed Windows font families in classic font menus", opt_no_arg, NULL},
+#endif
     {"nodiskcache", "disable internal disk cache.", opt_no_arg, NULL},
     {"ramlog",
      "log debugging information to RAM; alt-shift-7 dumps the "
@@ -1019,6 +1025,9 @@ A2(PUBLIC, int, main, int, argc, char**, argv)
     if (opt_val(common_db, "ppc", NULL))
         ROMlib_set_ppc(TRUE);
     ROMlib_new_instance_p = opt_val(common_db, "new-instance", NULL);
+#if defined(_WIN32)
+    ROMlib_win_fonts_enabled = opt_val(common_db, "windows-fonts", NULL);
+#endif
 
 #if defined(CYGWIN32) && defined(SDL) && defined(SYN68K)
     if (argc > 1)

@@ -17,7 +17,27 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "rsys/winfont.h"
+
+static int check_installed_font(const unsigned char* name, const void* face, void* context)
+{
+    if (name[0] != 5 || memcmp(name + 1, "Arial", 5))
+        return 1;
+    size_t length;
+    unsigned char* strike = ROMlib_win_font_strike(face, 18, &length);
+    assert(strike && length > 26 && strike[3] == 32 && strike[5] == 255);
+    unsigned height = strike[14] * 256 + strike[15];
+    unsigned row_bytes = 2 * (strike[24] * 256 + strike[25]);
+    assert(height && row_bytes && 26 + height * row_bytes < length);
+    unsigned ink = 0;
+    for (size_t i = 26; i < 26 + height * row_bytes; ++i)
+        ink |= strike[i];
+    assert(ink);
+    free(strike);
+    *(int*)context = 1;
+    return 0;
+}
 
 int main(int argc, char** argv)
 {
@@ -70,6 +90,9 @@ int main(int argc, char** argv)
     ROMlib_win_font_shutdown();
     ROMlib_win_font_shutdown();
     assert(GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS) <= resources);
+    int found = 0;
+    ROMlib_win_font_families(check_installed_font, &found);
+    assert(found);
     puts("Windows scalable font mask tests passed");
     return 0;
 }

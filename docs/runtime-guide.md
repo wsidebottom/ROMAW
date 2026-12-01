@@ -267,6 +267,13 @@ Only this combined file is read and written. Older standalone parameter/resource
 files and INI-encoded System resources are unsupported. Existing data and resource
 forks are preserved independently; unreadable resource data is not overwritten.
 
+## Windows fonts
+
+Launch ROMAW with `-windows-fonts` to add installed Windows TrueType families
+to classic application font menus. Bundled fonts and fonts in the classic
+System Folder take precedence when a name matches. ROMAW uses MacRoman names
+and glyphs, and builds bitmap strikes for the classic Font Manager at startup.
+
 ## Application preferences
 
 ROMAW.prefs.master is the checked-in source of first-start defaults.
