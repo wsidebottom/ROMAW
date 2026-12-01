@@ -125,8 +125,7 @@ PUBLIC void ROMlib_set_system_version(uint32 version)
 
         UPDATE_RES(TICK("STR "), 0,
                    "XROMAW System Software, "
-                   "version %d.%d\r\r\r\xa9 ARDI 1986-2000\r"
-                   "All rights reserved.",
+                   "version %d.%d\r\r\rROMAW v" ROMAW_RELEASE_VERSION " " ROMAW_GIT_COMMIT",
                    major, minor);
 
         refresh_system_vers(1);
