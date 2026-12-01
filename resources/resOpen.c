@@ -457,8 +457,8 @@ P4(PUBLIC pascal trap, void, dcmp_template, Ptr, source, Ptr, dest, Ptr, working
 /* Type-9 decompressors contain init/decode/finish entry offsets rather than
  * a single procedure. Decode receives the complete 18-byte header separately. */
 enum {
-    /* CToPascalCall: void (Ptr, Ptr, Ptr) and void (Ptr), respectively. */
-    CTOP_dcmp9_template = 0x00000B68,
+    /* Reserve a Pascal result word for decoders that write one (e.g. dcmp 3). */
+    CTOP_dcmp9_template = 0x00000B6A,
     CTOP_dcmp9_state_template = 0x00000028
 };
 

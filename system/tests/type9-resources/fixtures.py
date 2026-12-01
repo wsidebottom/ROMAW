@@ -30,11 +30,10 @@ builder = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(builder)
 
 # Original 68K code: three entry offsets; init/finish pop one pointer;
-# decode pops (source, destination, header), validates the header, then copies
-# header.uncompressedSize bytes. This deliberately differs from Apple's dcmp 2
-# and proves a file's custom decompressor is called rather than substituted.
-DE00060012000c205f588f4ed0205f588f4ed04e5600002f082f092f0a2f00206e0010226e000c246e00080c92a89f657266180caa001209010004660e202a000853806b0612d853806afa201f245f225f205f4e5e205fdefc000c4ed0R = bytes.fromhex(
-    "00060012000c205f588f4ed0205f588f4ed04e5600002f082f092f0a2f00206e0010226e000c246e00080c92a89f657266180caa001209010004660e202a000853806b0612d853806afa201f245f225f205f4e5e205fdefc000c4ed0"
+# decode validates the header, copies literal bytes and writes a Pascal result word.
+DECODER = bytes.fromhex(
+    "00060012000c205f588f4ed0205f588f4ed04e5600002f082f092f0a2f00206e0010226e000c246e00080c92a89f65726618"
+    "0caa001209010004660e202a000853806b0612d853806afa426e0014201f245f225f205f4e5e205fdefc000c4ed0"
 )
 
 
@@ -52,7 +51,7 @@ def main():
             1234,
             0,
             None,
-            DE00060012000c205f588f4ed0205f588f4ed04e5600002f082f092f0a2f00206e0010226e000c246e00080c92a89f657266180caa001209010004660e202a000853806b0612d853806afa201f245f225f205f4e5e205fdefc000c4ed0R,
+            DECODER,
         ),
         (b"dcmp", 1235, 0, None, b"\0\1" * 4),
     ]

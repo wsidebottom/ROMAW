@@ -45,7 +45,8 @@ end
 return
 continue
 end
-run "APP"
+# Explicit zones keep the probe in the process GDB launched.
+run -32bit -syszone 2m -applzone 4m "APP"
 printf "TYPE9_RESOURCE_ENDED_WITHOUT_SUCCESS\n"
 quit 1
 '@

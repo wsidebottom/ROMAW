@@ -41,6 +41,7 @@ loop:
  subq.l #1,%d0
  bpl.s loop
 done:
+ clr.w 20(%a6)
  move.l (%sp)+,%d0
  move.l (%sp)+,%a2
  move.l (%sp)+,%a1
