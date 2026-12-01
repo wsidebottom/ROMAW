@@ -868,13 +868,20 @@ def main():
         output = verify / "Alias Target alias"
         wait(lambda: output.name in rows(check_folder)[1], "created host alias")
         assert output.read_bytes() == b""
-        metadata = output.with_name("._" + output.name).read_bytes()
-        parts = {}
-        for i in range(int.from_bytes(metadata[24:26], "big")):
-            kind, offset, size = struct.unpack_from(">III", metadata, 26 + i * 12)
-            parts[kind] = metadata[offset : offset + size]
-        assert parts[9][:8] == b"dropMACS" and parts[9][8] & 0x80
-        assert b"alis" in parts[2] and b"Alias Target" in parts[2]
+        def alias_resources(alias_file):
+            metadata = alias_file.with_name("._" + alias_file.name).read_bytes()
+            parts = {}
+            for i in range(int.from_bytes(metadata[24:26], "big")):
+                kind, offset, size = struct.unpack_from(">III", metadata, 26 + i * 12)
+                parts[kind] = metadata[offset : offset + size]
+            assert parts[9][:8] == b"dropMACS" and parts[9][8] & 0x84 == 0x84
+            reader = module("alias_icon_fork", ROOT / "tools/patch-kidpix-studio.py")
+            return {(kind, id_): data for (kind, id_, _), (_, data) in reader.records(parts[2]).items()}
+
+        icon_sizes = {b"ICN#": 256, b"icl4": 512, b"icl8": 1024, b"ics#": 64, b"ics4": 128, b"ics8": 256}
+        folder_alias = alias_resources(output)
+        assert b"Alias Target" in folder_alias[b"alis", 0]
+        assert all(len(folder_alias[kind, -16455]) == length for kind, length in icon_sizes.items())
         command(check_folder, output.name, "open_command")
         target = wait(lambda: named(desktop, "FinderFolder", "Alias Target"), "open host alias")
         assert "Proof" in rows(target)[1]
@@ -928,6 +935,17 @@ def main():
             expected = [bytes(value ^ 0xFF for value in source[32 + 2 * y : 34 + 2 * y]) + bytes(2)
                         for y in range(15, -1, -1)]
             assert frames[16, 1] == b"".join(expected)
+            app_alias = verify / (args.simpletext_shortcut.name + " alias")
+            command(check_folder, args.simpletext_shortcut.name, "alias_command")
+            wait(lambda: app_alias.name in rows(check_folder)[1], "created application alias")
+            resources = alias_resources(app_alias)
+            assert all(len(resources[kind, -16455]) == length for kind, length in icon_sizes.items())
+            assert resources[b"ics#", -16455] == source
+            large_mask = resources[b"ICN#", -16455][128:]
+            assert frames[32, 1] == b"".join(
+                bytes(value ^ 0xFF for value in large_mask[4 * row : 4 * row + 4]) for row in range(31, -1, -1)
+            )
+            print("PASS SimpleText alias contains its original six icon resources and masks", flush=True)
             print(f"PASS SimpleText exports all six frames with inverted opacity and clear XOR pixels: {output}",
                   flush=True)
         if args.windows_shortcut_drop:
