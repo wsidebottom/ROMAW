@@ -32,6 +32,8 @@
 #include "finder/launcher.h"
 #include <algorithm>
 #include <cstring>
+#include <exdisp.h>
+#include <servprov.h>
 #include <shlobj.h>
 #include <shellapi.h>
 #include <shlwapi.h>
@@ -292,6 +294,88 @@ void create_shortcut(const fs::path& source, const fs::path& target, const std::
         file->Release();
     link->Release();
     check(result);
+}
+
+namespace {
+struct ReleaseShellInterface {
+    void operator()(IUnknown* value) const { value->Release(); }
+};
+template<class Interface>
+using ShellInterface = std::unique_ptr<Interface, ReleaseShellInterface>;
+
+ShellInterface<IShellView> windows_desktop_view()
+{
+    IShellWindows* windows = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_ShellWindows, nullptr, CLSCTX_LOCAL_SERVER, IID_PPV_ARGS(&windows))))
+        return {};
+    ShellInterface<IShellWindows> shell(windows);
+    VARIANT location{}, root{};
+    location.vt = VT_I4;
+    location.lVal = CSIDL_DESKTOP;
+    long window = 0;
+    IDispatch* dispatch = nullptr;
+    if (shell->FindWindowSW(&location, &root, SWC_DESKTOP, &window, SWFO_NEEDDISPATCH, &dispatch) != S_OK ||
+        !dispatch)
+        return {};
+    ShellInterface<IDispatch> desktop(dispatch);
+    IServiceProvider* services = nullptr;
+    if (FAILED(desktop->QueryInterface(IID_PPV_ARGS(&services))))
+        return {};
+    ShellInterface<IServiceProvider> provider(services);
+    IShellBrowser* browser = nullptr;
+    if (FAILED(provider->QueryService(SID_STopLevelBrowser, IID_PPV_ARGS(&browser))))
+        return {};
+    ShellInterface<IShellBrowser> shell_browser(browser);
+    IShellView* view = nullptr;
+    if (FAILED(shell_browser->QueryActiveShellView(&view)))
+        return {};
+    return ShellInterface<IShellView>(view);
+}
+} // namespace
+
+bool is_windows_shell_desktop(HWND window)
+{
+    if (!window)
+        return false;
+    HWND shell = GetShellWindow();
+    auto root = GetAncestor(window, GA_ROOT);
+    if (shell && root == shell)
+        return true;
+    // Explorer can host the icon view in a WorkerW separate from Progman.
+    wchar_t type[32]{};
+    if (!shell || !GetClassNameW(root, type, std::size(type)) || wcscmp(type, L"WorkerW"))
+        return false;
+    auto view = windows_desktop_view();
+    HWND view_window = nullptr;
+    return view && SUCCEEDED(view->GetWindow(&view_window)) && GetAncestor(view_window, GA_ROOT) == root;
+}
+
+void position_windows_shortcut(const fs::path& shortcut, POINT screen, size_t slot)
+{
+    if (!GetShellWindow())
+        return;
+    auto view = windows_desktop_view();
+    HWND view_window = nullptr;
+    if (!view || FAILED(view->GetWindow(&view_window)))
+        return;
+    if (HWND icons = FindWindowExW(view_window, nullptr, L"SysListView32", nullptr))
+        view_window = icons;
+    IFolderView* folder = nullptr;
+    if (FAILED(view->QueryInterface(IID_PPV_ARGS(&folder))))
+        return;
+    ShellInterface<IFolderView> icon_view(folder);
+    PIDLIST_ABSOLUTE absolute = nullptr;
+    if (FAILED(SHParseDisplayName(shortcut.c_str(), nullptr, &absolute, 0, nullptr)))
+        return;
+    const std::unique_ptr<ITEMIDLIST, decltype(&CoTaskMemFree)> id(absolute, CoTaskMemFree);
+    PCUITEMID_CHILD child = ILFindLastID(absolute);
+    ScreenToClient(view_window, &screen);
+    POINT spacing{};
+    if (slot && SUCCEEDED(icon_view->GetSpacing(&spacing)))
+        screen.x += LONG(slot) * spacing.x;
+    // Deliver the creation notification before asking Explorer to move the icon.
+    SHChangeNotify(SHCNE_CREATE, SHCNF_PATHW | SHCNF_FLUSH, shortcut.c_str(), nullptr);
+    icon_view->SelectAndPositionItems(1, &child, &screen, SVSI_POSITIONITEM);
 }
 
 // Relocate a batch and record destination identities. A failed move attempts

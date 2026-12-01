@@ -102,16 +102,9 @@ uint32_t launch(const FinderLaunchRequest* r, FinderLaunchResult* out)
             command += mount.mode < 0 ? L" -mount-ro " : mount.mode > 0 ? L" -mount-rw " : L" -mount ";
             command += quote(mount.source);
         }
-        // Accessory/panel hosts have no application SIZE resource. Keep their
-        // heaps below the 24-bit boundary, with room for the guest framebuffer.
-        if (r->kind == FINDER_DESK_ACCESSORY || r->kind == FINDER_CONTROL_PANEL)
-            command += L" -syszone 2m -applzone 4m";
-        if (r->kind == FINDER_DESK_ACCESSORY) {
-            if (r->resource_id < -32768 || r->resource_id > 32767)
-                return out->error;
-            command += L" -desk-resource " + std::to_wstring(r->resource_id);
-        }
-        command += L" " + quote_file(r->file);
+        if (r->kind == FINDER_DESK_ACCESSORY && (r->resource_id < -32768 || r->resource_id > 32767))
+            return out->error;
+        command += L" " + finder_launch_item_argument(r->kind, r->resource_id, r->file);
         for (unsigned i = 0; i < r->document_count; ++i) {
             if (!r->documents[i])
                 return out->error;
@@ -148,7 +141,14 @@ uint32_t FinderLaunch(const FinderLaunchRequest* request, FinderLaunchResult* re
     return launch(request, result);
 }
 
-std::wstring finder_launch_file_argument(const wchar_t* path)
+std::wstring finder_launch_item_argument(unsigned kind, int driver, const wchar_t* path)
 {
-    return quote_file(path);
+    std::wstring arguments;
+    // Accessory/panel hosts need a 24-bit heap with room for the framebuffer.
+    if (kind == FINDER_DESK_ACCESSORY || kind == FINDER_CONTROL_PANEL)
+        arguments = L"-syszone 2m -applzone 4m ";
+    if (kind == FINDER_DESK_ACCESSORY)
+        arguments += L"-desk-resource " + std::to_wstring(driver) + L" ";
+    return arguments + quote_file(path);
 }
+

@@ -45,6 +45,10 @@ fs::path shortcut_target(const fs::path& path);
 void create_shortcut(const fs::path& source, const fs::path& target, const std::wstring& arguments = {},
                      const fs::path& icon = {});
 
+// Use Explorer's desktop folder view for screen-space drop placement.
+bool is_windows_shell_desktop(HWND window);
+void position_windows_shortcut(const fs::path& shortcut, POINT screen, size_t slot);
+
 // Session-local Undo. Moves are guarded by volume/file identity; removal of a
 // created file also checks its size/write time so later edits are not deleted.
 class History {

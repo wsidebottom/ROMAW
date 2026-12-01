@@ -1629,14 +1629,14 @@ const Item* selected_application(FolderWindow& folder, bool include_windows = fa
 // so moving the link elsewhere in Windows does not break its artwork.
 bool save_shortcut_artwork(Item& item, const fs::path& path);
 
-void make_windows_shortcut(Item item)
+fs::path make_windows_shortcut(Item item)
 {
     if (!fs::is_directory(windows_desktop_path))
         throw std::runtime_error("The Windows Desktop is unavailable.");
     fs::path target = item.path;
     std::wstring arguments;
     auto name = item.name;
-    if (item.mac.kind == FINDER_CLASSIC_APPLICATION) {
+    if (!item.folder && item.mac.kind) {
         target = runtime_path();
         auto operand = item.path.wstring();
         if (item.image_volume) {
@@ -1649,85 +1649,101 @@ void make_windows_shortcut(Item item)
             arguments += quote_argument(image_text(volume->source, CP_ACP)) + L" ";
             operand = image_text(image_item_path(item).c_str());
         }
-        arguments += finder_launch_file_argument(operand.c_str());
+        arguments += finder_launch_item_argument(item.mac.kind, item.mac.driver, operand.c_str());
     }
-    else
+    else if (!item.folder)
         name = item.path.stem().wstring();
     // Classic volume names may contain characters Windows forbids in filenames.
     for (auto& character : name)
         if (character < 32 || wcschr(L"\\/:*?\"<>|", character))
             character = L'_';
     auto link = unique_item(windows_desktop_path, name + L".lnk");
-    auto icons = preferences.parent_path() / L"Shortcut Icons";
-    fs::create_directories(icons);
-    auto artwork = unique_item(icons, name + L".ico");
-    if (!save_shortcut_artwork(item, artwork))
-        throw std::runtime_error("The application's Windows shortcut icon could not be saved.");
+    fs::path artwork;
+    if (!item.folder) {
+        auto icons = preferences.parent_path() / L"Shortcut Icons";
+        fs::create_directories(icons);
+        artwork = unique_item(icons, name + L".ico");
+        if (!save_shortcut_artwork(item, artwork)) {
+            DeleteFileW(artwork.c_str());
+            throw std::runtime_error("The Windows shortcut icon could not be saved.");
+        }
+    }
     try {
         create_shortcut(target, link, arguments, artwork);
     }
     catch (...) {
-        DeleteFileW(artwork.c_str());
+        if (!artwork.empty())
+            DeleteFileW(artwork.c_str());
         throw;
     }
     SHChangeNotify(SHCNE_CREATE, SHCNF_PATHW, link.c_str(), nullptr);
     history.created(link, L"Make Windows Shortcut");
+    return link;
+}
+
+void refresh_windows_desktop()
+{
     for (auto* folder : folders)
         if (!folder->desktop && !folder->image_volume &&
             _wcsicmp(folder->path.c_str(), windows_desktop_path.c_str()) == 0)
             refresh(*folder);
 }
 
-// Ask once per drop. The caller keeps its original transfer selection for No.
-int offer_windows_shortcuts(HWND owner, const std::vector<Item>& applications)
+bool is_classic_alias(const Item& item);
+Item host_alias_target(const fs::path& path);
+void save_operation_position(const fs::path& path, uint32_t image_id, bool desktop_view, POINT point);
+
+bool can_drop_windows_shortcut(const Item& item)
 {
-    if (applications.empty())
-        return IDNO;
-    std::wstring question =
-        applications.size() == 1
-            ? L"“" + applications.front().name + L"” is a Macintosh application. Make a Windows shortcut instead?"
-            : L"This selection includes Macintosh applications. Make Windows shortcuts for them instead?";
-    auto answer = classic::yes_no_cancel_box(owner, question.c_str());
-    if (answer == IDYES) {
-        classic::WaitingCursor waiting;
-        for (const auto& item : applications)
-            make_windows_shortcut(item);
-    }
-    return answer;
+    if (item.special == 3 || item.special == windows_desktop_volume || is_classic_alias(item) ||
+        (item.image_volume && (item.folder || item.afp)))
+        return false;
+    if (item.folder || item.mac.kind == FINDER_CLASSIC_APPLICATION || item.mac.kind == FINDER_CONTROL_PANEL ||
+        (item.mac.kind == FINDER_DESK_ACCESSORY && !item.image_volume))
+        return true;
+    if (item.image_volume || item.mac.kind)
+        return false;
+    const auto extension = item.path.extension().wstring();
+    for (const auto* executable : {L".exe", L".com", L".bat", L".cmd", L".msi"})
+        if (_wcsicmp(extension.c_str(), executable) == 0)
+            return true;
+    return false;
 }
 
-void drop_host_items(HWND owner, std::vector<fs::path> paths, fs::path target, std::optional<DropPlacement> drop = {})
+void drop_windows_shortcuts(const std::vector<Item>& items, POINT point,
+                            std::optional<DropPlacement> placement = {})
+{
+    bool rejected = false;
+    size_t slot = 0;
+    for (const auto& item : items) {
+        if (!can_drop_windows_shortcut(item)) {
+            rejected = true;
+            continue;
+        }
+        try {
+            auto shortcut = make_windows_shortcut(item);
+            auto index = slot++;
+            if (placement)
+                save_operation_position(shortcut, 0, false,
+                                        {placement->origin.x + LONG(index % placement->columns) * icon_cell_width,
+                                         placement->origin.y + LONG(index / placement->columns) * icon_cell_height});
+            position_windows_shortcut(shortcut, point, index);
+        }
+        catch (...) {
+            rejected = true;
+        }
+    }
+    if (slot)
+        refresh_windows_desktop();
+    if (rejected)
+        MessageBeep(MB_ICONWARNING);
+}
+
+void drop_host_items(HWND owner, const std::vector<fs::path>& paths, const fs::path& target,
+                     std::optional<DropPlacement> drop = {})
 {
     const bool option = GetKeyState(VK_MENU) < 0 || GetKeyState(VK_CONTROL) < 0;
     const bool shift = GetKeyState(VK_SHIFT) < 0;
-    if (_wcsicmp(target.c_str(), windows_desktop_path.c_str()) == 0) {
-        std::vector<Item> applications;
-        for (const auto& path : paths) {
-            try {
-                auto metadata = mac_file(path);
-                if (metadata.kind == FINDER_CLASSIC_APPLICATION && !fs::is_directory(path)) {
-                    Item item;
-                    item.path = path;
-                    item.name = mac_display_name(path, metadata);
-                    item.mac = std::move(metadata);
-                    applications.push_back(std::move(item));
-                }
-            }
-            catch (...) {
-                // Ordinary files still use the normal transfer path if metadata is unavailable.
-            }
-        }
-        int answer = offer_windows_shortcuts(owner, applications);
-        if (answer == IDCANCEL)
-            return;
-        if (answer == IDYES)
-            paths.erase(std::remove_if(paths.begin(), paths.end(),
-                                       [&](const auto& path) {
-                                           return std::any_of(applications.begin(), applications.end(),
-                                                              [&](const auto& app) { return app.path == path; });
-                                       }),
-                        paths.end());
-    }
     drag_to(IsWindow(owner) ? owner : desktop, paths, target, option, shift, drop);
 }
 
@@ -4983,6 +4999,7 @@ void command(FolderWindow& f, unsigned id)
         if (const auto* application = selected_application(f, true)) {
             classic::WaitingCursor waiting;
             make_windows_shortcut(*application);
+            refresh_windows_desktop();
         }
         break;
     case configure_app_command:
@@ -5778,15 +5795,8 @@ void drop_image(FolderWindow& source, FolderWindow& destination, POINT screen)
     }
     auto volumes = image_volumes();
     std::vector<ImageCopySource> selections;
-    std::vector<Item> applications;
-    std::vector<size_t> application_indices;
-    const bool windows_target = !target_volume && _wcsicmp(target.c_str(), windows_desktop_path.c_str()) == 0;
     for (int selected : drag_indices) {
         const auto& item = source.items.at(selected);
-        if (windows_target && !item.folder && item.mac.kind == FINDER_CLASSIC_APPLICATION) {
-            application_indices.push_back(selections.size());
-            applications.push_back(item);
-        }
         auto volume = std::find_if(volumes.begin(), volumes.end(),
                                    [&](const auto& v) { return v.reference == item.image_volume; });
         if (volume == volumes.end())
@@ -5820,12 +5830,6 @@ void drop_image(FolderWindow& source, FolderWindow& destination, POINT screen)
                 : !option                                    ? TransferKind::move
                 : target_directory == source.image_directory ? TransferKind::duplicate
                                                              : TransferKind::copy;
-    const int answer = offer_windows_shortcuts(destination.window, applications);
-    if (answer == IDCANCEL)
-        return;
-    if (answer == IDYES)
-        for (auto app = application_indices.rbegin(); app != application_indices.rend(); ++app)
-            selections.erase(selections.begin() + *app);
     if (selections.empty())
         return;
     classic::WaitingCursor waiting;
@@ -6783,7 +6787,18 @@ LRESULT CALLBACK folder_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
                 std::vector<HWND> folder_windows;
                 for (const auto* folder : folders)
                     folder_windows.push_back(folder->window);
-                HWND target = drag_destination(WindowFromPoint(point), folder_windows);
+                HWND hit_window = WindowFromPoint(point);
+                HWND target = drag_destination(hit_window, folder_windows);
+                auto shortcut_drop = [&](std::optional<DropPlacement> placement = {}) {
+                    std::vector<Item> items;
+                    for (int index : drag_indices)
+                        items.push_back(source->items.at(index));
+                    drop_windows_shortcuts(items, point, placement);
+                };
+                if (!target && is_windows_shell_desktop(hit_window)) {
+                    shortcut_drop();
+                    return 0;
+                }
                 for (auto* other : folders)
                     if (target == other->window) {
                         LVHITTESTINFO hit{};
@@ -6791,6 +6806,19 @@ LRESULT CALLBACK folder_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
                         ScreenToClient(other->list, &hit.pt);
                         int hit_index = ListView_HitTest(other->list, &hit);
                         bool on_target = accepts_drag_item(*source, *other, hit_index);
+                        if (hit_index >= 0 && hit_index < int(other->items.size()) &&
+                            other->items[hit_index].special == windows_desktop_volume) {
+                            shortcut_drop();
+                            return 0;
+                        }
+                        RECT client{};
+                        GetClientRect(other->list, &client);
+                        if (source != other && !other->desktop && !other->image_volume &&
+                            _wcsicmp(other->path.c_str(), windows_desktop_path.c_str()) == 0 &&
+                            PtInRect(&client, hit.pt)) {
+                            shortcut_drop(drop_placement(*other, point));
+                            return 0;
+                        }
                         bool volume = std::any_of(drag_indices.begin(), drag_indices.end(), [&](int index) {
                             return source->items[index].special != 0 && source->items[index].special != 3;
                         });
@@ -6859,7 +6887,28 @@ LRESULT CALLBACK folder_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             POINT pt;
             GetCursorPos(&pt);
             DragFinish(h);
-            drop(*f, pt, paths);
+            LVHITTESTINFO hit{};
+            hit.pt = pt;
+            ScreenToClient(f->list, &hit.pt);
+            int index = ListView_HitTest(f->list, &hit);
+            bool on_desktop_icon = index >= 0 && index < int(f->items.size()) &&
+                                   f->items[index].special == windows_desktop_volume;
+            bool in_desktop = !f->desktop && !f->image_volume &&
+                              _wcsicmp(f->path.c_str(), windows_desktop_path.c_str()) == 0;
+            if (on_desktop_icon || in_desktop) {
+                std::vector<Item> items;
+                for (const auto& path : paths) {
+                    try {
+                        items.push_back(host_alias_target(path));
+                    }
+                    catch (...) {
+                        items.emplace_back(); // Preserve the rejected item for the warning sound.
+                    }
+                }
+                drop_windows_shortcuts(items, pt, in_desktop ? drop_placement(*f, pt) : std::nullopt);
+            }
+            else
+                drop(*f, pt, paths);
             return 0;
         }
         case WM_TIMER:
