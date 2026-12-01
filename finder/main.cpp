@@ -1073,10 +1073,13 @@ fs::path image_volume_key(const FinderImageVolume& volume)
     return fs::path(image_text(volume.source, CP_ACP)) / (L".mounted-volume-" + std::to_wstring(volume.partition));
 }
 
+void close_missing_folder_info(const FolderWindow& folder);
+
 // Preserve selections and positions while rebuilding the desktop or folder list.
 void refresh(FolderWindow& f)
 {
     classic::RedrawBatch redraw(f.window);
+    close_missing_folder_info(f);
     drag_highlight.clear(f.list);
     classic::WaitingCursor waiting;
     if (desktop_icons && !f.image_volume)
@@ -2880,6 +2883,50 @@ struct InfoData {
     std::string image_name;
 };
 
+// Only confirmed disappearance bypasses persistence. Other I/O errors still
+// belong to the normal edit and save paths.
+bool info_item_missing(const InfoData& info)
+{
+    if (info.image) {
+        FinderImageEntry entry{};
+        auto error = info.icon_item.special == 4
+                         ? ROMlib_finder_image_entry(info.image_volume, info.image_id, -1, &entry)
+                         : ROMlib_finder_image_info(info.image_volume, info.image_parent, info.image_name.c_str(), &entry);
+        return error == -43 || error == -120 || error == -35 || (!error && info.image_id != entry.id);
+    }
+    if (info.icon_item.special || GetFileAttributesW(info.path.c_str()) != INVALID_FILE_ATTRIBUTES)
+        return false;
+    auto error = GetLastError();
+    return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+}
+
+template <typename Matches> void close_matching_info(Matches matches)
+{
+    for (HWND child = FindWindowExW(desktop, nullptr, L"FinderInfo", nullptr); child;) {
+        HWND next = FindWindowExW(desktop, child, L"FinderInfo", nullptr);
+        auto* info = reinterpret_cast<InfoData*>(GetWindowLongPtrW(child, GWLP_USERDATA));
+        if (info && !info->saving && matches(*info))
+            DestroyWindow(child); // Discard edits for the removed item.
+        child = next;
+    }
+}
+
+// Refresh catches external deletions in this folder without probing every
+// Get Info item or disconnected drive on each Finder update.
+void close_missing_folder_info(const FolderWindow& folder)
+{
+    if (folder.search)
+        return;
+    const auto& path = folder.desktop ? desktop_folder : folder.path;
+    close_matching_info([&](const InfoData& info) {
+        if (folder.image_volume)
+            return info.image_volume == folder.image_volume &&
+                   (info.image_parent == folder.image_directory || info.image_id == folder.image_directory) &&
+                   info_item_missing(info);
+        return !info.image && (info.path == path || info.path.parent_path() == path) && info_item_missing(info);
+    });
+}
+
 constexpr UINT_PTR info_size_timer = 1;
 constexpr UINT info_icon_message = WM_APP + 6;
 
@@ -3277,6 +3324,10 @@ LRESULT CALLBACK info_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
     if (msg == WM_CLOSE && info) {
         if (info->saving)
             return 0;
+        if (info_item_missing(*info)) {
+            DestroyWindow(w);
+            return 0;
+        }
         info->saving = true;
         try {
             if (!save_info_memory(w, *info)) {
@@ -3347,6 +3398,10 @@ LRESULT CALLBACK info_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             DestroyWindow(w);
         }
         catch (const std::exception& error) {
+            if (info_item_missing(*info)) {
+                DestroyWindow(w);
+                return 0;
+            }
             failure(w, error);
             info->saving = false;
         }
@@ -4185,6 +4240,10 @@ void follow_moves(const std::vector<Relocation>& changes)
 {
     for (const auto& change : changes) {
         fs::path updated;
+        if (change.target.empty())
+            close_matching_info([&](const InfoData& info) {
+                return relocated_path(info.path, change, updated);
+            });
         for (auto it = last_search_roots.begin(); it != last_search_roots.end();)
             if (!it->image && relocated_path(it->path, change, updated)) {
                 if (change.target.empty())
@@ -4281,6 +4340,9 @@ void confirm_image_deletion(HWND owner, int16_t volume, const std::vector<ImageC
     catch (...) {
         error = std::current_exception();
     }
+    close_matching_info([&](const InfoData& info) {
+        return info.image && info.image_volume == volume && info_item_missing(info);
+    });
     auto open = folders;
     for (auto* folder : open)
         if (folder->image_volume == volume)
@@ -4369,6 +4431,7 @@ void publish_completed_operations()
                 follow_moves(archived);
             }
             follow_moves(moved);
+            close_matching_info([](const InfoData& info) { return info.image && info_item_missing(info); });
             ExtractionPlacement placement;
             if (op->extraction && !op->job->published_items.empty()) {
                 placement = extraction_placement(*op->extraction, op->job->published_items.size());

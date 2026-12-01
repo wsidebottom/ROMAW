@@ -147,6 +147,8 @@ def main():
         (windows / "%FormatMarker").write_bytes(ad)
     verify = desktop_path / "Verify"
     verify.mkdir()
+    for name in ("Deleted Then Refreshed", "Deleted Before Close"):
+        (verify / name).write_bytes(b"Get Info deletion fixture")
     from runtime_fixtures import module
 
     resources = module("app_config_resources", ROOT / "tools/romaw/system_resources.py")
@@ -797,6 +799,16 @@ def main():
         wait(lambda: not is_window(notice) and enabled(desktop), "dismiss alert and re-enable Finder")
         assert not (windows / "ForbiddenPayload").exists()
         print("PASS classic picker and titleless modal alert frame, focus and Return dismissal", flush=True)
+        for name in ("Deleted Then Refreshed", "Deleted Before Close"):
+            command(check_folder, name, "info_command")
+            info = wait(lambda: next(iter(windows_of(desktop, "FinderInfo")), None), f"Get Info for {name}")
+            (verify / name).unlink()
+            if name == "Deleted Then Refreshed":
+                assert post(check_folder, 0x111, commands["refresh_command"], 0)
+            else:
+                assert post(info, 0x10, 0, 0)  # WM_CLOSE
+            wait(lambda: not is_window(info), f"close stale Get Info for {name}")
+            assert not windows_of(None, "FinderNotice")
         for name, _, message in incompatible:
             command(check_folder, name, "open_command")
             notice = wait(lambda: next(iter(windows_of(None, "FinderNotice")), None), f"{name} alert")
@@ -1102,6 +1114,15 @@ def main():
         wait(finished, "image archive extraction complete")
         check_nearby(mounted, "Archive.zip", ["ImageSourcePayload"])
         image_readback("ImageSourcePayload")
+        command(mounted, "ImageSourcePayload", "info_command")
+        info = wait(lambda: next(iter(windows_of(desktop, "FinderInfo")), None), "Get Info for mounted HFS folder")
+        command(mounted, "ImageSourcePayload", "trash_command")
+        notice = wait(lambda: next(iter(windows_of(None, "FinderNotice")), None), "confirm HFS deletion")
+        assert caption(get_item(notice, 6)) == "Delete"
+        assert post(notice, 0x111, 6, 0)
+        wait(lambda: not is_window(info) and "ImageSourcePayload" not in rows(mounted)[1], "close deleted HFS Get Info")
+        assert not windows_of(None, "FinderNotice")
+        print("PASS Get Info closes for deleted host files and mounted folders", flush=True)
         print("PASS extraction into live HFS image and independent host fork/FinderInfo read-back", flush=True)
         assert free(handle, remote, 0, 0x8000)
         assert post(desktop, 0x10, 0, 0)
