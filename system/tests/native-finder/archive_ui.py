@@ -70,6 +70,7 @@ def main():
     parser.add_argument(
         "--image-reader", default="/mnt/d/Source/ROMAW/build/archive-image-reader/archive-image-readback"
     )
+    parser.add_argument("--desktop-alias-samples", type=Path)
     args = parser.parse_args()
     runtime = args.runtime.resolve()
     digest = hashlib.sha256(runtime.read_bytes()).hexdigest()
@@ -149,6 +150,20 @@ def main():
     verify.mkdir()
     for name in ("Deleted Then Refreshed", "Deleted Before Close"):
         (verify / name).write_bytes(b"Get Info deletion fixture")
+    (verify / "Alias Target").mkdir()
+    (verify / "Alias Target" / "Proof").write_bytes(b"Alias target")
+    have_stuffit_sample = False
+    if args.desktop_alias_samples:
+        for name in ("System Folder alias", "._System Folder alias"):
+            shutil.copyfile(args.desktop_alias_samples / name, desktop_path / name)
+        original = next((p for p in args.desktop_alias_samples.glob("StuffIt Expander*")
+                         if not p.stem.endswith(" alias")), None)
+        alias = next(args.desktop_alias_samples.glob("StuffIt Expander* alias"), None)
+        if original and alias:
+            for sample in (original, alias):
+                for part in (sample, sample.with_name("._" + sample.name)):
+                    shutil.copyfile(part, desktop_path / part.name)
+            have_stuffit_sample = True
     from runtime_fixtures import module
 
     resources = module("app_config_resources", ROOT / "tools/romaw/system_resources.py")
@@ -440,7 +455,7 @@ def main():
                     raise
             return text.value
 
-        def windows_of(owner=None, kind=None):
+        def windows_of(owner=None, kind=None, other_processes=False):
             result = []
 
             @callback
@@ -449,7 +464,7 @@ def main():
                 pid_of(window, c.byref(pid))
                 get_class(window, name, len(name))
                 if (
-                    pid.value == process.pid
+                    (pid.value != process.pid if other_processes else pid.value == process.pid)
                     and (not owner or get_parent(window) == owner)
                     and (kind is None or name.value == kind)
                 ):
@@ -809,6 +824,33 @@ def main():
                 assert post(info, 0x10, 0, 0)  # WM_CLOSE
             wait(lambda: not is_window(info), f"close stale Get Info for {name}")
             assert not windows_of(None, "FinderNotice")
+        command(check_folder, "Alias Target", "alias_command")
+        output = verify / "Alias Target alias"
+        wait(lambda: output.name in rows(check_folder)[1], "created host alias")
+        assert output.read_bytes() == b""
+        metadata = output.with_name("._" + output.name).read_bytes()
+        parts = {}
+        for i in range(int.from_bytes(metadata[24:26], "big")):
+            kind, offset, size = struct.unpack_from(">III", metadata, 26 + i * 12)
+            parts[kind] = metadata[offset : offset + size]
+        assert parts[9][:8] == b"dropMACS" and parts[9][8] & 0x80
+        assert b"alis" in parts[2] and b"Alias Target" in parts[2]
+        command(check_folder, output.name, "open_command")
+        target = wait(lambda: named(desktop, "FinderFolder", "Alias Target"), "open host alias")
+        assert "Proof" in rows(target)[1]
+        if args.desktop_alias_samples:
+            command(desktop, "System Folder alias", "open_command")
+            wait(lambda: named(desktop, "FinderFolder", "System Folder"), "open existing Desktop alias")
+        if have_stuffit_sample:
+            stuffit_alias = next(name for name in rows(desktop)[1]
+                                 if name.startswith("StuffIt Expander") and name.endswith(" alias"))
+            command(desktop, stuffit_alias, "open_command")
+            app = wait(lambda: next((window for window in windows_of(other_processes=True)
+                                     if "StuffIt Expander" in caption(window)), None),
+                       "launch StuffIt Expander from the Desktop alias")
+            assert post(app, 0x10, 0, 0)
+            print("PASS Desktop StuffIt Expander alias launches the original application", flush=True)
+        print("PASS host Make Alias produces drop/MACS and opens the original", flush=True)
         for name, _, message in incompatible:
             command(check_folder, name, "open_command")
             notice = wait(lambda: next(iter(windows_of(None, "FinderNotice")), None), f"{name} alert")
@@ -1114,6 +1156,14 @@ def main():
         wait(finished, "image archive extraction complete")
         check_nearby(mounted, "Archive.zip", ["ImageSourcePayload"])
         image_readback("ImageSourcePayload")
+        command(mounted, "ImageSourcePayload", "alias_command")
+        wait(lambda: "ImageSourcePayload alias" in rows(mounted)[1], "created HFS alias")
+        command(mounted, "ImageSourcePayload alias", "open_command")
+        image_target = wait(lambda: named(desktop, "FinderFolder", "ImageSourcePayload"), "open HFS alias")
+        assert "Test" in rows(image_target)[1]
+        assert post(image_target, 0x10, 0, 0)
+        wait(lambda: not is_window(image_target), "close HFS alias target")
+        print("PASS HFS Make Alias and opening a mounted folder alias", flush=True)
         command(mounted, "ImageSourcePayload", "info_command")
         info = wait(lambda: next(iter(windows_of(desktop, "FinderInfo")), None), "Get Info for mounted HFS folder")
         command(mounted, "ImageSourcePayload", "trash_command")

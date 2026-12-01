@@ -925,7 +925,9 @@ OSErr ROMlib_is_alias_file(const FSSpec* spec, Boolean* is_alias, Boolean* is_fo
     OSErr error = PBGetCatInfo(&catalog, FALSE);
     if (!error) {
         *is_folder = !!(catalog.hFileInfo.ioFlAttrib & ATTRIB_ISADIR);
-        *is_alias = !*is_folder && !!(CW(catalog.hFileInfo.ioFlFndrInfo.fdFlags) & 0x8000);
+        const FInfo* finder = &catalog.hFileInfo.ioFlFndrInfo;
+        *is_alias = !*is_folder && ((CW(finder->fdFlags) & 0x8000) ||
+                                   (CL(finder->fdType) == TICK("drop") && CL(finder->fdCreator) == TICK("MACS")));
     }
     return error;
 }

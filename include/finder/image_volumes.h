@@ -37,6 +37,15 @@ typedef struct FinderImageEntry {
     uint32_t data_allocated, resource_allocated;
 } FinderImageEntry;
 
+/* Alias services use mutable File Manager paths for host items, or MacRoman
+ * names and catalog parents for mounted items. The caller frees host_target. */
+/* Encode one catalog component for host lookup. The caller frees the result. */
+char* ROMlib_finder_alias_host_name(const char* name, size_t length);
+int16_t ROMlib_finder_alias_target(char* path, int16_t volume, uint32_t parent, const char* name,
+                                   char** host_target, int16_t* target_volume, FinderImageEntry* target);
+int16_t ROMlib_finder_make_alias(char* path, char* destination, int16_t volume, uint32_t parent,
+                                 const char* name, const char* alias_name);
+
 typedef struct FinderApplicationMemory {
     uint32_t suggested, original_minimum;
     uint32_t minimum, preferred;

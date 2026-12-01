@@ -2721,7 +2721,12 @@ OSErr ROMlib_host_fsspec(char* path, FSSpec* spec)
     parent = ROMlib_newunixfrommac((char*)name + 1, name[0]);
     if (!parent)
         return memFullErr;
+#if defined(CYGWIN32)
+    /* Existing sidecars can use either case for percent-encoded hex digits. */
+    error = strcasecmp(parent, base) == 0 ? noErr : bdNamErr;
+#else
     error = strcmp(parent, base) == 0 ? noErr : bdNamErr;
+#endif
     free(parent);
     if (error)
         return error;

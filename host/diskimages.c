@@ -30,6 +30,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "rsys/common.h"
 #include "FileMgr.h"
+#include "AliasMgr.h"
 #include "OSEvent.h"
 #include "rsys/hfs.h"
 #include "rsys/file.h"
@@ -324,6 +325,116 @@ int16_t ROMlib_finder_image_info(int16_t reference, uint32_t parent, const char*
     OSErr error = image_catalog(reference, parent, name, &pb, storage);
     if (!error)
         image_catalog_result(&pb, storage, result);
+    return error;
+}
+
+char* ROMlib_finder_alias_host_name(const char* name, size_t length)
+{
+    if (!length || length > 255 || memchr(name, ':', length) || memchr(name, 0, length))
+        return NULL;
+    return ROMlib_newunixfrommac((char*)name, length);
+}
+
+static OSErr finder_alias_spec(char* path, int16_t volume, uint32_t parent, const char* name, FSSpec* spec)
+{
+    if (path)
+        return ROMlib_host_fsspec(path, spec);
+    Str255 storage;
+    if (!name || image_name(name, storage))
+        return bdNamErr;
+    return FSMakeFSSpec(volume, parent, storage, spec);
+}
+
+int16_t ROMlib_finder_alias_target(char* path, int16_t volume, uint32_t parent, const char* name,
+                                   char** host_target, int16_t* target_volume, FinderImageEntry* target)
+{
+    FSSpec spec;
+    Boolean directory, aliased;
+    *host_target = NULL;
+    *target_volume = 0;
+    OSErr error = finder_alias_spec(path, volume, parent, name, &spec);
+    if (!error)
+        error = ResolveAliasFile(&spec, FALSE, &directory, &aliased);
+    if (error || !aliased)
+        return error ? error : fnfErr;
+    int16_t reference = CW(spec.vRefNum);
+    HVCB* target_vcb = ROMlib_findvcb(reference, NULL, NULL, FALSE);
+    if (!target_vcb)
+        return nsvErr;
+    if (!ROMlib_image_volume_kind(target_vcb))
+        return ROMlib_filename_from_fsspec(host_target, &spec);
+    char leaf[64];
+    memcpy(leaf, spec.name + 1, spec.name[0]);
+    leaf[spec.name[0]] = 0;
+    error = ROMlib_finder_image_info(reference, CL(spec.parID), leaf, target);
+    if (!error)
+        *target_volume = reference;
+    return error;
+}
+
+int16_t ROMlib_finder_make_alias(char* path, char* destination, int16_t volume, uint32_t parent,
+                                 const char* name, const char* alias_name)
+{
+    FSSpec source, file;
+    OSErr error = finder_alias_spec(path, volume, parent, name, &source);
+    if (error)
+        return error;
+    error = finder_alias_spec(destination, volume, parent, alias_name, &file);
+    if (error != fnfErr)
+        return error ? error : dupFNErr;
+    HIDDEN_AliasHandle alias;
+    error = NewAlias(&file, &source, &alias);
+    if (error)
+        return error;
+    Handle record = HIDDEN_NATIVE(alias);
+    error = FSpCreate(&file, TICK("MACS"), TICK("drop"), 0);
+    if (error) {
+        DisposHandle(record);
+        return error;
+    }
+
+    INTEGER saved_map = CurMap, saved_error = ResErr;
+    BOOLEAN saved_load = ResLoad;
+    FSpCreateResFile(&file, TICK("MACS"), TICK("drop"), 0);
+    error = ResError();
+    INTEGER resource = -1;
+    if (!error || error == dupFNErr) {
+        resource = FSpOpenResFile(&file, fsRdWrPerm);
+        error = ResError();
+        if (resource == -1 && !error)
+            error = resNotFound;
+    }
+    if (!error) {
+        UseResFile(resource);
+        Str255 empty = {0};
+        AddResource(record, TICK("alis"), 0, empty);
+        error = ResError();
+        if (!error) {
+            record = NULL; /* The resource map now owns the handle. */
+            UpdateResFile(resource);
+            error = ResError();
+        }
+    }
+    if (resource != -1) {
+        CloseResFile(resource);
+        if (!error)
+            error = ResError();
+    }
+    if (record)
+        DisposHandle(record);
+    CurMap = saved_map;
+    ResLoad = saved_load;
+    ResErr = saved_error;
+
+    FInfo info;
+    if (!error)
+        error = FSpGetFInfo(&file, &info);
+    if (!error) {
+        info.fdFlags |= CWC(0x8000);
+        error = FSpSetFInfo(&file, &info);
+    }
+    if (error)
+        FSpDelete(&file);
     return error;
 }
 

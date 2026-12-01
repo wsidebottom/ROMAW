@@ -75,6 +75,7 @@ extern "C" {
 #include "about_layout.inc"
 #include "rsys/icon_color.h"
 #include "finder/image_volumes.h"
+#include "rsys/alias_record.h"
 #include "rsys/desktop_database.h"
 #include "view_menu.inc"
 #include "label_menu.inc"
@@ -1073,6 +1074,31 @@ fs::path image_volume_key(const FinderImageVolume& volume)
     return fs::path(image_text(volume.source, CP_ACP)) / (L".mounted-volume-" + std::to_wstring(volume.partition));
 }
 
+// Apply the same catalog metadata to listed items and resolved aliases.
+Item catalog_item(fs::path key, int16_t volume, const FinderImageEntry& entry)
+{
+    Item item;
+    item.path = std::move(key);
+    item.name = image_text(entry.name);
+    item.image_name = entry.name;
+    item.image_volume = volume;
+    item.afp = ROMlib_finder_is_afp(volume);
+    item.image_id = entry.id;
+    item.image_parent = entry.parent;
+    item.folder = entry.directory;
+    item.can_expand = item.folder;
+    item.mac = mac_catalog_info(entry.finder_info, item.folder);
+    if (!item.folder)
+        item.mac.kind = entry.type == 0x4150504c || entry.type == 0x464e4452   ? FINDER_CLASSIC_APPLICATION
+                        : entry.type == 0x63646576                             ? FINDER_CONTROL_PANEL
+                        : entry.type == 0x6466696c || entry.type == 0x4446494c ? FINDER_DESK_ACCESSORY
+                                                                               : FINDER_CLASSIC_DOCUMENT;
+    item.details.size = uint64_t(entry.data_size) + entry.resource_size;
+    item.details.modified = (uint64_t(entry.modified) + 9561628800ULL) * 10000000;
+    item.attributes_known = true;
+    return item;
+}
+
 void close_missing_folder_info(const FolderWindow& folder);
 
 // Preserve selections and positions while rebuilding the desktop or folder list.
@@ -1176,26 +1202,7 @@ void refresh(FolderWindow& f)
     auto append_catalog = [&](fs::path key, int16_t volume, const FinderImageEntry& entry) {
         if (image_copy_private(volume, entry.id))
             return;
-        Item item;
-        item.path = std::move(key);
-        item.name = image_text(entry.name);
-        item.image_name = entry.name;
-        item.image_volume = volume;
-        item.afp = ROMlib_finder_is_afp(volume);
-        item.image_id = entry.id;
-        item.image_parent = entry.parent;
-        item.folder = entry.directory;
-        item.can_expand = item.folder;
-        item.mac = mac_catalog_info(entry.finder_info, item.folder);
-        if (!item.folder)
-            item.mac.kind = entry.type == 0x4150504c || entry.type == 0x464e4452   ? FINDER_CLASSIC_APPLICATION
-                            : entry.type == 0x63646576                             ? FINDER_CONTROL_PANEL
-                            : entry.type == 0x6466696c || entry.type == 0x4446494c ? FINDER_DESK_ACCESSORY
-                                                                                   : FINDER_CLASSIC_DOCUMENT;
-        item.details.size = uint64_t(entry.data_size) + entry.resource_size;
-        item.details.modified = (uint64_t(entry.modified) + 9561628800ULL) * 10000000;
-        item.attributes_known = true;
-        add_item(std::move(item));
+        add_item(catalog_item(std::move(key), volume, entry));
     };
     auto image_children = [&](const fs::path& key, uint32_t directory) {
         for (int index = 1; index <= INT16_MAX; ++index) {
@@ -2702,8 +2709,158 @@ fs::path stage_afp_file(const TransferStaging& staging, int16_t volume, uint32_t
     return target;
 }
 
+bool is_classic_alias(const Item& item)
+{
+    return !item.folder && ((item.mac.flags & 0x8000) ||
+                            (item.mac.type == 0x64726f70 && item.mac.creator == 0x4d414353)); // drop / MACS
+}
+
+Item host_alias_target(const fs::path& path)
+{
+    Item target;
+    target.path = path;
+    target.mac = mac_file(path);
+    target.folder = fs::is_directory(path);
+    target.name = mac_display_name(path, target.mac);
+    return target;
+}
+
+// The Apps folder replaced the former Executor volume. Some aliases on the
+// desktop retain only its old volume name, file name and Finder type/creator.
+std::optional<Item> legacy_apps_alias(const Item& item)
+{
+    const auto record = mac_resource(mac_file(item.path), 0x616c6973); // alis
+    if (!alias_record_valid(record.data(), record.size()))
+        return {};
+    const std::string volume(reinterpret_cast<const char*>(record.data() + 11), record[10]);
+    if (volume != "ROMAW" && volume != "Executor")
+        return {};
+    const std::string leaf(reinterpret_cast<const char*>(record.data() + 51), record[50]);
+    auto component = [](std::string_view mac) -> fs::path {
+        if (mac == "." || mac == "..")
+            return {};
+        const std::unique_ptr<char, decltype(&free)> encoded(
+            ROMlib_finder_alias_host_name(mac.data(), mac.size()), free);
+        if (!encoded)
+            return {};
+        const fs::path name = image_text(encoded.get(), CP_ACP);
+        return name.has_root_path() || name.filename() != name ? fs::path{} : name;
+    };
+    const auto name = component(leaf);
+    if (name.empty())
+        return {};
+    std::vector<fs::path> candidates;
+    size_t length;
+    if (const auto* absolute = alias_record_tag(record.data(), 2, &length)) {
+        std::string_view path(reinterpret_cast<const char*>(absolute), length);
+        const auto prefix = volume + ":";
+        const auto suffix = ":" + leaf;
+        if (path.substr(0, prefix.size()) != prefix || path.size() < suffix.size() ||
+            path.substr(path.size() - suffix.size()) != suffix)
+            return {};
+        path.remove_prefix(volume.size() + 1);
+        auto target = romaw_folder;
+        for (;;) {
+            const auto next = path.find(':');
+            const auto part = component(path.substr(0, next));
+            if (part.empty())
+                return {};
+            target /= part;
+            if (next == std::string_view::npos)
+                break;
+            path.remove_prefix(next + 1);
+        }
+        candidates.push_back(std::move(target));
+    }
+    else {
+        // Older application aliases may carry no absolute path at all.
+        candidates = {romaw_folder / name, romaw_folder / name / name};
+    }
+    const bool folder = alias_word(record.data() + 8) == 1;
+    const auto code = [&](size_t offset) {
+        return uint32_t(alias_word(record.data() + offset)) << 16 | alias_word(record.data() + offset + 2);
+    };
+    const uint32_t type = code(122), creator = code(126);
+    for (const auto& path : candidates) {
+        std::error_code error;
+        const auto status = fs::status(path, error);
+        if (error || (folder ? !fs::is_directory(status) : !fs::is_regular_file(status)))
+            continue;
+        auto target = host_alias_target(path);
+        if (folder || ((!type || target.mac.type == type) && (!creator || target.mac.creator == creator)))
+            return target;
+    }
+    return {};
+}
+
+std::optional<Item> classic_alias_target(Item item)
+{
+    for (unsigned hops = 0; is_classic_alias(item); ++hops) {
+        if (hops == 10)
+            return {};
+        auto path = item.image_volume ? std::string{} : file_manager_path(item.path.generic_wstring());
+        if (!item.image_volume && path.empty())
+            return {};
+        char* resolved = nullptr;
+        int16_t reference = 0;
+        FinderImageEntry entry{};
+        const auto error = ROMlib_finder_alias_target(item.image_volume ? nullptr : path.data(), item.image_volume,
+                                                      item.image_parent, item.image_name.c_str(), &resolved, &reference,
+                                                      &entry);
+        const std::unique_ptr<char, decltype(&free)> host(resolved, free);
+        if (error) {
+            auto legacy = item.image_volume ? std::nullopt : legacy_apps_alias(item);
+            if (!legacy || legacy->path == item.path)
+                return {};
+            item = std::move(*legacy);
+        }
+        else if (!reference) {
+            if (!host)
+                return {};
+            item = host_alias_target(image_text(host.get(), CP_ACP));
+        }
+        else {
+            auto volumes = image_volumes();
+            auto volume = std::find_if(volumes.begin(), volumes.end(),
+                                       [&](const auto& v) { return v.reference == reference; });
+            if (volume == volumes.end())
+                return {};
+            fs::path key;
+            if (entry.id != 2)
+                key = std::to_wstring(entry.id);
+            // Rebuild the same catalog identity Finder uses for an open folder.
+            for (uint32_t parent = entry.parent, depth = 0; parent > 2; ++depth) {
+                FinderImageEntry ancestor{};
+                if (depth == 128 || ROMlib_finder_image_entry(reference, parent, -1, &ancestor))
+                    return {};
+                key = std::to_wstring(parent) / key;
+                parent = ancestor.parent;
+            }
+            item = catalog_item(key.empty() ? image_volume_key(*volume) : image_volume_key(*volume) / key,
+                                reference, entry);
+        }
+    }
+    return item;
+}
+
+bool can_make_alias(const Item& item)
+{
+    if (item.special)
+        return false;
+    if (item.image_volume)
+        return !item.afp && item.image_id > 2 && !ROMlib_finder_image_writable(item.image_volume);
+    return item.path != item.path.root_path();
+}
+
 void open_item(HWND owner, Item item)
 {
+    if (is_classic_alias(item)) {
+        classic::WaitingCursor waiting;
+        auto target = classic_alias_target(std::move(item));
+        if (!target)
+            throw std::runtime_error("The alias could not be opened because its original item could not be found.");
+        item = std::move(*target);
+    }
     if (!item.folder && item.mac.type == 0x6b66696c) { // 'kfil'
         message(owner, L"Keyboard files are not compatible with ROMAW.", MB_ICONERROR);
         return;
@@ -4789,10 +4946,35 @@ void command(FolderWindow& f, unsigned id)
         break;
     case alias_command: {
         classic::WaitingCursor waiting;
-        for (const auto& p : paths) {
-            auto destination = unique_item(p.parent_path(), p.filename().wstring() + L" alias.lnk");
-            create_shortcut(p, destination);
-            history.created(destination, L"Make Alias");
+        for (int index = -1; (index = selected_item_after(f.list, f.items.size(), index)) >= 0;) {
+            const auto& item = f.items[index];
+            if (!can_make_alias(item))
+                continue;
+            if (item.image_volume) {
+                int16_t error = 0;
+                for (unsigned attempt = 1; attempt <= 999; ++attempt) {
+                    auto suffix = attempt == 1 ? std::string(" alias") : " alias " + std::to_string(attempt);
+                    auto name = item.image_name.substr(0, 31 - suffix.size()) + suffix;
+                    error = ROMlib_finder_make_alias(nullptr, nullptr, item.image_volume, item.image_parent,
+                                                     item.image_name.c_str(), name.c_str());
+                    if (error != -48) // dupFNErr
+                        break;
+                }
+                if (!error)
+                    error = ROMlib_finder_image_flush(item.image_volume);
+                if (error)
+                    throw std::runtime_error("Finder could not save the alias on the mounted volume.");
+            }
+            else {
+                auto destination = unique_item(item.path.parent_path(), item.path.filename().wstring().substr(0, 52) +
+                                                                           L" alias");
+                auto source = file_manager_path(item.path.generic_wstring());
+                auto alias = file_manager_path(destination.generic_wstring());
+                if (source.empty() || alias.empty() ||
+                    ROMlib_finder_make_alias(source.data(), alias.data(), 0, 0, nullptr, nullptr))
+                    throw std::runtime_error("Finder could not create the alias.");
+                history.created(destination, L"Make Alias");
+            }
         }
         refresh(f);
         break;
@@ -6259,10 +6441,11 @@ LRESULT CALLBACK folder_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
                 EnableMenuItem(bar, arrange_selection_command,
                                MF_BYCOMMAND |
                                    (any && target->presentation.view == FolderView::icons ? MF_ENABLED : MF_GRAYED));
-                bool image_selected = false, image_root = false;
+                bool image_selected = false, image_root = false, aliases = any;
                 for (int index = -1; (index = selected_item_after(target->list, target->items.size(), index)) >= 0;) {
                     image_selected |= target->items[index].image_volume != 0;
                     image_root |= target->items[index].special == 4;
+                    aliases &= can_make_alias(target->items[index]);
                 }
                 EnableMenuItem(bar, open_command, MF_BYCOMMAND | (any ? MF_ENABLED : MF_GRAYED));
                 EnableMenuItem(bar, windows_shortcut_command,
@@ -6284,8 +6467,9 @@ LRESULT CALLBACK folder_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
                 for (const auto& path : paths)
                     ordinary &= path != path.root_path();
                 for (unsigned id :
-                     {cut_command, clear_command, trash_command, rename_command, duplicate_command, alias_command})
+                     {cut_command, clear_command, trash_command, rename_command, duplicate_command})
                     EnableMenuItem(bar, id, MF_BYCOMMAND | (ordinary ? MF_ENABLED : MF_GRAYED));
+                EnableMenuItem(bar, alias_command, MF_BYCOMMAND | (aliases ? MF_ENABLED : MF_GRAYED));
                 EnableMenuItem(bar, close_command,
                                MF_BYCOMMAND | (classic::active_window() != desktop ? MF_ENABLED : MF_GRAYED));
                 EnableMenuItem(bar, 4, MF_BYPOSITION | (paths.empty() ? MF_GRAYED : MF_ENABLED));
