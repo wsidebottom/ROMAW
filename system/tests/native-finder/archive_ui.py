@@ -95,6 +95,7 @@ def main():
         "--image-reader", default="/mnt/d/Source/ROMAW/build/archive-image-reader/archive-image-readback"
     )
     parser.add_argument("--desktop-alias-samples", type=Path)
+    parser.add_argument("--simpletext-shortcut", type=Path, help="Use the supplied SimpleText application as a fixture.")
     parser.add_argument("--windows-shortcut-drop", action="store_true",
                         help="Use the mouse in a visible Finder to test and clean up Windows Desktop links.")
     args = parser.parse_args()
@@ -198,6 +199,10 @@ def main():
                 for part in (sample, sample.with_name("._" + sample.name)):
                     shutil.copyfile(part, desktop_path / part.name)
             have_stuffit_sample = True
+    if args.simpletext_shortcut:
+        (profile / "Desktop").mkdir(exist_ok=True)
+        for part in (args.simpletext_shortcut, args.simpletext_shortcut.with_name("._" + args.simpletext_shortcut.name)):
+            shutil.copyfile(part, verify / part.name)
     from runtime_fixtures import module
 
     resources = module("app_config_resources", ROOT / "tools/romaw/system_resources.py")
@@ -886,6 +891,45 @@ def main():
             assert post(app, 0x10, 0, 0)
             print("PASS Desktop StuffIt Expander alias launches the original application", flush=True)
         print("PASS host Make Alias produces drop/MACS and opens the original", flush=True)
+        if args.simpletext_shortcut:
+            command(check_folder, args.simpletext_shortcut.name, "windows_shortcut_command")
+            output = profile / ".romaw/Finder/Shortcut Icons" / (args.simpletext_shortcut.name + ".ico")
+            wait(output.is_file, "exported SimpleText shortcut icon")
+            ico = output.read_bytes()
+            assert struct.unpack_from("<HHH", ico) == (0, 1, 6)
+            frames = {}
+            for i in range(6):
+                width, height, _, _, _, depth, _, offset = struct.unpack_from("<BBBBHHII", ico, 6 + i * 16)
+                assert width == height
+                stride = (width * depth + 31) // 32 * 4
+                mask_stride = (width + 31) // 32 * 4
+                palette = offset + 40
+                pixels = palette + 4 * (1 << depth)
+                mask = pixels + stride * height
+                frames[width, depth] = ico[mask : mask + mask_stride * height]
+                assert ico[palette : palette + 4] == bytes(4) if depth == 1 else True
+                for y in range(height):
+                    for x in range(width):
+                        if ico[mask + y * mask_stride + x // 8] & (128 >> (x % 8)):
+                            index = (ico[pixels + y * stride + x * depth // 8] >>
+                                     (8 - depth - x * depth % 8)) & ((1 << depth) - 1)
+                            assert ico[palette + index * 4 : palette + index * 4 + 3] == bytes(3)
+            assert set(frames) == {(size, depth) for size in (16, 32) for depth in (1, 4, 8)}
+            assert any(frames[16, 1]) and any(frames[32, 1])
+            assert all(frames[size, 1] == frames[size, depth] for size in (16, 32) for depth in (4, 8))
+            sidecar = args.simpletext_shortcut.with_name("._" + args.simpletext_shortcut.name).read_bytes()
+            parts = [struct.unpack_from(">III", sidecar, 26 + i * 12)
+                     for i in range(struct.unpack_from(">H", sidecar, 24)[0])]
+            _, start, length = next(part for part in parts if part[0] == 2)
+            fork_reader = module("icon_fixture_fork", ROOT / "tools/patch-kidpix-studio.py")
+            source = next(data for (kind, id_, _), (_, data) in fork_reader.records(sidecar[start : start + length]).items()
+                          if kind == b"ics#" and id_ == 128)
+            assert len(source) == 64
+            expected = [bytes(value ^ 0xFF for value in source[32 + 2 * y : 34 + 2 * y]) + bytes(2)
+                        for y in range(15, -1, -1)]
+            assert frames[16, 1] == b"".join(expected)
+            print(f"PASS SimpleText exports all six frames with inverted opacity and clear XOR pixels: {output}",
+                  flush=True)
         if args.windows_shortcut_drop:
             shell = c.WinDLL("shell32")
             ole = c.WinDLL("ole32")
