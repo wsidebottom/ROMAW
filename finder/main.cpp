@@ -5790,6 +5790,63 @@ void drop_files_in_suitcase(HWND owner, const Item& target, const std::vector<It
         refresh_catalog_window(*folder);
 }
 
+// Cache only the hovered alias. Resource Manager lookups can involve slow
+// volumes, so repeat them on release instead of on every mouse move.
+struct FolderAliasHover {
+    HWND list = nullptr;
+    int index = -1;
+    std::optional<Item> target;
+};
+FolderAliasHover folder_alias_hover;
+
+std::optional<Item> resolve_drop_alias(const Item& item)
+{
+    try {
+        return classic_alias_target(item);
+    }
+    catch (const std::exception&) {
+        return {};
+    }
+}
+
+const Item* hover_drop_target(const FolderWindow& folder, int index)
+{
+    if (index < 0 || size_t(index) >= folder.items.size()) {
+        folder_alias_hover = {};
+        return nullptr;
+    }
+    const auto& item = folder.items[index];
+    if (!is_classic_alias(item)) {
+        folder_alias_hover = {};
+        return &item;
+    }
+    if (folder_alias_hover.list != folder.list || folder_alias_hover.index != index)
+        folder_alias_hover = {folder.list, index, resolve_drop_alias(item)};
+    const auto& target = folder_alias_hover.target;
+    return target && target->folder ? &*target : nullptr;
+}
+
+// Resolve again at release so a changed or missing alias cannot route a drop
+// using its old hover result. Preserve normal background drops on file aliases.
+bool follow_drop_alias(Item& item)
+{
+    if (!is_classic_alias(item))
+        return true;
+    auto target = resolve_drop_alias(item);
+    if (!target) {
+        MessageBeep(MB_ICONWARNING);
+        return false;
+    }
+    if (target->folder) {
+        if (target->image_volume && ROMlib_finder_image_writable(target->image_volume)) {
+            MessageBeep(MB_ICONWARNING);
+            return false;
+        }
+        item = std::move(*target);
+    }
+    return true;
+}
+
 // Interpret a screen-space drop as a folder copy or document launch, using a
 // snapshot of source host paths.
 void drop(FolderWindow& destination, POINT screen, const std::vector<fs::path>& paths)
@@ -5800,6 +5857,8 @@ void drop(FolderWindow& destination, POINT screen, const std::vector<fs::path>& 
     int index = ListView_HitTest(destination.list, &hit);
     if (index >= 0 && index < int(destination.items.size())) {
         auto item = destination.items[index];
+        if (!follow_drop_alias(item))
+            return;
         if (item.image_volume && item.folder) {
             if (auto job = copy_into_image(copies, paths, {}, item.image_volume, item.image_id, item.path))
                 show_operation(job);
@@ -5851,7 +5910,9 @@ void drop_image(FolderWindow& source, FolderWindow& destination, POINT screen)
     ScreenToClient(destination.list, &hit.pt);
     int index = ListView_HitTest(destination.list, &hit);
     if (index >= 0 && index < int(destination.items.size())) {
-        const auto& item = destination.items[index];
+        auto item = destination.items[index];
+        if (!follow_drop_alias(item))
+            return;
         if (item.mac.kind == FINDER_CLASSIC_APPLICATION) {
             auto application = item;
             if (application.image_volume)
@@ -5932,9 +5993,10 @@ void drop_image(FolderWindow& source, FolderWindow& destination, POINT screen)
 // Use the same acceptance rule for hover feedback and the eventual drop.
 bool accepts_drag_item(const FolderWindow& source, const FolderWindow& destination, int index)
 {
-    if (index < 0 || index >= int(destination.items.size()))
+    const auto* target = hover_drop_target(destination, index);
+    if (!target)
         return false;
-    const auto& item = destination.items[index];
+    const auto& item = *target;
     if (item.special == 3 && source.image_volume &&
         (source.read_only || GetKeyState(VK_MENU) < 0 || GetKeyState(VK_CONTROL) < 0))
         return false;
@@ -5966,17 +6028,20 @@ void update_drag_highlight(POINT screen)
             int index = PtInRect(&client, hit.pt) ? ListView_HitTest(folder->list, &hit) : -1;
             if (accepts_drag_item(*drag_folder, *folder, index)) {
                 drag_highlight.set(folder->list, index);
-                const auto& item = folder->items[index];
-                if (!spring_folders || !item.folder || item.special == 3)
+                const auto* item = hover_drop_target(*folder, index);
+                if (!spring_folders || !item || !item->folder || item->special == 3)
                     spring_target = {};
                 else if (spring_target.list != folder->list || spring_target.index != index)
                     spring_target = {folder->list, index,
                                      std::chrono::steady_clock::now() + std::chrono::milliseconds(900)};
                 return;
             }
-            break;
+            drag_highlight.clear();
+            spring_target = {};
+            return;
         }
     drag_highlight.clear();
+    folder_alias_hover = {};
     spring_target = {};
 }
 
@@ -5998,7 +6063,10 @@ void spring_open_folder(bool immediate)
         std::find_if(folders.begin(), folders.end(), [&](const auto* folder) { return folder->list == target.list; });
     if (owner == folders.end() || size_t(target.index) >= (*owner)->items.size())
         return;
-    auto item = (*owner)->items[target.index];
+    const auto* resolved = hover_drop_target(**owner, target.index);
+    if (!resolved || !resolved->folder)
+        return;
+    auto item = *resolved;
     spring_target.opened_after = std::chrono::steady_clock::time_point::max();
     if (item.path == drag_folder->path)
         return;
@@ -6811,6 +6879,7 @@ LRESULT CALLBACK folder_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             if (notice->code == LVN_BEGINDRAG) {
                 drag_folder = f;
                 drag_indices.clear();
+                folder_alias_hover = {};
                 for (int i = -1; (i = selected_item_after(f->list, f->items.size(), i)) >= 0;)
                     drag_indices.push_back(i);
                 SetCapture(w);
@@ -6892,6 +6961,15 @@ LRESULT CALLBACK folder_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
                         ScreenToClient(other->list, &hit.pt);
                         int hit_index = ListView_HitTest(other->list, &hit);
                         bool on_target = accepts_drag_item(*source, *other, hit_index);
+                        // A rejected alias should reach the drop handler rather
+                        // than falling through to same-window icon placement.
+                        const bool folder_alias_drop =
+                            hit_index >= 0 && size_t(hit_index) < other->items.size() &&
+                            is_classic_alias(other->items[hit_index]) &&
+                            (!folder_alias_hover.target || folder_alias_hover.target->folder);
+                        if (folder_alias_drop)
+                            on_target |= drag_target_allowed(source->window, drag_indices, other->window,
+                                                             hit_index, true);
                         if (hit_index >= 0 && hit_index < int(other->items.size()) &&
                             other->items[hit_index].special == windows_desktop_volume) {
                             shortcut_drop();
@@ -6899,7 +6977,7 @@ LRESULT CALLBACK folder_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
                         }
                         RECT client{};
                         GetClientRect(other->list, &client);
-                        if (source != other && !other->desktop && !other->image_volume &&
+                        if (!folder_alias_drop && source != other && !other->desktop && !other->image_volume &&
                             _wcsicmp(other->path.c_str(), windows_desktop_path.c_str()) == 0 &&
                             PtInRect(&client, hit.pt)) {
                             shortcut_drop(drop_placement(*other, point));
