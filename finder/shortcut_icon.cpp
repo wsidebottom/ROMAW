@@ -273,19 +273,22 @@ void add_icns(std::vector<Image>& images, const Bytes& bytes)
     });
 }
 
-void add_mac_resources(std::vector<Image>& images, const MacFile& application, int id,
-                       const std::function<Bytes(uint32_t, int, size_t)>& read_compressed)
+Bytes icon_resource(const MacFile& item, uint32_t type, int id, const IconResourceReader& read_compressed)
 {
-    auto read = [&](uint32_t type) -> Bytes {
-        if (!type)
-            return {};
-        auto bytes = mac_resource(application, type, id);
-        if (bytes.size() >= 18 && be32(bytes.data()) == 0xa89f6572) {
-            const size_t size = be32(bytes.data() + 8);
-            return size && size <= FINDER_ICON_FILE_LIMIT ? read_compressed(type, id, size) : Bytes{};
-        }
-        return bytes;
-    };
+    if (!type)
+        return {};
+    auto bytes = mac_resource(item, type, id);
+    if (bytes.size() >= 18 && be32(bytes.data()) == 0xa89f6572) {
+        const size_t size = be32(bytes.data() + 8);
+        return size && size <= FINDER_ICON_FILE_LIMIT ? read_compressed(type, id, size) : Bytes{};
+    }
+    return bytes;
+}
+
+void add_mac_resources(std::vector<Image>& images, const MacFile& application, int id,
+                       const IconResourceReader& read_compressed)
+{
+    auto read = [&](uint32_t type) { return icon_resource(application, type, id, read_compressed); };
     add_icns(images, read(code("icns")));
     add_classic(images, read);
 }
@@ -321,8 +324,42 @@ BOOL CALLBACK capture_group(HMODULE module, LPCWSTR, LPWSTR name, LONG_PTR data)
 }
 }
 
+SuitcaseFork alias_icon_resources(const MacFile& item, const IconResourceReader& read_compressed)
+{
+    int id = -16455;
+    if (!(item.flags & 0x0400) &&
+        !finder_icon_resource_id(item.fork.data(), item.fork.size(), item.creator, item.type, &id))
+        return {};
+
+    SuitcaseFork fork;
+    auto add = [&](uint32_t type) {
+        auto bytes = icon_resource(item, type, id, read_compressed);
+        if (!bytes.empty())
+            fork.resources.push_back({{type, -16455}, 0, {}, std::move(bytes)});
+    };
+    add(code("icns"));
+    add(code("ICON"));
+    for (const auto& size : sizes)
+        for (uint32_t type : {size.mono, size.four, size.eight, size.rgb, size.alpha})
+            add(type);
+    return fork;
+}
+
+void add_classic_icon_resources(SuitcaseFork& fork, const FinderIcon& family)
+{
+    const unsigned char* planes[] = {family.mono, family.small, family.color4, family.color8, family.small4,
+                                    family.small8};
+    for (unsigned i = 0; i < std::size(planes); ++i) {
+        ResourceKey key{finder_icon_types[i], -16455};
+        if ((family.present & (1u << i)) &&
+            std::none_of(fork.resources.begin(), fork.resources.end(),
+                         [&](const auto& resource) { return resource.key == key; }))
+            fork.resources.push_back({key, 0, {}, Bytes(planes[i], planes[i] + finder_icon_sizes[i])});
+    }
+}
+
 bool save_application_icon(const MacFile& application, const fs::path& path,
-                           const std::function<Bytes(uint32_t, int, size_t)>& read_compressed)
+                           const IconResourceReader& read_compressed)
 {
     std::vector<Image> images;
     if (application.flags & 0x400)

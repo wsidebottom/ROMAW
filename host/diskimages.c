@@ -405,7 +405,8 @@ int16_t ROMlib_finder_alias_target(char* path, int16_t volume, uint32_t parent, 
 }
 
 int16_t ROMlib_finder_make_alias(char* path, char* destination, int16_t volume, uint32_t parent,
-                                 const char* name, const char* alias_name)
+                                 const char* name, const char* alias_name, const FinderAliasIcon* icons,
+                                 size_t icon_count)
 {
     FSSpec source, file;
     OSErr error = finder_item_spec(path, volume, parent, name, &source);
@@ -443,8 +444,23 @@ int16_t ROMlib_finder_make_alias(char* path, char* destination, int16_t volume, 
         error = ResError();
         if (!error) {
             record = NULL; /* The resource map now owns the handle. */
-            UpdateResFile(resource);
-            error = ResError();
+            for (size_t i = 0; i < icon_count && !error; ++i) {
+                const FinderAliasIcon* icon = &icons[i];
+                Handle bits = NewHandle(icon->size);
+                if (!bits) {
+                    error = memFullErr;
+                    break;
+                }
+                memcpy(STARH(bits), icon->bytes, icon->size);
+                AddResource(bits, icon->type, -16455, empty);
+                error = ResError();
+                if (error)
+                    DisposHandle(bits);
+            }
+            if (!error) {
+                UpdateResFile(resource);
+                error = ResError();
+            }
         }
     }
     if (resource != -1) {
@@ -462,7 +478,7 @@ int16_t ROMlib_finder_make_alias(char* path, char* destination, int16_t volume, 
     if (!error)
         error = FSpGetFInfo(&file, &info);
     if (!error) {
-        info.fdFlags |= CWC(0x8000);
+        info.fdFlags |= CWC(icon_count ? 0x8400 : 0x8000);
         error = FSpSetFInfo(&file, &info);
     }
     if (error)

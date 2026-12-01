@@ -2202,6 +2202,21 @@ void configure_application(HWND owner, Item item)
     });
 }
 
+IconResourceReader item_icon_reader(const Item& item)
+{
+    auto host = item.image_volume ? std::string{} : file_manager_path(item.path.generic_wstring());
+    return [&item, host = std::move(host)](uint32_t type, int id, size_t size) mutable -> Bytes {
+        if (!item.image_volume && host.empty())
+            return {};
+        Bytes decoded(size);
+        if (ROMlib_finder_read_resource(item.image_volume ? nullptr : host.data(), item.image_volume,
+                                       item.image_parent, item.image_name.c_str(), type, id, decoded.data(),
+                                       decoded.size()) != decoded.size())
+            return {};
+        return decoded;
+    };
+}
+
 bool save_shortcut_artwork(Item& item, const fs::path& path)
 {
     if (!item.mac.kind && !item.image_volume) {
@@ -2218,18 +2233,7 @@ bool save_shortcut_artwork(Item& item, const fs::path& path)
                 if (!contents.data_fork)
                     application.fork = std::move(contents.bytes);
             }
-            auto host = item.image_volume ? std::string{} : file_manager_path(item.path.generic_wstring());
-            auto read_compressed = [&](uint32_t type, int id, size_t size) -> Bytes {
-                if (!item.image_volume && host.empty())
-                    return {};
-                Bytes decoded(size);
-                if (ROMlib_finder_read_resource(item.image_volume ? nullptr : host.data(), item.image_volume,
-                                               item.image_parent, item.image_name.c_str(), type, id, decoded.data(),
-                                               decoded.size()) != decoded.size())
-                    return {};
-                return decoded;
-            };
-            if (save_application_icon(application, path, read_compressed))
+            if (save_application_icon(application, path, item_icon_reader(item)))
                 return true;
         }
         catch (...) {
@@ -3206,6 +3210,63 @@ bool read_info_custom_icon(const Item& item, FinderIcon& result)
                                                item.image_name.c_str(), item.folder, &result);
     return (item.folder && custom_folder_icon(item.path, result)) ||
            ((item.mac.flags & 0x400) && finder_parse_custom_icon(item.mac.fork.data(), item.mac.fork.size(), &result));
+}
+
+// Preserve the original color depths and masks. Render a classic family only
+// when no original large mask is available (for example, a generic folder).
+SuitcaseFork make_alias_icons(Item item)
+{
+    SuitcaseFork fork;
+    auto read_artwork = [](Item source) -> SuitcaseFork {
+        try {
+            if (source.image_volume) {
+                auto contents = read_suitcase(source);
+                if (!contents.data_fork)
+                    source.mac.fork = std::move(contents.bytes);
+            }
+            else {
+                const auto flags = source.mac.flags;
+                source.mac = mac_file(source.path);
+                source.mac.flags |= flags & 0x0400;
+            }
+            return alias_icon_resources(source.mac, item_icon_reader(source));
+        }
+        catch (const std::exception&) {
+            // A damaged fork can still use the normal Finder artwork.
+            return {};
+        }
+    };
+    if (!item.folder)
+        fork = read_artwork(item);
+    else if (item.image_volume) {
+        FinderImageEntry carrier{};
+        if (!ROMlib_finder_image_info(item.image_volume, item.image_id, "Icon\r", &carrier)) {
+            auto source = catalog_item({}, item.image_volume, carrier);
+            source.mac.flags |= 0x0400;
+            fork = read_artwork(std::move(source));
+        }
+    }
+    else {
+        for (const auto& path : folder_icon_paths(item.path)) {
+            Item carrier;
+            carrier.path = path;
+            carrier.mac.flags = 0x0400;
+            fork = read_artwork(std::move(carrier));
+            if (!fork.resources.empty())
+                break;
+        }
+    }
+    const bool has_large_mask = std::any_of(fork.resources.begin(), fork.resources.end(), [](const auto& resource) {
+        return resource.key.first == 0x49434e23 && resource.payload.size() == 256; // ICN#
+    });
+    if (!has_large_mask) {
+        item.mac.flags &= ~14u;
+        FinderIcon family{};
+        if (!read_info_custom_icon(item, family))
+            family = clipboard_artwork(item_icon(item));
+        add_classic_icon_resources(fork, family);
+    }
+    return fork;
 }
 
 void edit_info_icon(HWND window, InfoData& info, unsigned command)
@@ -4987,13 +5048,17 @@ void command(FolderWindow& f, unsigned id)
             const auto& item = f.items[index];
             if (!can_make_alias(item))
                 continue;
+            const auto artwork = make_alias_icons(item);
+            std::vector<FinderAliasIcon> icons;
+            for (const auto& resource : artwork.resources)
+                icons.push_back({resource.key.first, resource.payload.data(), resource.payload.size()});
             if (item.image_volume) {
                 int16_t error = 0;
                 for (unsigned attempt = 1; attempt <= 999; ++attempt) {
                     auto suffix = attempt == 1 ? std::string(" alias") : " alias " + std::to_string(attempt);
                     auto name = item.image_name.substr(0, 31 - suffix.size()) + suffix;
                     error = ROMlib_finder_make_alias(nullptr, nullptr, item.image_volume, item.image_parent,
-                                                     item.image_name.c_str(), name.c_str());
+                                                     item.image_name.c_str(), name.c_str(), icons.data(), icons.size());
                     if (error != -48) // dupFNErr
                         break;
                 }
@@ -5008,7 +5073,7 @@ void command(FolderWindow& f, unsigned id)
                 auto source = file_manager_path(item.path.generic_wstring());
                 auto alias = file_manager_path(destination.generic_wstring());
                 if (source.empty() || alias.empty() ||
-                    ROMlib_finder_make_alias(source.data(), alias.data(), 0, 0, nullptr, nullptr))
+                    ROMlib_finder_make_alias(source.data(), alias.data(), 0, 0, nullptr, nullptr, icons.data(), icons.size()))
                     throw std::runtime_error("Finder could not create the alias.");
                 history.created(destination, L"Make Alias");
             }

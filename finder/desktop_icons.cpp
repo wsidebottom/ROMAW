@@ -150,13 +150,11 @@ void write_family(const fs::path& root, uint32_t creator, uint32_t type, FinderI
 }
 }
 
-namespace {
 // Keep discovery and cache signatures on exactly the same set of host aliases.
 std::array<fs::path, 3> folder_icon_paths(const fs::path& folder)
 {
     return {folder / MAC_STORAGE_CUSTOM_ICON_NAME, folder / MAC_STORAGE_ESCAPED_ICON_NAME,
             folder / (std::wstring(L"Icon") + wchar_t(MAC_STORAGE_SFM_ICON_CHARACTER))};
-}
 }
 
 bool custom_folder_icon(const fs::path& folder, FinderIcon& icon)

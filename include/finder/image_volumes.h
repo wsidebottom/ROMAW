@@ -47,8 +47,15 @@ size_t ROMlib_finder_read_resource(char* path, int16_t volume, uint32_t parent, 
 char* ROMlib_finder_alias_host_name(const char* name, size_t length);
 int16_t ROMlib_finder_alias_target(char* path, int16_t volume, uint32_t parent, const char* name,
                                    char** host_target, int16_t* target_volume, FinderImageEntry* target);
+typedef struct FinderAliasIcon {
+    uint32_t type;
+    const void* bytes;
+    size_t size;
+} FinderAliasIcon;
+
 int16_t ROMlib_finder_make_alias(char* path, char* destination, int16_t volume, uint32_t parent,
-                                 const char* name, const char* alias_name);
+                                 const char* name, const char* alias_name, const FinderAliasIcon* icons,
+                                 size_t icon_count);
 
 typedef struct FinderApplicationMemory {
     uint32_t suggested, original_minimum;

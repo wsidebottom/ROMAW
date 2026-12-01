@@ -41,6 +41,7 @@ class DesktopIcons {
 
 // Decode a folder's Icon<CR> family through native, escaped or SMB-safe names.
 // AppleDouble-only and split resource forks do not require a data-fork file.
+std::array<fs::path, 3> folder_icon_paths(const fs::path& folder);
 bool custom_folder_icon(const fs::path& folder, FinderIcon& icon);
 void set_host_custom_icon(const fs::path& path, bool folder, const FinderIcon* icon);
 // Includes data and companion modification times/sizes, including folder icons.
