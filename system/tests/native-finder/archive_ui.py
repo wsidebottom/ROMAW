@@ -16,6 +16,7 @@ import argparse
 import atexit
 import binascii
 import ctypes as c
+from contextlib import contextmanager
 from ctypes import wintypes as w
 import hashlib
 import importlib.util
@@ -28,6 +29,7 @@ import struct
 import subprocess
 import tempfile
 import time
+import uuid
 import zipfile
 
 from private_desktop import api, private_desktop
@@ -42,6 +44,28 @@ def cleanup_drives():
 
 
 atexit.register(cleanup_drives)
+
+
+@contextmanager
+def interactive_desktop():
+    """Provide a visible Finder for the opt-in test that uses real mouse input."""
+    user, kernel = c.WinDLL("user32"), c.WinDLL("kernel32")
+    thread_id = api(kernel, "GetCurrentThreadId", w.DWORD)
+    thread_desktop = api(user, "GetThreadDesktop", w.HANDLE, w.DWORD)
+    processes = []
+
+    def launch(arguments, cwd, env):
+        process = subprocess.Popen(arguments, cwd=cwd, env=env)
+        processes.append(process)
+        return process
+
+    try:
+        yield thread_desktop(thread_id()), launch
+    finally:
+        for process in processes:
+            if process.poll() is None:
+                process.terminate()
+                process.wait()
 
 
 class ListItem(c.Structure):
@@ -71,7 +95,11 @@ def main():
         "--image-reader", default="/mnt/d/Source/ROMAW/build/archive-image-reader/archive-image-readback"
     )
     parser.add_argument("--desktop-alias-samples", type=Path)
+    parser.add_argument("--windows-shortcut-drop", action="store_true",
+                        help="Use the mouse in a visible Finder to test and clean up Windows Desktop links.")
     args = parser.parse_args()
+    if args.windows_shortcut_drop and args.import_format:
+        parser.error("Windows Desktop mouse checks and private import checks must run separately.")
     runtime = args.runtime.resolve()
     digest = hashlib.sha256(runtime.read_bytes()).hexdigest()
     base = Path(tempfile.mkdtemp(prefix="romaw-archive-ui-"))
@@ -152,6 +180,12 @@ def main():
         (verify / name).write_bytes(b"Get Info deletion fixture")
     (verify / "Alias Target").mkdir()
     (verify / "Alias Target" / "Proof").write_bytes(b"Alias target")
+    drop_name = "ROMAW Drop " + uuid.uuid4().hex[:10]
+    if args.windows_shortcut_drop:
+        (profile / "Desktop").mkdir()
+        (verify / drop_name).mkdir()
+        (verify / (drop_name + ".txt")).write_bytes(b"This document should be rejected.")
+        (verify / (drop_name + " App.cmd")).write_bytes(b"@exit /b 0\r\n")
     have_stuffit_sample = False
     if args.desktop_alias_samples:
         for name in ("System Folder alias", "._System Folder alias"):
@@ -413,7 +447,8 @@ def main():
         "APPDATA": str(profile / "AppData/Roaming"),
     }
     print(f"Archive UI profile: {base}; Windows destination: {windows}", flush=True)
-    with private_desktop() as (station, launch):
+    desktop_context = interactive_desktop if args.windows_shortcut_drop else private_desktop
+    with desktop_context() as (station, launch):
         process = launch([str(runtime), "-mount-rw", str(image)], cwd=base, env=environment)
         user, kernel = c.WinDLL("user32", use_last_error=True), c.WinDLL("kernel32", use_last_error=True)
         pointer, word = c.c_void_p, c.c_size_t
@@ -851,6 +886,111 @@ def main():
             assert post(app, 0x10, 0, 0)
             print("PASS Desktop StuffIt Expander alias launches the original application", flush=True)
         print("PASS host Make Alias produces drop/MACS and opens the original", flush=True)
+        if args.windows_shortcut_drop:
+            shell = c.WinDLL("shell32")
+            ole = c.WinDLL("ole32")
+            known_folder = api(shell, "SHGetKnownFolderPath", w.LONG, pointer, w.DWORD, w.HANDLE, c.POINTER(pointer))
+            release_string = api(ole, "CoTaskMemFree", None, pointer)
+            desktop_guid = c.create_string_buffer(uuid.UUID("B4BFCC3A-DB2C-424C-B029-7FE99A87C641").bytes_le)
+            desktop_string = pointer()
+            assert known_folder(desktop_guid, 0, None, c.byref(desktop_string)) == 0
+            try:
+                shell_desktop = Path(c.wstring_at(desktop_string))
+            finally:
+                release_string(desktop_string)
+            desktops = {shell_desktop, profile / "Desktop"}
+            def drop_artifacts():
+                return [item for directory in desktops for item in directory.glob(drop_name + "*")]
+
+            assert not drop_artifacts()
+            command(check_folder, drop_name, "alias_command")
+            wait(lambda: drop_name + " alias" in rows(check_folder)[1], "create an alias to reject")
+            command(desktop, "Windows Desktop", "open_command")
+            windows_folder = wait(lambda: named(desktop, "FinderFolder", "Windows Desktop"), "open Windows Desktop")
+            set_bounds = api(user, "SetWindowPos", w.BOOL, w.HWND, w.HWND, c.c_int, c.c_int, c.c_int, c.c_int, w.UINT)
+            map_point = api(user, "MapWindowPoints", c.c_int, w.HWND, w.HWND, c.POINTER(w.POINT), w.UINT)
+            assert set_bounds(check_folder, None, 20, 45, 300, 225, 0)
+            assert set_bounds(windows_folder, None, 335, 45, 300, 225, 0)
+            destination_list = rows(windows_folder)[0]
+            foreground = api(user, "SetForegroundWindow", w.BOOL, w.HWND)
+            window_at = api(user, "WindowFromPoint", w.HWND, w.POINT)
+            set_cursor = api(user, "SetCursorPos", w.BOOL, c.c_int, c.c_int)
+            get_cursor = api(user, "GetCursorPos", w.BOOL, c.POINTER(w.POINT))
+            button_state = api(user, "GetAsyncKeyState", w.SHORT, c.c_int)
+            mouse = api(user, "mouse_event", None, w.DWORD, w.DWORD, w.DWORD, w.DWORD, word)
+
+            def hit_list(listing, point):
+                hit = window_at(point)
+                while hit and hit != listing:
+                    hit = get_parent(hit)
+                return hit == listing
+
+            def drop_on_windows_desktop(name):
+                listing, names = rows(check_folder)
+                index = names.index(name)
+                send(listing, 0x1013, index, 0)  # LVM_ENSUREVISIBLE
+                bounds = w.RECT(1, 0, 0, 0)  # LVIR_ICON
+                assert write(handle, remote, c.byref(bounds), c.sizeof(bounds), None)
+                assert send(listing, 0x100E, index, remote)
+                assert read(handle, remote, c.byref(bounds), c.sizeof(bounds), None)
+                start = w.POINT((bounds.left + bounds.right) // 2, (bounds.top + bounds.bottom) // 2)
+                release = w.POINT(105, 85)
+                map_point(listing, None, c.byref(start), 1)
+                map_point(destination_list, None, c.byref(release), 1)
+                foreground(desktop)
+                assert hit_list(listing, start) and hit_list(destination_list, release), "The test windows must be visible"
+                previous = w.POINT()
+                assert button_state(1) >= 0 and get_cursor(c.byref(previous))
+
+                def move(point, expected):
+                    current = w.POINT()
+                    assert get_cursor(c.byref(current))
+                    assert (current.x, current.y) == (expected.x, expected.y), "Concurrent mouse movement"
+                    assert set_cursor(point.x, point.y)
+                    time.sleep(0.12)
+
+                move(start, previous)
+                mouse(0x0002, 0, 0, 0, 0)
+                try:
+                    time.sleep(0.12)
+                    threshold = w.POINT(start.x + 12, start.y)
+                    move(threshold, start)
+                    move(release, threshold)
+                finally:
+                    mouse(0x0004, 0, 0, 0, 0)
+                move(previous, release)
+
+            try:
+                drop_on_windows_desktop(drop_name)
+                expected_link = wait(lambda: next((file for file in drop_artifacts()
+                                                   if file.name == drop_name + ".lnk"), None),
+                                     "folder shortcut created on Windows Desktop")
+                names = wait(lambda: found if drop_name in (found := rows(windows_folder)[1]) else None,
+                             "shortcut refreshed in Finder's Windows Desktop")
+                origin, position = w.POINT(), w.POINT()
+                assert send(destination_list, 0x1029, 0, remote)  # LVM_GETORIGIN
+                assert read(handle, remote, c.byref(origin), c.sizeof(origin), None)
+                assert send(destination_list, 0x1010, names.index(drop_name), remote)
+                assert read(handle, remote, c.byref(position), c.sizeof(position), None)
+                assert (position.x, position.y) == (105 - 16 - origin.x, 85 - 16 - origin.y)
+                drop_on_windows_desktop(drop_name + ".txt")
+                drop_on_windows_desktop(drop_name + " alias")
+                assert drop_artifacts() == [expected_link]
+                assert not windows_of(None, "FinderNotice")
+                drop_on_windows_desktop(drop_name + " App.cmd")
+                wait(lambda: any(file.name == drop_name + " App.lnk" for file in drop_artifacts()),
+                     "native executable shortcut created directly")
+                assert (verify / drop_name).is_dir() and (verify / (drop_name + ".txt")).is_file()
+                print("PASS Windows Desktop folder placement, executable shortcuts and alias/document rejection", flush=True)
+            finally:
+                for artifact in drop_artifacts():
+                    if artifact.is_file():
+                        artifact.unlink()
+            assert free(handle, remote, 0, 0x8000)
+            assert post(desktop, 0x10, 0, 0)
+            assert process.wait(30) == 0
+            assert hashlib.sha256(runtime.read_bytes()).hexdigest() == digest
+            return  # The clipboard cases below require the private window station.
         for name, _, message in incompatible:
             command(check_folder, name, "open_command")
             notice = wait(lambda: next(iter(windows_of(None, "FinderNotice")), None), f"{name} alert")
