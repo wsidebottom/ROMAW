@@ -58,13 +58,13 @@ static int install_windows_font(const unsigned char* name, const void* face, voi
         INTEGER count_minus_one;
         INTEGER associations[sizeof sizes / sizeof sizes[0]][3];
     } family = {0};
-    size_t used = sizeof family;
+    size_t used = sizeof family + sizeof(LONGINT);
     unsigned installed = 0;
     uint32 hash = 2166136261U;
     INTEGER family_id;
     Handle resource;
 
-    if (install->budget < 8192)
+    if (install->budget < 8192 || FreeMemSys() < 128 * 1024)
         return 0;
     if (C_Get1NamedResource(TICK("FOND"), (StringPtr)name) ||
         C_Get1NamedResource(TICK("FONT"), (StringPtr)name) ||
@@ -96,7 +96,7 @@ static int install_windows_font(const unsigned char* name, const void* face, voi
         unsigned char* bytes = ROMlib_win_font_strike(face, sizes[i], &length);
         if (!bytes)
             goto rollback;
-        resource = length <= install->budget - used ? NewHandleSys(length) : NULL;
+        resource = length + sizeof(LONGINT) <= install->budget - used ? NewHandleSys(length) : NULL;
         if (resource)
             memcpy(STARH(resource), bytes, length);
         free(bytes);
@@ -116,7 +116,7 @@ static int install_windows_font(const unsigned char* name, const void* face, voi
         strikes[installed++] = resource;
         family.associations[i][0] = CW(sizes[i]);
         family.associations[i][2] = CW(install->strike_id--);
-        used += length;
+        used += length + sizeof(LONGINT);
     }
     resource = NewHandleSys(sizeof family);
     if (resource) {
@@ -124,6 +124,16 @@ static int install_windows_font(const unsigned char* name, const void* face, voi
         C_AddResource(resource, TICK("FOND"), family_id, (StringPtr)name);
         if (C_ResError() == noErr) {
             install->budget -= used;
+            /* ReleaseResource writes new resources to the temporary System
+               fork. The Font Manager can reload each strike when it is used. */
+            C_ReleaseResource(resource);
+            if (C_ResError() != noErr)
+                return 0;
+            for (unsigned i = 0; i < installed; ++i) {
+                C_ReleaseResource(strikes[i]);
+                if (C_ResError() != noErr)
+                    return 0;
+            }
             return 1;
         }
         DisposHandle(resource);
@@ -141,10 +151,10 @@ static void install_windows_fonts(void)
 {
     INTEGER previous = C_CurResFile();
     BOOLEAN load = ResLoad;
-    LONGINT available = FreeMemSys();
-    if (!ROMlib_win_fonts_enabled || available <= 0)
+    if (!ROMlib_win_fonts_enabled)
         return;
-    windows_font_install install = {(size_t)available / 3, -16385};
+    /* Leave room for bundled resources below the fork's 24-bit data limit. */
+    windows_font_install install = {8 * 1024 * 1024, -16385};
     C_UseResFile(CW(SysMap));
     C_SetResLoad(FALSE);
     ROMlib_win_font_families(install_windows_font, &install);
