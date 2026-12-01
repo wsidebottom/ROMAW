@@ -151,4 +151,3 @@ std::wstring finder_launch_item_argument(unsigned kind, int driver, const wchar_
         arguments += L"-desk-resource " + std::to_wstring(driver) + L" ";
     return arguments + quote_file(path);
 }
-

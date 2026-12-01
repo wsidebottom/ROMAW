@@ -1690,7 +1690,7 @@ void refresh_windows_desktop()
 }
 
 bool is_classic_alias(const Item& item);
-Item host_alias_target(const fs::path& path);
+Item host_item_from_path(const fs::path& path);
 void save_operation_position(const fs::path& path, uint32_t image_id, bool desktop_view, POINT point);
 
 bool can_drop_windows_shortcut(const Item& item)
@@ -2731,7 +2731,7 @@ bool is_classic_alias(const Item& item)
                             (item.mac.type == 0x64726f70 && item.mac.creator == 0x4d414353)); // drop / MACS
 }
 
-Item host_alias_target(const fs::path& path)
+Item host_item_from_path(const fs::path& path)
 {
     Item target;
     target.path = path;
@@ -2802,7 +2802,7 @@ std::optional<Item> legacy_apps_alias(const Item& item)
         const auto status = fs::status(path, error);
         if (error || (folder ? !fs::is_directory(status) : !fs::is_regular_file(status)))
             continue;
-        auto target = host_alias_target(path);
+        auto target = host_item_from_path(path);
         if (folder || ((!type || target.mac.type == type) && (!creator || target.mac.creator == creator)))
             return target;
     }
@@ -2833,7 +2833,7 @@ std::optional<Item> classic_alias_target(Item item)
         else if (!reference) {
             if (!host)
                 return {};
-            item = host_alias_target(image_text(host.get(), CP_ACP));
+            item = host_item_from_path(image_text(host.get(), CP_ACP));
         }
         else {
             auto volumes = image_volumes();
@@ -6022,7 +6022,7 @@ LRESULT CALLBACK list_proc(HWND w, UINT message_id, WPARAM wp, LPARAM lp, UINT_P
         classic::activate(f->window);
     }
     if (message_id == WM_DROPFILES)
-        return SendMessageW(f->window, message_id, wp, lp);
+        return SendMessageW(f->window, message_id, wp, reinterpret_cast<LPARAM>(w));
     if (message_id == WM_CONTEXTMENU)
         return SendMessageW(f->window, message_id, wp, lp);
     if (message_id == WM_KEYDOWN) {
@@ -6884,8 +6884,9 @@ LRESULT CALLBACK folder_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
                 p.resize(len);
                 paths.emplace_back(p);
             }
-            POINT pt;
-            GetCursorPos(&pt);
+            POINT pt{};
+            DragQueryPoint(h, &pt);
+            ClientToScreen(lp ? reinterpret_cast<HWND>(lp) : w, &pt);
             DragFinish(h);
             LVHITTESTINFO hit{};
             hit.pt = pt;
@@ -6899,7 +6900,7 @@ LRESULT CALLBACK folder_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
                 std::vector<Item> items;
                 for (const auto& path : paths) {
                     try {
-                        items.push_back(host_alias_target(path));
+                        items.push_back(host_item_from_path(path));
                     }
                     catch (...) {
                         items.emplace_back(); // Preserve the rejected item for the warning sound.

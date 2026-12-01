@@ -345,9 +345,10 @@ bool is_windows_shell_desktop(HWND window)
     wchar_t type[32]{};
     if (!shell || !GetClassNameW(root, type, std::size(type)) || wcscmp(type, L"WorkerW"))
         return false;
-    auto view = windows_desktop_view();
-    HWND view_window = nullptr;
-    return view && SUCCEEDED(view->GetWindow(&view_window)) && GetAncestor(view_window, GA_ROOT) == root;
+    DWORD shell_process = 0, worker_process = 0;
+    GetWindowThreadProcessId(shell, &shell_process);
+    GetWindowThreadProcessId(root, &worker_process);
+    return shell_process && shell_process == worker_process;
 }
 
 void position_windows_shortcut(const fs::path& shortcut, POINT screen, size_t slot)
