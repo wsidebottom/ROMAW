@@ -37,6 +37,10 @@ typedef struct FinderImageEntry {
     uint32_t data_allocated, resource_allocated;
 } FinderImageEntry;
 
+/* Read a bounded, decoded resource from a host or mounted file on the UI thread. */
+size_t ROMlib_finder_read_resource(char* path, int16_t volume, uint32_t parent, const char* name,
+                                    uint32_t type, int16_t id, void* bytes, size_t capacity);
+
 /* Alias services use mutable File Manager paths for host items, or MacRoman
  * names and catalog parents for mounted items. The caller frees host_target. */
 /* Encode one catalog component for host lookup. The caller frees the result. */

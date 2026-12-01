@@ -2208,7 +2208,18 @@ bool save_shortcut_artwork(Item& item, const fs::path& path)
                 if (!contents.data_fork)
                     application.fork = std::move(contents.bytes);
             }
-            if (save_application_icon(application, path))
+            auto host = item.image_volume ? std::string{} : file_manager_path(item.path.generic_wstring());
+            auto read_compressed = [&](uint32_t type, int id, size_t size) -> Bytes {
+                if (!item.image_volume && host.empty())
+                    return {};
+                Bytes decoded(size);
+                if (ROMlib_finder_read_resource(item.image_volume ? nullptr : host.data(), item.image_volume,
+                                               item.image_parent, item.image_name.c_str(), type, id, decoded.data(),
+                                               decoded.size()) != decoded.size())
+                    return {};
+                return decoded;
+            };
+            if (save_application_icon(application, path, read_compressed))
                 return true;
         }
         catch (...) {

@@ -96,14 +96,25 @@ void add_bitmap(std::vector<Image>& images, unsigned width, unsigned height, uns
                 Bytes(sizeof dib + 4 * colors + (pixel_stride + mask_stride) * height)};
     memcpy(frame.payload.data(), &dib, sizeof dib);
     auto* output = frame.payload.data() + sizeof dib;
-    // Keep the Macintosh white-at-zero palette and pixel indices together.
-    // Only the separate opacity plane is inverted for the ICO AND mask.
+    // Use the Windows black-at-zero ordering for monochrome XOR pixels.
+    // The Macintosh opacity plane separately becomes an inverted AND mask.
+    unsigned black = 0;
+    unsigned darkest = 766;
+    const bool reverse_mono = depth == 1 &&
+                              (!palette || (palette_size == 2 && palette[0] + palette[1] + palette[2] >
+                                                                palette[3] + palette[4] + palette[5]));
     for (unsigned index = 0; index < colors; ++index) {
         unsigned char rgb[3]{};
+        const unsigned source = reverse_mono ? index ^ 1 : index;
         if (!palette)
-            finder_icon_palette_rgb(depth, index, rgb);
-        else if (index < palette_size)
-            memcpy(rgb, palette + index * 3, sizeof rgb);
+            finder_icon_palette_rgb(depth, source, rgb);
+        else if (source < palette_size)
+            memcpy(rgb, palette + source * 3, sizeof rgb);
+        unsigned brightness = unsigned(rgb[0]) + rgb[1] + rgb[2];
+        if (brightness < darkest) {
+            darkest = brightness;
+            black = index;
+        }
         output[index * 4] = rgb[2];
         output[index * 4 + 1] = rgb[1];
         output[index * 4 + 2] = rgb[0];
@@ -118,6 +129,9 @@ void add_bitmap(std::vector<Image>& images, unsigned width, unsigned height, uns
         unsigned row = height - 1 - y;
         auto* image_row = output + y * pixel_stride;
         memcpy(image_row, pixels + row * source_stride, source_stride);
+        if (reverse_mono)
+            for (size_t byte = 0; byte < source_stride; ++byte)
+                image_row[byte] ^= 0xff;
         for (unsigned x = 0; x < width; ++x) {
             bool opaque = !mask || (mask[row * source_mask_stride + x / 8] & (0x80 >> (x % 8)));
             if (depth == 32) {
@@ -127,9 +141,15 @@ void add_bitmap(std::vector<Image>& images, unsigned width, unsigned height, uns
             }
             if (!opaque) {
                 and_bits[y * mask_stride + x / 8] |= 0x80 >> (x % 8);
-                // Clear the BGRA/BGR value under a fully transparent pixel.
+                // An AND-mask bit of 1 preserves the background only when
+                // the corresponding XOR color is black.
                 if (depth >= 24)
                     memset(image_row + x * (depth / 8), 0, depth / 8);
+                else {
+                    unsigned shift = 8 - depth - (x * depth % 8);
+                    auto& indices = image_row[x * depth / 8];
+                    indices = (indices & ~(((1u << depth) - 1) << shift)) | (black << shift);
+                }
             }
         }
     }
@@ -253,10 +273,21 @@ void add_icns(std::vector<Image>& images, const Bytes& bytes)
     });
 }
 
-void add_mac_resources(std::vector<Image>& images, const MacFile& application, int id)
+void add_mac_resources(std::vector<Image>& images, const MacFile& application, int id,
+                       const std::function<Bytes(uint32_t, int, size_t)>& read_compressed)
 {
-    add_icns(images, mac_resource(application, code("icns"), id));
-    add_classic(images, [&](uint32_t type) { return type ? mac_resource(application, type, id) : Bytes{}; });
+    auto read = [&](uint32_t type) -> Bytes {
+        if (!type)
+            return {};
+        auto bytes = mac_resource(application, type, id);
+        if (bytes.size() >= 18 && be32(bytes.data()) == 0xa89f6572) {
+            const size_t size = be32(bytes.data() + 8);
+            return size && size <= FINDER_ICON_FILE_LIMIT ? read_compressed(type, id, size) : Bytes{};
+        }
+        return bytes;
+    };
+    add_icns(images, read(code("icns")));
+    add_classic(images, read);
 }
 
 BOOL CALLBACK capture_group(HMODULE module, LPCWSTR, LPWSTR name, LONG_PTR data)
@@ -290,16 +321,17 @@ BOOL CALLBACK capture_group(HMODULE module, LPCWSTR, LPWSTR name, LONG_PTR data)
 }
 }
 
-bool save_application_icon(const MacFile& application, const fs::path& path)
+bool save_application_icon(const MacFile& application, const fs::path& path,
+                           const std::function<Bytes(uint32_t, int, size_t)>& read_compressed)
 {
     std::vector<Image> images;
     if (application.flags & 0x400)
-        add_mac_resources(images, application, -16455);
+        add_mac_resources(images, application, -16455, read_compressed);
     int id = 0;
     if (images.empty() &&
         finder_icon_resource_id(application.fork.data(), application.fork.size(), application.creator,
                                 application.type, &id))
-        add_mac_resources(images, application, id);
+        add_mac_resources(images, application, id, read_compressed);
     return save_mac_icons(images, path);
 }
 

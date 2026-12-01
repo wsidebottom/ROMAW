@@ -335,7 +335,7 @@ char* ROMlib_finder_alias_host_name(const char* name, size_t length)
     return ROMlib_newunixfrommac((char*)name, length);
 }
 
-static OSErr finder_alias_spec(char* path, int16_t volume, uint32_t parent, const char* name, FSSpec* spec)
+static OSErr finder_item_spec(char* path, int16_t volume, uint32_t parent, const char* name, FSSpec* spec)
 {
     if (path)
         return ROMlib_host_fsspec(path, spec);
@@ -345,6 +345,38 @@ static OSErr finder_alias_spec(char* path, int16_t volume, uint32_t parent, cons
     return FSMakeFSSpec(volume, parent, storage, spec);
 }
 
+size_t ROMlib_finder_read_resource(char* path, int16_t volume, uint32_t parent, const char* name,
+                                    uint32_t type, int16_t id, void* bytes, size_t capacity)
+{
+    FSSpec spec;
+    if (finder_item_spec(path, volume, parent, name, &spec))
+        return 0;
+    INTEGER saved_map = CurMap, saved_error = ResErr;
+    BOOLEAN saved_load = ResLoad;
+    size_t size = 0;
+    SetResLoad(FALSE);
+    INTEGER file = FSpOpenResFile(&spec, fsRdPerm);
+    if (file != -1) {
+        Handle resource = Get1Resource(type, id);
+        if (resource) {
+            Size length = SizeResource(resource);
+            if (length > 0 && (size_t)length <= capacity) {
+                LoadResource(resource);
+                if (ResError() == noErr && STARH(resource) && GetHandleSize(resource) == length) {
+                    memcpy(bytes, STARH(resource), length);
+                    size = length;
+                }
+            }
+            ReleaseResource(resource);
+        }
+        CloseResFile(file);
+    }
+    CurMap = saved_map;
+    ResLoad = saved_load;
+    ResErr = saved_error;
+    return size;
+}
+
 int16_t ROMlib_finder_alias_target(char* path, int16_t volume, uint32_t parent, const char* name,
                                    char** host_target, int16_t* target_volume, FinderImageEntry* target)
 {
@@ -352,7 +384,7 @@ int16_t ROMlib_finder_alias_target(char* path, int16_t volume, uint32_t parent, 
     Boolean directory, aliased;
     *host_target = NULL;
     *target_volume = 0;
-    OSErr error = finder_alias_spec(path, volume, parent, name, &spec);
+    OSErr error = finder_item_spec(path, volume, parent, name, &spec);
     if (!error)
         error = ResolveAliasFile(&spec, FALSE, &directory, &aliased);
     if (error || !aliased)
@@ -376,10 +408,10 @@ int16_t ROMlib_finder_make_alias(char* path, char* destination, int16_t volume, 
                                  const char* name, const char* alias_name)
 {
     FSSpec source, file;
-    OSErr error = finder_alias_spec(path, volume, parent, name, &source);
+    OSErr error = finder_item_spec(path, volume, parent, name, &source);
     if (error)
         return error;
-    error = finder_alias_spec(destination, volume, parent, alias_name, &file);
+    error = finder_item_spec(destination, volume, parent, alias_name, &file);
     if (error != fnfErr)
         return error ? error : dupFNErr;
     HIDDEN_AliasHandle alias;

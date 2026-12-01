@@ -145,7 +145,8 @@ A2(PUBLIC, LONGINT, ROMlib_SizeResource, Handle, res, BOOLEAN, usehandle)
                 goto not_compressed_after_all;
             }
             else {
-                if (l[2] != CLC(COMPRESSED_FLAGS)) {
+                /* Type 9 shares the size field with the type-8 header. */
+                if (l[2] != CLC(COMPRESSED_FLAGS) && l[2] != CLC(0x00120901)) {
                     ROMlib_setreserr(CantDecompress);
                     return -1;
                 }
