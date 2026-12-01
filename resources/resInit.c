@@ -44,7 +44,7 @@
 #if defined(_WIN32)
 typedef struct {
     size_t budget;
-    INTEGER strike_id;
+    int strike_id;
 } windows_font_install;
 
 static int install_windows_font(const unsigned char* name, const void* face, void* context)
@@ -102,9 +102,9 @@ static int install_windows_font(const unsigned char* name, const void* face, voi
         free(bytes);
         if (!resource)
             goto rollback;
-        while (install->strike_id < -16384 && C_Get1Resource(TICK("NFNT"), install->strike_id))
+        while (install->strike_id >= -32768 && C_Get1Resource(TICK("NFNT"), install->strike_id))
             --install->strike_id;
-        if (install->strike_id >= -16384) {
+        if (install->strike_id < -32768) {
             DisposHandle(resource);
             goto rollback;
         }
@@ -144,7 +144,7 @@ static void install_windows_fonts(void)
     LONGINT available = FreeMemSys();
     if (!ROMlib_win_fonts_enabled || available <= 0)
         return;
-    windows_font_install install = {(size_t)available / 3, -32767};
+    windows_font_install install = {(size_t)available / 3, -16385};
     C_UseResFile(CW(SysMap));
     C_SetResLoad(FALSE);
     ROMlib_win_font_families(install_windows_font, &install);
