@@ -25,6 +25,7 @@ extern void ROMlib_layer_set(void*);
 extern void* ROMlib_layer_parent(WindowPtr);
 extern WindowPtr ROMlib_layer_children(void*);
 extern WindowPtr ROMlib_layer_front(void*);
+extern OSErr ROMlib_layer_each_window(WindowPeek, WindowPeek, void*, uint32, uint32);
 extern BOOLEAN ROMlib_layer_p(WindowPtr);
 extern OSErr ROMlib_new_desktop_layer_owner(HIDDEN_Ptr*);
 extern OSErr ROMlib_legacy_desktop_layer_owner(RgnHandle);

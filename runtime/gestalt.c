@@ -256,7 +256,7 @@ PRIVATE gestaltentry_t gtable[] = {
 #endif
     {
         gestaltMachineIcon,
-        UNKNOWN,
+        -16482, /* Macintosh icon family in system/resources/system/artwork.r. */
     },
     {
         gestaltROMSize,

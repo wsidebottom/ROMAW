@@ -8,7 +8,8 @@
 
   Functions: ROMlib_desktop_window_at, ROMlib_dispose_float_layer, ROMlib_get_window_state,
              ROMlib_layer_application, ROMlib_layer_children,
-             ROMlib_layer_current, ROMlib_layer_find, ROMlib_layer_front, ROMlib_layer_p, ROMlib_layer_parent,
+             ROMlib_layer_current, ROMlib_layer_each_window, ROMlib_layer_find, ROMlib_layer_front, ROMlib_layer_p,
+             ROMlib_layer_parent,
              ROMlib_layer_root, ROMlib_layer_set, ROMlib_layer_swap, ROMlib_layers_reset,
              ROMlib_legacy_desktop_layer_owner, ROMlib_new_desktop_layer_owner, ROMlib_new_float_layer,
              ROMlib_set_window_state, ROMlib_window_first_all,
@@ -194,6 +195,49 @@ PUBLIC WindowPtr ROMlib_layer_front(void* layer)
             return (WindowPtr)w;
     }
     return NULL;
+}
+
+PUBLIC OSErr ROMlib_layer_each_window(WindowPeek start, WindowPeek stop, void* parent, uint32 action, uint32 data)
+{
+    /* System 7 Layer Manager WindowAction is a Pascal (window, parent, data) -> OSErr. */
+    enum { skip_children = 700, action_template = (5 << 3) | (5 << 6) | (4 << 9) | 2 };
+    WindowPeek first = (WindowPeek)(intptr_t)-1;
+
+    if (!action || !ensure_layers())
+        return paramErr;
+    sync_current();
+    if (!parent)
+        parent = !start || start == first ? current_layer : ROMlib_layer_parent((WindowPtr)start);
+    if (parent ? !ROMlib_layer_p(parent) : start != (WindowPeek)root_layer)
+        return paramErr;
+    if (start == first)
+        start = (WindowPeek)ROMlib_layer_children(parent);
+    if (!stop)
+        stop = parent;
+    else if (stop == first)
+        stop = NULL;
+
+    while (start || parent) {
+        if (!start) {
+            if (parent == stop)
+                break;
+            start = WINDOW_NEXT_WINDOW((WindowPeek)parent);
+            parent = ROMlib_layer_parent(parent);
+            continue;
+        }
+        if (start == stop)
+            break;
+        OSErr status = CToPascalCall(SYN68K_TO_US(action), action_template, start, parent, data);
+        if (status && status != skip_children)
+            return status;
+        if (status != skip_children && ROMlib_layer_p((WindowPtr)start)) {
+            parent = start;
+            start = (WindowPeek)ROMlib_layer_children(parent);
+        }
+        else
+            start = WINDOW_NEXT_WINDOW(start);
+    }
+    return noErr;
 }
 
 PUBLIC void* ROMlib_layer_find(Point point)

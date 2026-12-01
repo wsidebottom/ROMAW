@@ -1171,10 +1171,25 @@ STUB(LayerDispatch)
     syn68k_addr_t retaddr = POPADDR();
     uint32 state, window, size;
     switch ((int8)EM_D0) {
+    case -1: /* GetRootLayer */
+        WRITEUL(EM_A7, US_TO_SYN68K_CHECK0(ROMlib_layer_root()));
+        break;
     case -7: { /* GetParent, including a guest Layer Manager patch's tail call. */
         window = POPUL();
         const void* parent = ROMlib_layer_parent(SYN68K_TO_US_CHECK0(window));
         WRITEUL(EM_A7, US_TO_SYN68K_CHECK0(parent));
+        break;
+    }
+    case -8: { /* EachWindow */
+        const uint32 data = POPUL();
+        const uint32 action = POPUL();
+        const uint32 parent = POPUL();
+        const uint32 stop = POPUL();
+        const uint32 start = POPUL();
+        WindowPeek start_window = start == UINT32_MAX ? (WindowPeek)(intptr_t)-1 : SYN68K_TO_US_CHECK0(start);
+        WindowPeek stop_window = stop == UINT32_MAX ? (WindowPeek)(intptr_t)-1 : SYN68K_TO_US_CHECK0(stop);
+        WRITEUW(EM_A7,
+                ROMlib_layer_each_window(start_window, stop_window, SYN68K_TO_US_CHECK0(parent), action, data));
         break;
     }
     case 2: /* IsLayer */
