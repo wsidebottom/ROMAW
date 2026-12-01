@@ -216,8 +216,8 @@ int main(int argc, char** argv)
                                     "[APPL.OTHR]\nPrintingHack=0\nScreenLocation=2,3\n");
     expect_script("retired-flags.ini", "Defaults", "Options={};\nNoClock=1;\n");
     expect_script("retired-flags.ini", "APPL.TEST",
-                  "Options={};\nVersion(0x0):0x0{NoClock=1;};\nNoWarn32=1;\n");
-    expect_script("retired-flags.ini", "APPL.OTHR", "Options={};\n");
+                  "Version(0x0):0x0{NoClock=1;};\nOptions={};\nNoWarn32=1;\n");
+    assert(!config_prefs_open("retired-flags.ini", "APPL.OTHR"));
     assert(!config_prefs_validate_line("ScreenSize=wide,tall"));
     assert(!config_prefs_validate_line("SysZone=999999999999999999999m"));
     write_text("launch.ini", "[APPL.TEST]\nSystemVersion=7.1.1\nSysZone=2m\n"

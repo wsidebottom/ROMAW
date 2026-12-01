@@ -881,9 +881,6 @@ static const char* const flag_keys[] = {
     "BlitAtTrapEnd", "BlitInOSEvent", "BlitOften", "CloseIsQuit", "Debug", "DirectDiskAccess",
     "DisposHandleHack", "FlushOften", "NoClock", "NoPrefPanel", "NoSuspend", "NoWarn32", "PretendAlias",
     "PretendEdition", "PretendHelp", "PretendScript", "RectScreen", "Refresh", "StripAddress", "TextDisableHack"};
-static const char* const retired_flags[] = {
-    "Accelerated", "DirtyVariant", "NoLower", "PretendSound", "PrintingHack", "SoundOff"};
-
 static const char* const boolean_keys[] = {"StickyMenus", "ForwardDelete", "AutoRefresh", "SubstituteFonts"};
 
 static int key_in(const char* key, size_t n, const char* const* table, size_t count)
@@ -940,8 +937,6 @@ static int natural_key(const char* line, size_t n, size_t* equals, size_t* key_l
         return 8;
     if (KEY_IN(line, k, flag_keys))
         return 3;
-    if (KEY_IN(line, k, retired_flags))
-        return 9;
     if (k == 7 && !strncasecmp(line, "Options", k))
         return 5;
     if (k == 10 && !strncasecmp(line, "Rule", 4)) {
@@ -979,8 +974,6 @@ int config_prefs_validate_line(const char* line)
 {
     size_t length = strlen(line), equals, key;
     int kind = natural_key(line, length, &equals, &key);
-    if (kind == 9)
-        return 0;
     if (!kind) {
         const char* e = strchr(line, '=');
         if (!e)
@@ -1157,7 +1150,7 @@ static int config_key(const char* line, size_t length)
         return 1; /* Drop the retired setting when saving older profiles. */
     int kind = natural_key(line, length, &equals, &key);
     /* The legacy panel cannot edit Gestalt or SysEnvirons overrides. */
-    return kind && kind != 6 && kind != 9 && !matches_key(line, length, "SysEnvironsProcessor", &equals);
+    return kind && kind != 6 && !matches_key(line, length, "SysEnvironsProcessor", &equals);
 }
 
 static int app_config_key(const char* line, size_t length, int fat)
@@ -1195,15 +1188,6 @@ FILE* config_prefs_open(const char* path, const char* section)
         else if (active) {
             size_t e, k;
             int kind = natural_key(line, n, &e, &k);
-            if (kind == 9) {
-                /* Older sections reset inheritance at their first flag, even
-                   if that flag no longer affects the runtime. */
-                if (!flags++)
-                    fputs("Options={};\n", script);
-                format = 1;
-                offset = next;
-                continue;
-            }
             if (kind) {
                 const char* value = line + e + 1;
                 size_t v = n - e - 1;
@@ -1269,7 +1253,7 @@ static int write_settings(FILE* output, const char* settings, size_t length, int
         size_t n = end - offset, e, k;
         int kind = mode >= 2 ? app_config_key(line, n, mode == 3)
                  : mode ? natural_key(line, n, &e, &k) : ini_key(line, n);
-        if (kind == 9 || (n && !kind && !(n >= 2 && line[0] == '/' && line[1] == '/')))
+        if (n && !kind && !(n >= 2 && line[0] == '/' && line[1] == '/'))
             return 0;
         if (mode == 1 && kind && n - e - 1 == 1 && line[e + 1] == '0' && (KEY_IN(line, k, default_zero_keys))) {
             offset = next;

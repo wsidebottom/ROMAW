@@ -358,8 +358,8 @@ run -syszone 8m -applzone 16m "APP"
         foreach ($case in @(
                 @{Version = '0x860'; Flags = '0xc000000'; Settings = "[Defaults]`nSystemVersion=8.6.0`nCloseIsQuit=1`nNoSuspend=1`n" },
                 @{Version = '0x910'; Flags = '0'; Settings = "[Defaults]`nSystemVersion=8.6.0`nCloseIsQuit=1`nNoSuspend=1`n`n[APPL.PPRB]`nSystemVersion=9.1.0`nOptions=0`n" },
-                @{Version = '0x860'; Flags = '0'; Settings = "[Defaults]`nSystemVersion=8.6.0`nCloseIsQuit=1`n`n[APPL.PPRB]`nSoundOff=1`n" },
-                @{Version = '0x860'; Flags = '0x10400000'; Settings = "[Defaults]`nSystemVersion=8.6.0`nCloseIsQuit=1`n`n[APPL.PPRB]`nDirtyVariant=1`nRule000000=Version(0x0):0x0{RectScreen=1;};`nNoPrefPanel=1`n" }
+                @{Version = '0x860'; Flags = '0xc000000'; Settings = "[Defaults]`nSystemVersion=8.6.0`nCloseIsQuit=1`n`n[APPL.PPRB]`nSoundOff=1`n" },
+                @{Version = '0x860'; Flags = '0x400000'; Settings = "[Defaults]`nSystemVersion=8.6.0`nCloseIsQuit=1`n`n[APPL.PPRB]`nDirtyVariant=1`nRule000000=Version(0x0):0x0{RectScreen=1;};`nNoPrefPanel=1`n" }
             )) {
             [IO.File]::WriteAllText($privatePrefs, $hostSettings + $case.Settings)
             $commands = @'
