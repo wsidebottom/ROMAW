@@ -37,6 +37,8 @@
 
 #define MAXTABLES 12
 
+static BOOLEAN font_manager_initialized;
+
 PRIVATE void reset_myfmi(void)
 {
     ROMlib_myfmi.family = -1;
@@ -46,13 +48,12 @@ PRIVATE void reset_myfmi(void)
 
 P0(PUBLIC pascal trap, void, InitFonts) /* IMI-222 */
 {
-    static BOOLEAN beenhere = FALSE;
     THz saveZone;
 
 #if defined(CYGWIN32)
     ROMlib_win_font_set_directory(ROMlib_startdir);
 #endif
-    if (!beenhere) {
+    if (!font_manager_initialized) {
         saveZone = TheZone;
         HIDDEN_RAW_SET(TheZone_H, SysZone);
         SetResLoad(TRUE);
@@ -65,7 +66,7 @@ P0(PUBLIC pascal trap, void, InitFonts) /* IMI-222 */
         HIDDEN_RAW_SET(WidthListHand_H, RM(NewHandle(MAXTABLES * sizeof(HIDDEN_Handle))));
         memset(STARH(MR(WidthListHand)), 0, MAXTABLES * sizeof(HIDDEN_Handle));
         HIDDEN_RAW_SET(TheZone_H, saveZone);
-        beenhere = TRUE;
+        font_manager_initialized = TRUE;
     }
     ApFontID = CW(Cx(SPFont) + 1);
     SysFontSiz = CWC(12);
@@ -112,8 +113,10 @@ PUBLIC void ROMlib_shutdown_font_manager(void)
 
 PUBLIC void ROMlib_forget_font_resource(Handle resource)
 {
+    if (!resource || !font_manager_initialized)
+        return;
     Handle list = MR(WidthListHand);
-    if (!resource || !list || !STARH(list))
+    if (!list || !STARH(list))
         return;
     boolean_t referenced = PPR(ROMlib_fmo.fontHandle) == resource || (Handle)MR(LastFOND) == resource;
     HIDDEN_Handle* entries = (HIDDEN_Handle*)STARH(list);
