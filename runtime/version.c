@@ -79,7 +79,8 @@ void ROMlib_update_system_vers(Handle h, INTEGER id)
     version[6] = short_length;
     const size_t long_offset = 7 + short_length;
     const int long_length = id == 1 ? snprintf((char*)version + long_offset + 1, sizeof(version) - long_offset - 1,
-                                               "%u.%u.%u \xa9 ARDI 1986-00", major, minor, revision)
+                                               "%u.%u.%u ROMAW v" ROMAW_RELEASE_VERSION " " ROMAW_GIT_COMMIT, major, minor,
+                                               revision)
                                     : snprintf((char*)version + long_offset + 1, sizeof(version) - long_offset - 1,
                                                "System %u.%u Version %u.%u.%u", major, minor, major, minor, revision);
     version[long_offset] = long_length;
