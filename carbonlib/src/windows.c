@@ -3630,8 +3630,22 @@ int ROMlib_carbon_window_owners(uint32_t window, int change, uint32_t* owners, u
     return window_info_record(&ref, property_set, window, address, status);
 }
 
+static int window_title_lossy_pascal(uint32_t string, Byte* text, uint32_t encoding)
+{
+    uint32_t length;
+    if (!cfp_call("CFStringGetLength", &string, 1, &length))
+        return 0;
+    _Alignas(8) uint32_t used = 0;
+    const uint32_t args[] = {string, 0, length, encoding, '?', 0, US_TO_SYN68K(text + 1), 255, US_TO_SYN68K(&used)};
+    uint32_t converted;
+    if (!cfp_call("CFStringGetBytes", args, NELEM(args), &converted) || CL(used) > 255)
+        return 0;
+    text[0] = (Byte)CL(used);
+    return converted || !length;
+}
+
 static int window_title(const ROMlib_carbon_reference* ref, enum carbon_property_operation operation, int alternate,
-                        ROMlib_carbon_ppc_frame* call)
+                        ROMlib_carbon_ppc_frame* call, bool allow_lossy)
 {
     const uint32_t window = call->words[0], argument = call->words[1];
     const int get = operation == property_title_get;
@@ -3686,8 +3700,9 @@ static int window_title(const ROMlib_carbon_reference* ref, enum carbon_property
         const int converted = cfp_private(ref, 0x3374c, encode, 2, &encoding);
         if (!converted || encoding == UINT32_MAX) {
             void* object = converted ? ROMlib_carbon_guest_memory(string, 1, 0) : NULL;
-            if (!object ||
-                !ROMlib_carbon_cf_string_pascal(object, text, sizeof text, ROMlib_cfstring_system_encoding()))
+            const uint32_t system_encoding = ROMlib_cfstring_system_encoding();
+            if ((!object || !ROMlib_carbon_cf_string_pascal(object, text, sizeof text, system_encoding)) &&
+                !(allow_lossy && window_title_lossy_pascal(string, text, system_encoding)))
                 return cfp_private(ref, 0xb6330, &string, 1, NULL) && converted &&
                        window_result(call, window_title_conversion_error);
         }
@@ -4002,7 +4017,8 @@ enum {
     window_scope_field = 14,
     window_latent_reasons_field = 15,
     window_class_cached = 8,
-    window_utility_class = 8
+    window_utility_class = 8,
+    window_sheet_class = 11
 };
 
 static int class_mask(const ROMlib_carbon_reference* ref, uint32_t window_class, uint32_t* mask)
@@ -4591,7 +4607,7 @@ int ROMlib_carbon_create_new_window(ROMlib_carbon_ppc_frame* call)
     uint32_t resource;
     if (!cfp_private(&ref, 0xb1fb0, special, NELEM(special), &resource))
         return 0;
-    if (resource)
+    if (resource && window_class != window_sheet_class)
         return ROMlib_carbon_invoke_frame(ref.function, call);
 
     _Alignas(8) uint32_t adjusted = CL(call->words[1]);
@@ -4601,8 +4617,29 @@ int ROMlib_carbon_create_new_window(ROMlib_carbon_ppc_frame* call)
     const uint32_t attributes = CL(adjusted);
     const uint32_t create[] = {window_class, attributes, bounds, output};
     const uint32_t create_utility[] = {attributes, bounds, output};
-    uint32_t status, window;
-    if (!(window_class == window_utility_class
+    uint32_t status = noErr, window;
+    if (window_class == window_sheet_class) {
+        _Alignas(8) uint16_t procedure = 0;
+        const uint32_t classify[] = {window_class, attributes, UINT32_MAX, US_TO_SYN68K(&procedure)};
+        uint32_t valid_procedure;
+        if (!cfp_private(&ref, 0x33e0c, classify, NELEM(classify), &valid_procedure))
+            return 0;
+        if (!valid_procedure)
+            return window_result(call, -5601);
+        const uint32_t strings = cfp_toc(&ref, (uint32_t)-0x204);
+        if (!strings)
+            return 0;
+        ROMlib_carbon_ppc_frame classic = *call;
+        const uint32_t args[] = {0, bounds, strings + 0x1d, 0, (int16_t)CW(procedure), UINT32_MAX, attributes & 1, 0};
+        memcpy(classic.words, args, sizeof args);
+        if (!ROMlib_carbon_call_toolbox_vector(0x1714, 0x379ff0, 0, &classic, &window))
+            return 0;
+        if (!window)
+            return window_result(call, memFullErr);
+        if (!cfp_write(output, window))
+            return 0;
+    }
+    else if (!(window_class == window_utility_class
               ? cfp_private(&ref, 0xde04, create_utility, NELEM(create_utility), &status)
               : cfp_private(&ref, 0xea80, create, NELEM(create), &status)))
         return 0;
@@ -4769,13 +4806,6 @@ static int window_collection_restore_title(const ROMlib_carbon_reference* ref, u
     }
 
     const uint32_t read[] = {collection, window_collection_tag, item, 0, bytes};
-    if (item == TICK("ustr")) {
-        const uint32_t set[] = {window, bytes, size / sizeof(uint16_t)};
-        const int applied = cfp_private(ref, 0xb6048, read, NELEM(read), status) &&
-                            (*status || cfp_private(ref, 0xb6300, set, NELEM(set), NULL));
-        const int freed = cfp_private(ref, 0xb21a8, &bytes, 1, NULL);
-        return applied && freed;
-    }
     const uint32_t create[] = {0, bytes, size / sizeof(uint16_t)};
     uint32_t string = 0;
     const int read_ok = cfp_private(ref, 0xb6048, read, NELEM(read), status);
@@ -4790,8 +4820,10 @@ static int window_collection_restore_title(const ROMlib_carbon_reference* ref, u
         return 1;
     }
 
-    const uint32_t set[] = {window, string};
-    const int applied = cfp_private(ref, 0xb3a80, set, NELEM(set), status);
+    ROMlib_carbon_ppc_frame set = {.words = {window, string}};
+    const int applied = window_title(ref, property_title_set, false, &set, true);
+    if (applied)
+        *status = set.words[0];
     const int released = cfp_private(ref, 0xb6330, &string, 1, NULL);
     return applied && released;
 }
@@ -4894,7 +4926,14 @@ int ROMlib_carbon_create_window_from_collection(ROMlib_carbon_ppc_frame* call)
         _Alignas(8) uint32_t created = 0;
         const uint32_t create[] = {window_class, attributes, bounds, US_TO_SYN68K(&created)};
         const uint32_t create_utility[] = {CL(adjusted), bounds, create[3]};
-        if (!(window_class == window_utility_class
+        if (window_class == window_sheet_class) {
+            ROMlib_carbon_ppc_frame sheet = *call;
+            memcpy(sheet.words, create, sizeof create);
+            if (!ROMlib_carbon_create_new_window(&sheet))
+                return 0;
+            status = sheet.words[0];
+        }
+        else if (!(window_class == window_utility_class
                   ? cfp_private(&ref, 0xde04, create_utility, NELEM(create_utility), &status)
                   : cfp_private(&ref, 0xb2aa8, create, NELEM(create), &status)))
             return 0;
@@ -6389,7 +6428,7 @@ static int dispatch_property(const char* name, uint32_t offset, enum carbon_prop
     if (!ROMlib_carbon_reference_function("CarbonLib", name, &ref))
         return 0;
     if ((operation == property_title_get || operation == property_title_set) && window_property_layout(&ref, offset))
-        return window_title(&ref, operation, argument, call);
+        return window_title(&ref, operation, argument, call, false);
     if (!window_property_profile(&ref, offset, control))
         return ROMlib_carbon_invoke_frame(ref.function, call);
     if (control) {
