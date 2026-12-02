@@ -340,6 +340,7 @@ static void integer_destination(unsigned width)
 static void floating_destination(unsigned precision)
 {
     floatx80 source = {native_fpu->source.high, native_fpu->source.low};
+    native_fpu->signaling = floatx80_is_signaling_nan(source);
     FPUdivision range = fpu_calculate(source, source, 0, precision);
     floatx80 intermediate = range.status == 0x1000 ? range.result : source;
     native_fpu->status = range.status;

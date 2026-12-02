@@ -299,6 +299,25 @@ static void signaling_destination_ea_callback(void)
     sample_index = change_source = enables = 0;
 }
 
+static void signaling_converted_destinations(void)
+{
+    const unsigned inputs[] = {POSITIVE_SIGNALING_NAN_SAMPLE, ZERO_J_SIGNALING_NAN_SAMPLE};
+    for (unsigned i = 0; i < sizeof inputs / sizeof *inputs; ++i) {
+        sample_index = inputs[i];
+        for (unsigned mode = 0; mode < 16; ++mode)
+            for (unsigned enabled = 0; enabled < 2; ++enabled) {
+                enables = enabled ? 0x4000 : 0;
+                compare_destination(0, 0x6400, mode, !enabled);
+                for (fault_call = 0; fault_call <= 4; ++fault_call) {
+                    compare_destination(24, 0x6400, mode, !enabled);
+                    compare_destination(24, 0x7400, mode, !enabled);
+                }
+                fault_call = 0;
+            }
+    }
+    sample_index = enables = 0;
+}
+
 int main(int argc, char** argv)
 {
     assert(argc == 1 || argc == 3);
@@ -311,6 +330,7 @@ int main(int argc, char** argv)
         nonfinite_destinations();
         signaling_extended_destinations();
         signaling_destination_ea_callback();
+        signaling_converted_destinations();
         assert(syn68k_aot_hit_count() == 3u * (unsigned)atoi(argv[2]));
         assert(syn68k_native_compile_count() == 3u * (unsigned)!atoi(argv[2]));
         syn68k_x64_mapped_clear();
@@ -320,6 +340,7 @@ int main(int argc, char** argv)
     nonfinite_destinations();
     signaling_extended_destinations();
     signaling_destination_ea_callback();
+    signaling_converted_destinations();
     for (sample_index = 0; sample_index < 3; ++sample_index)
         for (unsigned mode = 0; mode < 16; ++mode)
             for (unsigned ea = 16; ea < 64; ++ea)

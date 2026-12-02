@@ -3058,7 +3058,7 @@ static int run_fpu_packet(uint32 pc, unsigned opcode, Syn68kMMU040Memory* memory
                                       .original_null = packet.original_null,
                                       .source = packet.arithmetic.source,
                                       .unsupported = packet.arithmetic.unsupported,
-                                      .signaling = packet.arithmetic.signaling,
+                                      .signaling = packet.exit == FPU_EXIT_CAPTURED ? packet.arithmetic.signaling : 0,
                                       .source_tag = packet.arithmetic.source_tag,
                                       .access = packet.memory.access,
                                       .has_entry = 1,

@@ -150,7 +150,7 @@ static void fpu_result_guard(emitter* out, unsigned failures[], unsigned* count,
     failures[(*count)++] = jump(out, 0x85);
     fpu_packet(out, 0x0fb6, 0, offsetof(FPUInvocation, arithmetic.flags), 0);
     byte(out, 0xa9);
-    word32(out, arithmetic ? ~0x25u : ~0x20u);
+    word32(out, arithmetic ? ~0x25u : ~0x21u);
     failures[(*count)++] = jump(out, 0x85);
     if (arithmetic) {
         FP_BYTES(out, 0xa8, 1);
@@ -175,11 +175,39 @@ static void fpu_result_guard(emitter* out, unsigned failures[], unsigned* count,
         failures[(*count)++] = jump(out, 0x85);
         patch(out, no_divzero, out->size);
     }
+    else {
+        FP_BYTES(out, 0xa8, 1);
+        unsigned no_invalid = jump(out, 0x84);
+        fpu_packet(out, 0x83, 7, offsetof(FPUInvocation, arithmetic.signaling), 0);
+        byte(out, 0);
+        failures[(*count)++] = jump(out, 0x84);
+        fpu_cpu(out, 0xf7, 0, offsetof(CPUState, fpu.fpcr));
+        word32(out, 0x4000);
+        failures[(*count)++] = jump(out, 0x85);
+        patch(out, no_invalid, out->size);
+    }
     FP_BYTES(out, 0xa8, 0x20);
     unsigned exact = jump(out, 0x84);
     fpu_cpu(out, 0xf7, 0, offsetof(CPUState, fpu.fpcr));
     word32(out, 0x200);
     failures[(*count)++] = jump(out, 0x85);
+    patch(out, exact, out->size);
+}
+
+/* Return the FPSR status/accrual bits in EAX after a guarded conversion. */
+static void fpu_conversion_status(emitter* out)
+{
+    FP_BYTES(out, 0x85, 0xc0);
+    unsigned exact = jump(out, 0x84);
+    FP_BYTES(out, 0xa8, 1);
+    unsigned inexact = jump(out, 0x84);
+    byte(out, 0xb8);
+    word32(out, 0x4080);
+    unsigned done = fpu_jump(out);
+    patch(out, inexact, out->size);
+    byte(out, 0xb8);
+    word32(out, 0x208);
+    patch(out, done, out->size);
     patch(out, exact, out->size);
 }
 
@@ -332,19 +360,23 @@ static unsigned fpu_data_register_destination(emitter* out, unsigned opcode, uin
     byte(out, 0x66);
     fpu_packet(out, 0x89, 0, offsetof(FPUInvocation, arithmetic.source.high), 0);
     fpu_packet(out, 0x89, 2, offsetof(FPUInvocation, arithmetic.source.low), 1);
+    fpu_packet(out, 0x83, 7, offsetof(FPUInvocation, operation), 0);
+    byte(out, NATIVE040_TO_F32);
+    unsigned floating = jump(out, 0x84);
     fpu_normal_guard(out, failures, count, 0);
+    unsigned valid_source = fpu_jump(out);
+    patch(out, floating, out->size);
+    fpu_normal_guard(out, failures, count, 1);
+    patch(out, valid_source, out->size);
     fpu_call_root(out, UINT32_MAX, failures, count);
     fpu_result_guard(out, failures, count, 0);
+    fpu_conversion_status(out);
 
     // Move-out updates status/accrued flags without changing floating CCs.
     fpu_cpu(out, 0x8b, 2, offsetof(CPUState, fpu.fpsr));
     FP_BYTES(out, 0x81, 0xe2);
     word32(out, 0xffff00ff);
-    FP_BYTES(out, 0x85, 0xc0);
-    unsigned exact = jump(out, 0x84);
-    FP_BYTES(out, 0x81, 0xca);
-    word32(out, 0x208);
-    patch(out, exact, out->size);
+    FP_BYTES(out, 0x09, 0xc2);
     fpu_cpu(out, 0x89, 2, offsetof(CPUState, fpu.fpsr));
     fpu_cpu(out, 0xc7, 0, offsetof(CPUState, fpu.fpiar));
     word32(out, pc);
@@ -570,9 +602,17 @@ static unsigned fpu_mapped_destination(emitter* out, unsigned ea, uint32 pc, uns
     fpu_packet(out, 0x83, 7, offsetof(FPUInvocation, ea.size), 0);
     byte(out, 12);
     unsigned extended_source = jump(out, 0x84);
+    fpu_packet(out, 0x83, 7, offsetof(FPUInvocation, operation), 0);
+    byte(out, NATIVE040_TO_F32);
+    unsigned single_source = jump(out, 0x84);
+    fpu_packet(out, 0x83, 7, offsetof(FPUInvocation, operation), 0);
+    byte(out, NATIVE040_TO_F64);
+    unsigned double_source = jump(out, 0x84);
     fpu_normal_guard(out, failures, count, 0);
     unsigned valid_source = fpu_jump(out);
     patch(out, extended_source, out->size);
+    patch(out, single_source, out->size);
+    patch(out, double_source, out->size);
     fpu_normal_guard(out, failures, count, 1);
     patch(out, valid_source, out->size);
     fpu_rounding(out, 1);
@@ -597,6 +637,7 @@ static unsigned fpu_mapped_destination(emitter* out, unsigned ea, uint32 pc, uns
     unsigned raw_extended = jump(out, 0x84);
     fpu_call_root(out, UINT32_MAX, failures, count);
     fpu_result_guard(out, failures, count, 0);
+    fpu_conversion_status(out);
     unsigned converted = fpu_jump(out);
     patch(out, raw_extended, out->size);
     fpu_packet(out, 0x0fb7, 0, offsetof(FPUInvocation, arithmetic.source.high), 0);
@@ -624,15 +665,7 @@ static unsigned fpu_mapped_destination(emitter* out, unsigned ea, uint32 pc, uns
     fpu_cpu(out, 0x8b, 2, offsetof(CPUState, fpu.fpsr));
     FP_BYTES(out, 0x81, 0xe2);
     word32(out, 0xffff00ff);
-    FP_BYTES(out, 0x85, 0xc0);
-    unsigned exact = jump(out, 0x84);
-    FP_BYTES(out, 0x83, 0xf8, 0x20);
-    unsigned extended_flags = jump(out, 0x85);
-    byte(out, 0xb8);
-    word32(out, 0x208);
-    patch(out, extended_flags, out->size);
     FP_BYTES(out, 0x09, 0xc2);
-    patch(out, exact, out->size);
     fpu_cpu(out, 0x89, 2, offsetof(CPUState, fpu.fpsr));
     fpu_packet(out, 0x89, 2, offsetof(FPUInvocation, exception.replay_fpsr), 0);
     fpu_mapped_preflight(out, failures, count);
