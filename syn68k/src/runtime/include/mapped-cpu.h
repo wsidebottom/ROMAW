@@ -135,8 +135,9 @@ typedef struct {
    retired scalar final store with one WB1/WB2 slot. The guest handler
    must complete that slot before RTE; it is never silently replayed by the CPU.
    RTE frame reads restart at the current privileged SP without repeating
-   completed throwaway frames. RTE reads after a throwaway return to user mode
-   remain unsupported. An FPU move-out can retire its final scalar store
+   completed throwaway frames. A format-7 fault after selecting the user stack
+   preserves the live user SR and SP. Following handler RTE, a new user-mode
+   fetch of the original RTE takes vector 8. An FPU move-out can retire its final scalar store
    or its final two longwords, including unaligned stores, using WB1/WB2/WB3
    while retaining FPU/EA results without changing CCRs. FScc likewise retires
    its completed condition/EA state with one pending byte store. A partial ATC

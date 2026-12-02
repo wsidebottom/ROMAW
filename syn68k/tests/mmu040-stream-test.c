@@ -5355,6 +5355,10 @@ static void rte_user_progress_guards(void)
             put32(physical(cpu_state.vbr + 8), 0x10040);
             code_word(0x10040, 0x4e73);
             code_word(0x10000, 0x4e73);
+            supervisor = 0;
+            put32(pte(0x10000), 0x8001);
+            code_word(0x10000, 0x4e73);
+            supervisor = 1;
             code_word(frame, master ? 0x1015 : 0x0015);
             put32(physical(frame + 2), 0x10080);
             code_word(frame + 6, 0x1000);
@@ -5373,6 +5377,13 @@ static void rte_user_progress_guards(void)
             assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
             assert(run.reason == SYN68K_MAPPED_BUDGET && cpu.pc == 0x10000 && EM_A7 == next &&
                    status() == (master ? 0x1015 : 0x0015));
+            /* A retry needs a continuation to bypass the opcode-entry privilege
+               test. Format 7 delivery alone grants no such privilege. */
+            unsigned user_sr = status(), saved_reads = reads;
+            assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+            assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.step.vector == 8 && !run.step.format &&
+                   run.step.exception_pc == 0x10000 && EM_A7 == next && status() == user_sr);
+            assert(reads == saved_reads + 1);
             ++cases;
         }
     fail_physical = UINT32_MAX;
