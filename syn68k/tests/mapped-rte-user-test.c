@@ -13,6 +13,21 @@ int __wrap_syn68k_integer_step_decoded(uint32 pc, unsigned op, Syn68kMMU040Memor
     assert(op != 0x4e73 || !require_native_rte);
     return __real_syn68k_integer_step_decoded(pc, op, bus, step);
 }
+static uint32_t invalidate_ssw = UINT32_MAX, invalidate_pte, invalidate_page;
+
+static int invalidate_after_ssw(void* opaque, uint32_t address, unsigned char* bytes, unsigned size,
+                                uint32_t attributes, unsigned fc)
+{
+    int ok = operand_read(opaque, address, bytes, size, attributes, fc);
+    if (ok && address == invalidate_ssw) {
+        assert(size == 2 && fc == 1);
+        put32(invalidate_pte, 0);
+        syn68k_mmu040_flush(&mmu, 0, invalidate_page, 0, 1);
+        invalidate_ssw = UINT32_MAX;
+    }
+    return ok;
+}
+
 static unsigned header_faults(void)
 {
     const struct {
@@ -27,8 +42,6 @@ static unsigned header_faults(void)
                 for (unsigned field = 0; field < sizeof fields / sizeof *fields; ++field)
                     for (unsigned bus = 0; bus < 2; ++bus)
                         for (unsigned ccr = 0; ccr < 32; ++ccr) {
-                            if (fields[field].internal && !bus)
-                                continue; // The SSW is read from the same page before the internal EA.
                             memory.native = NULL;
                             memory.cache = NULL;
                             memory.aligned_transfers = 1;
@@ -40,13 +53,19 @@ static unsigned header_faults(void)
                             supervisor = 0;
                             put32(pte(0x10000), 0xc001);
                             put32(pte(0x20000), 0x10019);
-                            put32(pte(boundary), bus ? 0x14019 : 0);
+                            put32(pte(boundary), bus || fields[field].internal ? 0x14019 : 0);
                             unsigned fault_pte = pte(boundary), watch = physical(next);
                             code_word(next, (ccr + 1) & 31);
                             put32(physical(next + 2), 0x10080);
                             code_word(next + 6, 0x7008);
                             put32(physical(next + 8), 0x12345678);
                             code_word(next + 12, fields[field].internal ? 0x1000 : 0);
+                            if (fields[field].internal && !bus) {
+                                invalidate_ssw = physical(next + 12);
+                                invalidate_pte = fault_pte;
+                                invalidate_page = boundary;
+                                memory.read = invalidate_after_ssw;
+                            }
                             unsigned char original[14];
                             for (unsigned i = 0; i < 14; ++i)
                                 original[i] = ram[physical(next + i)];
@@ -78,6 +97,8 @@ static unsigned header_faults(void)
                             Syn68kMappedRun run;
                             Syn68kMappedDelivery delivery;
                             assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+                            assert(invalidate_ssw == UINT32_MAX);
+                            memory.read = operand_read;
                             if (fields[field].internal && bus) {
                                 assert(run.reason == SYN68K_MAPPED_HALTED && cpu.halted == SYN68K_HALT_DOUBLE_FAULT &&
                                        run.step.rte_internal_fault && !run.step.restartable_read && !run.completed);
