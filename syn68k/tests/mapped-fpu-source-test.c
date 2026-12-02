@@ -128,6 +128,8 @@ static int source_read(void* opaque, uint32_t address, unsigned char* bytes, uns
     if (ok && mutate_control && address == (mutate_control == 1 ? start + 2 : 0x6000)) {
         if (mutate_control == 3)
             cpu_state.sr ^= 0x2000;
+        else if (mutate_control == 4)
+            cpu_state.fpu.fpcr ^= 0x4000;
         else {
             cpu_state.fpu.fpcr = mutate_control == 1 ? 0x30 : 0x230;
             cpu_state.fpu.null_state = 1;
@@ -338,7 +340,7 @@ static void compare_source(unsigned ea, unsigned command, unsigned mode, unsigne
         assert(!captures);
     if (source_kind && !fault_call && !unsupported && (ea >= 16 && ea <= 60) &&
         ((command >> 10 & 7) == 1 || (command >> 10 & 7) == 2 || (command >> 10 & 7) == 5))
-        assert(captures == (source_kind == 2 || enable_snan));
+        assert(captures == (source_kind == 2 || enable_snan != (mutate_control == 4)));
     assert(!syn68k_native_checkpoint());
     ++cases;
 }
@@ -369,6 +371,20 @@ static void signaling_sources(void)
                     for (unsigned op = 0; op < sizeof operations / sizeof *operations; ++op)
                         compare_source(24, 0x4000 | formats[format] << 10 | operations[op], 1, 0);
     source_kind = paging = through_cpu = page8k = enable_snan = 0;
+}
+
+static void signaling_source_callback(void)
+{
+    const unsigned formats[] = {1, 2, 5};
+    const unsigned operations[] = {0, 0x22, 0x38, 0x3a};
+    source_kind = 1;
+    mutate_control = 4;
+    for (through_cpu = 0; through_cpu < 2; ++through_cpu)
+        for (enable_snan = 0; enable_snan < 2; ++enable_snan)
+            for (unsigned format = 0; format < sizeof formats / sizeof *formats; ++format)
+                for (unsigned op = 0; op < sizeof operations / sizeof *operations; ++op)
+                    compare_source(24, 0x4000 | formats[format] << 10 | operations[op], 1, 0);
+    source_kind = through_cpu = enable_snan = mutate_control = 0;
 }
 
 static void live_sources(void)
@@ -413,6 +429,7 @@ int MAPPED_FPU_SOURCE_TEST_ENTRY(int argc, char** argv)
         live_sources();
         divide_zero_sources();
         signaling_sources();
+        signaling_source_callback();
         reserved_register_sources();
         assert(syn68k_aot_hit_count() == 9u * (unsigned)atoi(argv[2]));
         assert(syn68k_native_compile_count() == 9u * (unsigned)!atoi(argv[2]));
@@ -423,6 +440,7 @@ int MAPPED_FPU_SOURCE_TEST_ENTRY(int argc, char** argv)
     reserved_register_sources();
     divide_zero_sources();
     signaling_sources();
+    signaling_source_callback();
     for (mutate_control = 1; mutate_control <= 2; ++mutate_control)
         for (unsigned mode = 0; mode < 16; ++mode)
             compare_source(24, 0x4804, mode, 0);
