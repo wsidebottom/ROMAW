@@ -16,8 +16,9 @@ int __wrap_syn68k_integer_step_decoded(uint32 pc, unsigned op, Syn68kMMU040Memor
 static unsigned header_faults(void)
 {
     const struct {
-        unsigned offset, size, partial;
-    } fields[] = {{0, 2, 0}, {2, 4, 0}, {6, 2, 0}, {12, 2, 0}, {2, 4, 2}};
+        unsigned offset, size, partial, internal;
+    } fields[] = {{0, 2, 0, 0}, {2, 4, 0, 0}, {6, 2, 0, 0}, {12, 2, 0, 0},
+                  {2, 4, 2, 0}, {8, 4, 0, 1}, {8, 4, 2, 1}};
 
     unsigned passed = 0;
     for (unsigned config = 0; config < 4; ++config)
@@ -26,6 +27,8 @@ static unsigned header_faults(void)
                 for (unsigned field = 0; field < sizeof fields / sizeof *fields; ++field)
                     for (unsigned bus = 0; bus < 2; ++bus)
                         for (unsigned ccr = 0; ccr < 32; ++ccr) {
+                            if (fields[field].internal && !bus)
+                                continue; // The SSW is read from the same page before the internal EA.
                             memory.native = NULL;
                             memory.cache = NULL;
                             memory.aligned_transfers = 1;
@@ -43,7 +46,7 @@ static unsigned header_faults(void)
                             put32(physical(next + 2), 0x10080);
                             code_word(next + 6, 0x7008);
                             put32(physical(next + 8), 0x12345678);
-                            code_word(next + 12, 0);
+                            code_word(next + 12, fields[field].internal ? 0x1000 : 0);
                             unsigned char original[14];
                             for (unsigned i = 0; i < 14; ++i)
                                 original[i] = ram[physical(next + i)];
@@ -75,6 +78,20 @@ static unsigned header_faults(void)
                             Syn68kMappedRun run;
                             Syn68kMappedDelivery delivery;
                             assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+                            if (fields[field].internal && bus) {
+                                assert(run.reason == SYN68K_MAPPED_HALTED && cpu.halted == SYN68K_HALT_DOUBLE_FAULT &&
+                                       run.step.rte_internal_fault && !run.step.restartable_read && !run.completed);
+                                assert(EM_A7 == next && status() == prefix_sr && cpu_state.isp == first + 8);
+                                assert(run.step.access.request == next + fields[field].offset &&
+                                       run.step.access.completed == fields[field].partial &&
+                                       run.step.access.logical == boundary && run.step.access.fc == 1);
+                                assert(!memcmp(&fpu, &cpu_state.fpu, sizeof fpu));
+                                unsigned previous_reads = reads;
+                                assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+                                assert(run.reason == SYN68K_MAPPED_HALTED && reads == previous_reads);
+                                ++passed;
+                                continue;
+                            }
                             assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.step.vector == 2 &&
                                    run.step.restartable_read == 1 && !run.step.cache_restart);
                             assert(cpu.pc == 0x10000 && EM_A7 == next && status() == prefix_sr &&
