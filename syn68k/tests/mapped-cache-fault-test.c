@@ -550,6 +550,51 @@ static void malformed(unsigned mode)
     }
 }
 
+static unsigned injected_locked_line;
+
+static int inject_locked_line_after_prefix(void* opaque, uint32_t address, const unsigned char* bytes, unsigned size,
+                                           uint32_t attributes, unsigned fc)
+{
+    int ok = failing_push(opaque, address, bytes, size, attributes, fc);
+    if (ok && address == 0x904f && fc == 5) {
+        Syn68kCache040Line* victim = line(0x9050, 15, 0);
+        memcpy(victim->bytes, ram + 0x9050, 16);
+        ++injected_locked_line;
+        armed = 1;
+    }
+    return ok;
+}
+
+static void compound_locked_push(unsigned mode)
+{
+    Syn68kMappedCPU cpu = setup(mode);
+    prepare(mode);
+    memory.write = inject_locked_line_after_prefix;
+    mmu.dtt[0] = 0xc040;
+    cpu_state.cacr = 0x80000000;
+    EM_A0 = 0x904f;
+    EM_D0 = 0x11223344;
+    EM_D1 = 0xaabbccdd;
+    put(0x904f, 4, EM_D0);
+    put(0x8000, 2, 0x0ed0); /* CAS.L D0,D1,(A0). */
+    put(0x8002, 2, 0x0040);
+    injected_locked_line = armed = 0;
+    failing_address = 0x9050;
+    Syn68kMappedRun run;
+    assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+    assert(injected_locked_line == 1 && run.reason == SYN68K_MAPPED_EXCEPTION && run.step.vector == 2 &&
+           run.step.access.request == 0x904f && run.step.access.logical == 0x9050 && run.step.access.completed == 1 &&
+           run.step.store_state == 1 && run.step.store_locked && run.step.access.cache.fault == CACHE040_PUSH_FAULT &&
+           run.step.access.cache.cycle.locked && ram[0x904f] == 0xaa);
+    CPUState before = cpu_state;
+    unsigned old_reads = data_reads, old_writes = push_writes;
+    Syn68kMappedDelivery delivery;
+    assert(syn68k_mapped_exception_enter(&cpu, &run.step, 0, &delivery));
+    assert(delivery.reason == SYN68K_DELIVERY_UNSUPPORTED && cpu.pc == 0x8000);
+    assert(!memcmp(&before, &cpu_state, sizeof before) && data_reads == old_reads && push_writes == old_writes);
+    ++cases;
+}
+
 int main(int argc, char** argv)
 {
     assert(argc == 1 || argc == 2);
@@ -557,6 +602,7 @@ int main(int argc, char** argv)
     uint64_t compiled = syn68k_native_compile_count(), hits = syn68k_aot_hit_count();
     for (unsigned mode = 0; mode < 3; ++mode) {
         rte_push(mode);
+        compound_locked_push(mode);
         maintenance(mode);
         read_faults(mode, 0, 0);
         read_faults(mode, 0, 1);
