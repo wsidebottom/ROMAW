@@ -236,7 +236,7 @@ EOF
 
       "$cc" -std=gnu17 -g -O0 -Isyn68k/obj/src/include -Isyn68k/src/include \
         syn68k/tests/moves-test.c syn68k/obj/src/runtime/libsyn68k.a \
-        -o syn68k/obj/tests/moves-test.exe
+        -Wl,--wrap=trap_direct -o syn68k/obj/tests/moves-test.exe
       syn68k/obj/tests/moves-test.exe 0
       syn68k/obj/tests/moves-test.exe 1
 
@@ -485,6 +485,13 @@ EOF
       SYN68K_AOT_CACHE=$(wslpath -m "$fixture/flat-rte")
       "$fixture/flat-rte-test.exe" 1 1
       "$fixture/flat-rte-test.exe" 1 2
+      mkdir "$fixture/flat-moves"
+      "$cc" -std=gnu17 -g -O2 -Isyn68k/obj/src/include -Isyn68k/src/include \
+        syn68k/tests/moves-test.c syn68k/obj/src/runtime/libsyn68k.a \
+        -Wl,--wrap=trap_direct -o "$fixture/flat-moves-test.exe"
+      SYN68K_AOT_CACHE=$(wslpath -m "$fixture/flat-moves")
+      "$fixture/flat-moves-test.exe" 1 1
+      "$fixture/flat-moves-test.exe" 1 2
       mkdir "$fixture/flat-movec"
       "$cc" -std=gnu17 -g -O2 -Isyn68k/obj/src/include -Isyn68k/src/include \
         syn68k/tests/control-register-test.c syn68k/obj/src/runtime/libsyn68k.a \

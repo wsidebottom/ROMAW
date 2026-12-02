@@ -25,6 +25,14 @@
 static uint32 pc = 0x1000, fault_address;
 static uint16 original_sr;
 static unsigned trapped;
+static int require_native_moves;
+extern syn68k_addr_t __real_trap_direct(uint32 vector, syn68k_addr_t address, uint32 argument);
+
+syn68k_addr_t __wrap_trap_direct(uint32 vector, syn68k_addr_t address, uint32 argument)
+{
+    assert(!require_native_moves || vector != 4 || address != pc || (READUW(pc) & 0xff00) != 0x0e00);
+    return __real_trap_direct(vector, address, argument);
+}
 
 static syn68k_addr_t handler(syn68k_addr_t address, void* argument)
 {
@@ -297,12 +305,22 @@ int main(int argc, char** argv)
     int native = argc > 1 && atoi(argv[1]);
     initialize_68k_emulator(NULL, native, vectors, 0);
     native = syn68k_native_code_enabled();
+    require_native_moves = native;
+    unsigned aot_run = argc > 2 ? atoi(argv[2]) : 0;
+    uint64 emits_before = syn68k_native_compile_count(), hits_before = syn68k_aot_hit_count();
     for (unsigned i = 2; i < 64; ++i)
         trap_install_handler(i, handler, (void*)(uintptr_t)i);
     privilege();
     unsigned count = transfers();
     faults();
     printf("%u MOVES register/EA/CCR/function-code transfers passed (%s).\n", count, native ? "native" : "interpreter");
+    if (aot_run) {
+        uint64 emits = syn68k_native_compile_count() - emits_before;
+        uint64 hits = syn68k_aot_hit_count() - hits_before;
+        assert(native && (aot_run == 1 ? emits > 0 : emits == 0 && hits > 0));
+        printf("Flat MOVES native entries emitted=%llu hits=%llu.\n", (unsigned long long)emits,
+               (unsigned long long)hits);
+    }
     VirtualFree(memory, 0, MEM_RELEASE);
     return 0;
 }
