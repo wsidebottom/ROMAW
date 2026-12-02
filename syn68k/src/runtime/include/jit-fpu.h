@@ -811,9 +811,8 @@ static void fpu_mapped_source(emitter* out, unsigned ea, unsigned failures[], un
     patch(out, ready, out->size);
     fpu_constant(out, offsetof(FPUInvocation, exit), FPU_EXIT_CAPTURED, 0);
     const unsigned tags[] = {offsetof(FPUInvocation, arithmetic.unsupported),
-                             offsetof(FPUInvocation, arithmetic.signaling),
                              offsetof(FPUInvocation, arithmetic.source_tag)};
-    for (unsigned i = 0; i < 3; ++i) {
+    for (unsigned i = 0; i < sizeof tags / sizeof *tags; ++i) {
         fpu_packet(out, 0x83, 7, tags[i], 0);
         byte(out, 0);
         failures[(*count)++] = jump(out, 0x85);

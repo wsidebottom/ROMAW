@@ -27,7 +27,7 @@ int fpu_source_command_fixture(void);
 
 static unsigned forbid_ea;
 static unsigned native_active, captures, command_exits, fault_call, source_kind, native_bus, through_cpu;
-static unsigned zero_source;
+static unsigned zero_source, enable_snan;
 static Syn68kMMU040Native native_memory;
 static unsigned paging, page8k, bank, direct_ram, warm, crossing, invalid_page;
 static unsigned reenter, callbacks, indexed_extension;
@@ -159,6 +159,8 @@ static void setup(unsigned ea, unsigned command, unsigned mode)
     memory.read = source_read;
     cpu_state.sr = mode & 1 ? 0x2000 : 0;
     cpu_state.fpu.fpcr = ((mode & 3) << 4) | (((mode >> 2) & 3) << 6);
+    if (enable_snan)
+        cpu_state.fpu.fpcr |= 0x4000;
     cpu_state.fpu.fpcr |= enables;
     cpu_state.fpu.null_state = mode & 1;
     for (unsigned i = 0; i < 8; ++i) {
@@ -336,7 +338,7 @@ static void compare_source(unsigned ea, unsigned command, unsigned mode, unsigne
         assert(!captures);
     if (source_kind && !fault_call && !unsupported && (ea >= 16 && ea <= 60) &&
         ((command >> 10 & 7) == 1 || (command >> 10 & 7) == 2 || (command >> 10 & 7) == 5))
-        assert(captures == 1);
+        assert(captures == (source_kind == 2 || enable_snan));
     assert(!syn68k_native_checkpoint());
     ++cases;
 }
@@ -353,6 +355,20 @@ static void divide_zero_sources(void)
                     for (unsigned mode = 0; mode < 16; ++mode)
                         compare_source(24, 0x4000 | formats[format] << 10 | operations[op], mode, 0);
     zero_source = paging = through_cpu = page8k = 0;
+}
+
+static void signaling_sources(void)
+{
+    const unsigned formats[] = {1, 2, 5};
+    const unsigned operations[] = {0, 4, 0x22, 0x38, 0x3a};
+    source_kind = paging = 1;
+    for (through_cpu = 0; through_cpu < 2; ++through_cpu)
+        for (page8k = 0; page8k < 2; ++page8k)
+            for (enable_snan = 0; enable_snan < 2; ++enable_snan)
+                for (unsigned format = 0; format < sizeof formats / sizeof *formats; ++format)
+                    for (unsigned op = 0; op < sizeof operations / sizeof *operations; ++op)
+                        compare_source(24, 0x4000 | formats[format] << 10 | operations[op], 1, 0);
+    source_kind = paging = through_cpu = page8k = enable_snan = 0;
 }
 
 static void live_sources(void)
@@ -396,6 +412,7 @@ int MAPPED_FPU_SOURCE_TEST_ENTRY(int argc, char** argv)
     if (argc == 3) {
         live_sources();
         divide_zero_sources();
+        signaling_sources();
         reserved_register_sources();
         assert(syn68k_aot_hit_count() == 9u * (unsigned)atoi(argv[2]));
         assert(syn68k_native_compile_count() == 9u * (unsigned)!atoi(argv[2]));
@@ -405,6 +422,7 @@ int MAPPED_FPU_SOURCE_TEST_ENTRY(int argc, char** argv)
     }
     reserved_register_sources();
     divide_zero_sources();
+    signaling_sources();
     for (mutate_control = 1; mutate_control <= 2; ++mutate_control)
         for (unsigned mode = 0; mode < 16; ++mode)
             compare_source(24, 0x4804, mode, 0);
