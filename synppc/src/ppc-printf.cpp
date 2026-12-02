@@ -32,6 +32,8 @@ struct formatter {
     ROMlib_ppc_memory_fn memory;
     void* opaque;
     unsigned slot;
+    uint64_t cursor = 0;
+    bool indirect = false;
 
     formatter(ROMlib_ppc_registers& regs, ROMlib_ppc_memory_fn fn, void* p, unsigned first)
         : r(regs), memory(fn), opaque(p), slot(first)
@@ -50,15 +52,20 @@ struct formatter {
 
     uint32_t word()
     {
-        if (slot < 8)
+        if (!indirect && slot < 8)
             return r.gpr[3 + slot++];
-        const unsigned char* p = (const unsigned char*)span((uint64_t)r.gpr[1] + 24 + (uint64_t)slot++ * 4, 4, false);
+        const uint64_t address = indirect ? cursor : (uint64_t)r.gpr[1] + 24 + (uint64_t)slot++ * 4;
+        const unsigned char* p = (const unsigned char*)span(address, 4, false);
+        if (indirect)
+            cursor += 4;
         return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
     }
 
     uint64_t wide()
     {
-        if (slot & 1)
+        if (indirect)
+            cursor = (cursor + 7) & ~UINT64_C(7);
+        else if (slot & 1)
             ++slot;
         uint64_t high = word();
         return (high << 32) | word();
@@ -111,14 +118,17 @@ struct formatter {
 };
 }
 
-extern "C" int ROMlib_ppc_format(ROMlib_ppc_registers* regs, ROMlib_ppc_memory_fn memory, void* opaque, int bounded,
-                                 char* error, size_t error_size)
+static int ppc_format(ROMlib_ppc_registers* regs, ROMlib_ppc_memory_fn memory, void* opaque, bool bounded,
+                      bool indirect, char* error, size_t error_size)
 {
     if (!regs || !memory || !error || !error_size)
         return 0;
     error[0] = 0;
     try {
         formatter f(*regs, memory, opaque, bounded ? 3 : 2);
+        f.indirect = indirect;
+        if (indirect)
+            f.cursor = regs->gpr[5];
         const uint32_t destination = regs->gpr[3], capacity = bounded ? regs->gpr[4] : UINT32_MAX;
         std::string format = f.string(regs->gpr[bounded ? 5 : 4]), out;
         for (size_t i = 0; i < format.size();) {
@@ -240,4 +250,16 @@ extern "C" int ROMlib_ppc_format(ROMlib_ppc_registers* regs, ROMlib_ppc_memory_f
     }
     regs->gpr[3] = UINT32_MAX;
     return 0;
+}
+
+extern "C" int ROMlib_ppc_format(ROMlib_ppc_registers* regs, ROMlib_ppc_memory_fn memory, void* opaque, int bounded,
+                                 char* error, size_t error_size)
+{
+    return ppc_format(regs, memory, opaque, bounded != 0, false, error, error_size);
+}
+
+extern "C" int ROMlib_ppc_vformat(ROMlib_ppc_registers* regs, ROMlib_ppc_memory_fn memory, void* opaque,
+                                  char* error, size_t error_size)
+{
+    return ppc_format(regs, memory, opaque, false, true, error, error_size);
 }

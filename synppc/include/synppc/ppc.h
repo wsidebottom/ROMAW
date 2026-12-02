@@ -177,6 +177,7 @@ uint32_t ROMlib_pef_term(ROMlib_pef_image*);
 /* Opcode 6, service 0, returns from the current emulated invocation.
    Nonzero services dispatch through the supplied callback and return via LR. */
 int ROMlib_ppc_format(ROMlib_ppc_registers*, ROMlib_ppc_memory_fn, void*, int, char*, size_t);
+int ROMlib_ppc_vformat(ROMlib_ppc_registers*, ROMlib_ppc_memory_fn, void*, char*, size_t);
 int ROMlib_ppc_execute(ROMlib_ppc_registers*, ROMlib_ppc_environment*);
 /* Suspend the host stack on the same OS thread, preserving the invocation's
    interpreter/JIT, reservation and floating-environment bookkeeping. */

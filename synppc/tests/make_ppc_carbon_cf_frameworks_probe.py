@@ -146,7 +146,7 @@ class FrameworksProbe(ValuesProbe):
             extra_names=("CFGetTypeID", "CFBooleanGetValue", "CFNumberGetValue"),
             data_imports=data_imports,
         )
-        self.p.imports.extend(("StdCLib", name, 2) for name in ("qsort", "bsearch"))
+        self.p.imports.extend(("StdCLib", name, 2) for name in ("qsort", "bsearch", "strcpy"))
         self.p.imports.extend(("StdCLib", name, 2) for name in ("__setjmp", "longjmp"))
         self.p.reserve_parameter_words(17)
         self.p.routines = [
@@ -1294,6 +1294,16 @@ class FrameworksProbe(ValuesProbe):
         self.p.expect(0, "StdCLib bsearch returns null when the key is absent")
         self.call("bsearch", [0, 0, 0, 8, 0])
         self.p.expect(0, "StdCLib bsearch skips the comparator for an empty range")
+
+        source = self.raw(b"abc\x00")
+        destination = self.raw(b"----GUAR")
+        self.call("strcpy", [destination, source])
+        self.p.emit(0x389E0000 | destination[1])
+        self.p.equal("StdCLib strcpy returns its guest destination")
+        self.p.emit(0x807E0000 | destination[1])
+        self.p.expect(0x61626300, "StdCLib strcpy copies the bytes and trailing null")
+        self.p.emit(0x807E0000 | (destination[1] + 4))
+        self.p.expect(0x47554152, "StdCLib strcpy preserves bytes after the trailing null")
 
         jump = self.raw(bytes([0xA5]) * 0xF8)
         if self.cursor & 7:

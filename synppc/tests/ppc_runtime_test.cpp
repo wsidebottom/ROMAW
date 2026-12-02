@@ -99,6 +99,17 @@ static void test_format()
     r.gpr[6] = 0;
     assert(ROMlib_ppc_format(&r, map, NULL, 0, error, sizeof error));
     assert(!strcmp((char*)memory + 0x400, "9.5"));
+
+    strcpy((char*)memory + 0x100, "%d %.1f %s");
+    word(0x504, (uint32_t)-7);
+    word(0x508, 0x40230000);
+    word(0x50c, 0);
+    word(0x510, 0x180);
+    r.gpr[3] = 0x400;
+    r.gpr[4] = 0x100;
+    r.gpr[5] = 0x504;
+    assert(ROMlib_ppc_vformat(&r, map, NULL, error, sizeof error));
+    assert(!strcmp((char*)memory + 0x400, "-7 9.5 Hi") && r.gpr[3] == 9);
     strcpy((char*)memory + 0x100, "%s");
     r.gpr[3] = 0x400;
     r.gpr[4] = 0x100;

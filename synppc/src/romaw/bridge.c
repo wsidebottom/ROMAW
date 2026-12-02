@@ -4000,7 +4000,9 @@ PRIVATE int ppc_special_function(const char* library, const char* name, int ppc)
         ROMlib_speech_signature(name, NULL))
         return 1;
     if (!strcmp(library, "StdCLib"))
-        return !strcmp(name, "sprintf") || !strcmp(name, "snprintf") || !strcmp(name, "malloc") ||
+        return !strcmp(name, "sprintf") || !strcmp(name, "snprintf") || !strcmp(name, "vsprintf") ||
+               !strcmp(name, "strcpy") ||
+               !strcmp(name, "malloc") ||
                !strcmp(name, "calloc") || !strcmp(name, "realloc") || !strcmp(name, "free") ||
                !strcmp(name, "__setjmp") || !strcmp(name, "longjmp");
     if (ppc && (!strcmp(library, "ThreadsLib") || !strcmp(library, "CarbonLib") || !strcmp(library, "InterfaceLib")))
@@ -4107,6 +4109,11 @@ PRIVATE int ppc_resolve(void* opaque, const char* library, const char* name, uns
             return found > 0;
         binding.function = !strcmp(name, "qsort") ? ROMlib_carbon_stdlib_qsort : ROMlib_carbon_stdlib_bsearch;
         binding.magic = ROMLIB_CARBON_PPC_FRAME;
+    }
+    if (!strcmp(library, "StdCLib") && !strcmp(name, "strcpy") && cfm_architecture(ctx) == kPowerPCArch) {
+        int found = ppc_external_symbol(ctx, library, name, symbol_class, address);
+        if (found)
+            return found > 0;
     }
     if (!strcmp(library, "StdCLib") && (!strcmp(name, "__setjmp") || !strcmp(name, "longjmp")) &&
         cfm_architecture(ctx) == kPowerPCArch) {
@@ -5317,6 +5324,27 @@ PRIVATE int ppc_service(void* opaque, uint32 id, ROMlib_ppc_registers* r)
     if (!strcmp(binding->name, "StdCLib:sprintf") || !strcmp(binding->name, "StdCLib:snprintf"))
         return ROMlib_ppc_format(r, ppc_memory, ctx, !strcmp(binding->name, "StdCLib:snprintf"), ctx->error,
                                  sizeof ctx->error);
+    if (!strcmp(binding->name, "StdCLib:strcpy")) {
+        const uint32 source = r->gpr[4], destination = r->gpr[3];
+        size_t length = 0;
+        const char* byte;
+        do {
+            if ((uint64)source + length > UINT32_MAX)
+                return 0;
+            byte = ppc_memory(ctx, source + (uint32)length, 1, 0);
+            if (!byte)
+                return 0;
+            ++length;
+        } while (*byte);
+        const void* input = ppc_memory(ctx, source, length, 0);
+        void* output = ppc_memory(ctx, destination, length, 1);
+        if (!input || !output)
+            return 0;
+        memmove(output, input, length);
+        return 1;
+    }
+    if (!strcmp(binding->name, "StdCLib:vsprintf"))
+        return ROMlib_ppc_vformat(r, ppc_memory, ctx, ctx->error, sizeof ctx->error);
     if (!strcmp(binding->name, "StdCLib:__setjmp"))
         return ppc_stdclib_jump(ctx, r, TRUE);
     if (!strcmp(binding->name, "StdCLib:longjmp"))
