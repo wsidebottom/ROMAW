@@ -187,6 +187,7 @@ int ROMlib_carbon_cf_date_frame(ROMlib_carbon_ppc_frame* call_frame);
 
 /* StdCLib sorting passes guest element addresses to a two-argument comparator. */
 int ROMlib_carbon_stdlib_qsort(ROMlib_carbon_ppc_frame* call_frame);
+int ROMlib_carbon_stdlib_bsearch(ROMlib_carbon_ppc_frame* call_frame);
 
 void ROMlib_carbon_sound_input_poll(void);
 void ROMlib_carbon_sound_input_reset(int testing);

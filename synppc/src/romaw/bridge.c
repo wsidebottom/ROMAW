@@ -4100,11 +4100,12 @@ PRIVATE int ppc_resolve(void* opaque, const char* library, const char* name, uns
         binding.function = ppc_ot_interface_unavailable;
         binding.magic = M2(4, 5, 4);
     }
-    if (!strcmp(library, "StdCLib") && !strcmp(name, "qsort") && cfm_architecture(ctx) == kPowerPCArch) {
+    if (!strcmp(library, "StdCLib") && (!strcmp(name, "qsort") || !strcmp(name, "bsearch")) &&
+        cfm_architecture(ctx) == kPowerPCArch) {
         int found = ppc_external_symbol(ctx, library, name, symbol_class, address);
         if (found)
             return found > 0;
-        binding.function = ROMlib_carbon_stdlib_qsort;
+        binding.function = !strcmp(name, "qsort") ? ROMlib_carbon_stdlib_qsort : ROMlib_carbon_stdlib_bsearch;
         binding.magic = ROMLIB_CARBON_PPC_FRAME;
     }
     if (!strcmp(library, "StdCLib") && (!strcmp(name, "__setjmp") || !strcmp(name, "longjmp")) &&

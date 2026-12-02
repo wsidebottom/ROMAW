@@ -171,3 +171,32 @@ int ROMlib_carbon_stdlib_qsort(ROMlib_carbon_ppc_frame* call_frame)
 {
     return sort_array(NULL, call_frame, 3, 0);
 }
+
+int ROMlib_carbon_stdlib_bsearch(ROMlib_carbon_ppc_frame* call_frame)
+{
+    const uint32 key = CFX_ARG(0), base = CFX_ARG(1), count = CFX_ARG(2);
+    const uint32 size = CFX_ARG(3), comparator = CFX_ARG(4);
+    if (!count)
+        return CFX_RESULT(0);
+    const uint64 extent = (uint64)count * size;
+    if (!size || !comparator || extent > UINT64_C(0x100000000) - base ||
+        !ROMlib_carbon_guest_memory(base, extent, 0))
+        return 0;
+
+    uint32 first = 0, last = count;
+    while (first < last) {
+        const uint32 middle = first + (last - first) / 2;
+        const uint32 element = base + (uint32)((uint64)middle * size);
+        const uint32 arguments[] = {key, element};
+        uint32 order;
+        if (!cfp_callback(comparator, arguments, NELEM(arguments), &order))
+            return 0;
+        if (!order)
+            return CFX_RESULT(element);
+        if ((int32)order < 0)
+            last = middle;
+        else
+            first = middle + 1;
+    }
+    return CFX_RESULT(0);
+}

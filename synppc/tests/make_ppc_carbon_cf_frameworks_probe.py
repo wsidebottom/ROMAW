@@ -146,7 +146,7 @@ class FrameworksProbe(ValuesProbe):
             extra_names=("CFGetTypeID", "CFBooleanGetValue", "CFNumberGetValue"),
             data_imports=data_imports,
         )
-        self.p.imports.append(("StdCLib", "qsort", 2))
+        self.p.imports.extend(("StdCLib", name, 2) for name in ("qsort", "bsearch"))
         self.p.imports.extend(("StdCLib", name, 2) for name in ("__setjmp", "longjmp"))
         self.p.reserve_parameter_words(17)
         self.p.routines = [
@@ -1283,6 +1283,17 @@ class FrameworksProbe(ValuesProbe):
             self.p.expect(tag, "StdCLib qsort moves complete records")
         self.p.emit(0x807E0000 | (records[1] + len(stdlib_records) * 8))
         self.p.expect(0x47554152, "StdCLib qsort preserves the trailing guard")
+
+        comparator = self.ptr(0x1F48)
+        key = self.raw(struct.pack(">i", 4))
+        missing_key = self.raw(struct.pack(">i", 3))
+        self.call("bsearch", [key, records, len(stdlib_records), 8, comparator])
+        self.p.emit(0x389E0000 | (records[1] + 3 * 8))
+        self.p.equal("StdCLib bsearch returns the original address of the matching record")
+        self.call("bsearch", [missing_key, records, len(stdlib_records), 8, comparator])
+        self.p.expect(0, "StdCLib bsearch returns null when the key is absent")
+        self.call("bsearch", [0, 0, 0, 8, 0])
+        self.p.expect(0, "StdCLib bsearch skips the comparator for an empty range")
 
         jump = self.raw(bytes([0xA5]) * 0xF8)
         if self.cursor & 7:
