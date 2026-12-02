@@ -17,11 +17,17 @@
 /* SPDX-License-Identifier: MIT */
 /* Real integer instruction stepping over disjoint code/data physical pages. */
 #include "syn68k_public.h"
+#include "ea.h"
 #include "integer.h"
+#include "jit-x64.h"
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
+#ifdef GENERATE_X64_CODE
+static int run_native;
+#endif
 static unsigned char ram[0x20000];
 static Syn68kMMU040 mmu;
 static unsigned cases, reads, writes, page_size, supervisor;
@@ -139,7 +145,15 @@ static void fixture(unsigned page8k, unsigned privileged)
 static Syn68kIntegerStep step(uint32_t pc, unsigned vector)
 {
     Syn68kIntegerStep result;
-    assert(syn68k_integer_step(pc, &memory, &result));
+#ifdef GENERATE_X64_CODE
+    if (run_native) {
+        Syn68kEAContext fetch = {.pc = pc, .memory = &memory};
+        unsigned opcode = syn68k_ea_fetch_memory(&fetch, pc, 2);
+        assert(!fetch.error && syn68k_x64_mapped_mmu(pc, opcode, &memory, &result) == 1);
+    }
+    else
+#endif
+        assert(syn68k_integer_step(pc, &memory, &result));
     if (result.vector != vector)
         fprintf(stderr, "pc=%08x vector=%u expected=%u\n", pc, result.vector, vector);
     assert(result.vector == vector && EM_A7 == 0x76543210);
@@ -215,7 +229,10 @@ static void immediates_and_faults(void)
                 EM_A0 = 0x20000 + page_size - 1;
                 operand(EM_A0, size, 6);
                 put32(pte(0x20000 + page_size), 0);
-                Syn68kIntegerStep result = step(0x10000, 2);
+                Syn68kIntegerStep result;
+            assert(syn68k_integer_step(0x10000, &memory, &result));
+            assert(result.vector == 2 && EM_A7 == 0x76543210);
+            ++cases;
                 assert(result.exception_pc == 0x10000 && result.format == 7);
                 assert(result.fault_address == 0x20000 + page_size);
                 assert(result.access.request == EM_A0 && result.access.size == size);
@@ -254,7 +271,10 @@ static void fetch_and_invalid(void)
             fixture(page8k, privileged);
             prepare(4, 0x10000);
             put32(pte(0x10000), 0);
-            Syn68kIntegerStep result = step(0x10000, 2);
+            Syn68kIntegerStep result;
+            assert(syn68k_integer_step(0x10000, &memory, &result));
+            assert(result.vector == 2 && EM_A7 == 0x76543210);
+            ++cases;
             assert(result.access.fc == (privileged ? 6 : 2));
             assert(result.access.request == 0x10000 && !result.access.completed);
             assert(EM_D0 == 7 && !reads && !writes);
@@ -359,11 +379,27 @@ static void addressing(void)
                 }
 }
 
-int main(void)
+int main(int argc, char** argv)
 {
+#ifdef GENERATE_X64_CODE
+    run_native = argc > 1;
+    uint64 emits_before = syn68k_native_compile_count(), hits_before = syn68k_aot_hit_count();
+#else
+    (void)argc;
+    (void)argv;
+#endif
     offsets();
     immediates_and_faults();
     fetch_and_invalid();
     addressing();
+#ifdef GENERATE_X64_CODE
+    if (run_native) {
+        uint64 emits = syn68k_native_compile_count() - emits_before;
+        uint64 hits = syn68k_aot_hit_count() - hits_before;
+        printf("Mapped multiply/divide entries emitted=%llu hits=%llu.\n", (unsigned long long)emits,
+               (unsigned long long)hits);
+        assert(atoi(argv[1]) ? emits == 0 && hits > 0 : emits > 0);
+    }
+#endif
     printf("%u mapped integer multiply/divide operand/fetch/fault cases passed.\n", cases);
 }

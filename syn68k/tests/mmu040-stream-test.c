@@ -4360,7 +4360,7 @@ static void forced_trace_streams(void)
                         Syn68kMappedRun run;
                         uint64 executions = syn68k_x64_executions;
                         assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
-                        if ((kind >= 17 && kind <= 19) || kind == 21)
+                        if (kind >= 17 && kind <= 21)
                             assert(syn68k_x64_executions == executions + !!native_execution);
                         unsigned traced = !!(entry & 2), saved_sr = status();
                         if (run.step.vector != vector)

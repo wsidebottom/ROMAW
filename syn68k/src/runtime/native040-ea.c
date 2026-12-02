@@ -56,6 +56,7 @@ __attribute__((used, noinline)) void native040_ea_body(void)
 #include "branch040.h"
 #include "locked040.h"
 #include "bounds040.h"
+#include "muldiv040.h"
 #define write_stack_long(context, value) syn68k_ea_write_memory(context, EM_A7, 4, value)
 #include "control-address040.h"
 #include "stack040.h"
@@ -82,6 +83,8 @@ __attribute__((used, noinline)) void native040_integer_ea_body(void)
         packet->step.next = branch_subroutine(packet->pc, packet->opcode, context, &packet->step);
     else if (locked040_opcode(packet->opcode))
         packet->step.next = native_locked_address(packet->pc, packet->opcode, context, &packet->step);
+    else if (muldiv040_opcode(packet->opcode))
+        packet->step.next = muldiv_address(packet->pc, packet->opcode, context, &packet->step);
     else if (bounds040_opcode(packet->opcode))
         packet->step.next = bounds_address(packet->pc, packet->opcode, context, &packet->step);
     else if (trapcc040_opcode(packet->opcode))
