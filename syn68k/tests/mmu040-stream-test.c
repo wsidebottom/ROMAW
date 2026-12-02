@@ -5516,7 +5516,9 @@ static void guest_locked_read_restarts(void)
                                 Syn68kMappedCPU cpu = {.pc = 0x10000, .memory = &memory, .native = native_execution};
                                 Syn68kMappedRun run;
                                 Syn68kMappedDelivery delivery;
+                                uint64 executions = syn68k_x64_executions;
                                 assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+                                assert(syn68k_x64_executions == executions + !!native_execution);
                                 assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.step.vector == 2 &&
                                        run.step.restartable_read && run.step.access.rmw && !run.step.access.writing &&
                                        run.step.access.request == fault && run.step.access.size == size &&
@@ -5627,7 +5629,9 @@ static void guest_locked_writebacks(void)
                                             Syn68kMappedCPU cpu = {
                                                 .pc = 0x10000, .memory = &memory, .native = native_execution};
                                             Syn68kMappedRun run;
+                                            uint64 executions = syn68k_x64_executions;
                                             assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+                                            assert(syn68k_x64_executions == executions + !!native_execution);
                                             unsigned next = 0x10000 + (kind >= 4 ? 6 : kind ? 4 : 2);
                                             assert(run.reason ==
                                                        (traced ? SYN68K_MAPPED_EXCEPTION : SYN68K_MAPPED_BUDGET) &&
