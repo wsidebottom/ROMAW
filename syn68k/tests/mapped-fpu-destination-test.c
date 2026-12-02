@@ -259,6 +259,19 @@ static void nonfinite_destinations(void)
         }
     }
 }
+static void signaling_extended_destinations(void)
+{
+    sample_index = 11;
+    for (unsigned mode = 0; mode < 16; ++mode)
+        for (fault_call = 0; fault_call <= 6; ++fault_call) {
+            enables = 0;
+            compare_destination(24, 0x6800, mode, 1);
+            enables = 0x4000;
+            compare_destination(24, 0x6800, mode, 0);
+        }
+    sample_index = enables = fault_call = 0;
+}
+
 int main(int argc, char** argv)
 {
     assert(argc == 1 || argc == 3);
@@ -269,6 +282,7 @@ int main(int argc, char** argv)
             for (unsigned format = 0; format < 6; ++format)
                 compare_destination(24, 0x6000 | formats[format] << 10, sample_index & 15, sample_index == 2);
         nonfinite_destinations();
+        signaling_extended_destinations();
         assert(syn68k_aot_hit_count() == 2u * (unsigned)atoi(argv[2]));
         assert(syn68k_native_compile_count() == 2u * (unsigned)!atoi(argv[2]));
         syn68k_x64_mapped_clear();
@@ -276,6 +290,7 @@ int main(int argc, char** argv)
         return 0;
     }
     nonfinite_destinations();
+    signaling_extended_destinations();
     for (sample_index = 0; sample_index < 3; ++sample_index)
         for (unsigned mode = 0; mode < 16; ++mode)
             for (unsigned ea = 16; ea < 64; ++ea)
