@@ -24,7 +24,7 @@
 static int mapped_integer_ea_opcode(unsigned opcode)
 {
     return movem040_opcode(opcode) || moves040_opcode(opcode) || stack040_opcode(opcode) ||
-           (opcode & 0xff00) == 0x6100 || (opcode & 0xff80) == 0x4e80 || ((opcode & 0xffc0) == 0x4840 && (opcode & 0x30)) ||
+           (opcode & 0xffc0) == 0xf600 || (opcode & 0xff00) == 0x6100 || (opcode & 0xff80) == 0x4e80 || ((opcode & 0xffc0) == 0x4840 && (opcode & 0x30)) ||
            ((opcode & 0xf1c0) == 0x41c0 && (opcode & 0xfff8) != 0x49c0);
 }
 

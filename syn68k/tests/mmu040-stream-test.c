@@ -3537,7 +3537,9 @@ static void move16_burst_orders(void)
                                 fail_write_physical = move16_destination_physical + (fault_address & 15);
                             Syn68kMappedCPU cpu = {.pc = 0x10000, .memory = &memory, .native = native_execution};
                             Syn68kMappedRun run;
+                            uint64 executions = syn68k_x64_executions;
                             assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+                            assert(syn68k_x64_executions == executions + !!native_execution);
                             unsigned expected_reads = read_fault ? index + 1 : 4;
                             unsigned expected_writes = read_fault ? 0 : write_fault ? index + 1 : 4;
                             assert(move16_reads == expected_reads && move16_writes == expected_writes &&

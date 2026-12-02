@@ -60,6 +60,7 @@ static inline uint32 integer_exception(Syn68kIntegerStep* step, const Syn68kEACo
 #undef write_checked_memory
 #include "integer-store040.h"
 #include "moves040.h"
+#include "move16040.h"
 #define write_stack_long(context, value) syn68k_ea_write_memory(context, EM_A7, 4, value)
 #include "control-address040.h"
 #include "stack040.h"
@@ -80,6 +81,8 @@ __attribute__((used, noinline)) void native040_integer_ea_body(void)
         packet->step.next = move_alternate(packet->pc, packet->opcode, context, &packet->step);
     else if (movem040_opcode(packet->opcode))
         packet->step.next = move_multiple(packet->pc, packet->opcode, context, &packet->step);
+    else if ((packet->opcode & 0xffc0) == 0xf600)
+        packet->step.next = move16(packet->pc, packet->opcode, context, &packet->step);
     else if ((packet->opcode & 0xff00) == 0x6100)
         packet->step.next = branch_subroutine(packet->pc, packet->opcode, context, &packet->step);
     else if (stack040_opcode(packet->opcode))
