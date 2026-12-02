@@ -458,7 +458,9 @@ static void exercise(unsigned mode)
                                                                                       nbytes);
                                                     Syn68kMappedRun run;
                                                     unsigned called = model_calls;
+                                                    uint64_t executions = syn68k_x64_executions;
                                                     assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+                                                    assert(syn68k_x64_executions == executions + !!cpu.native);
                                                     capture = 0;
                                                     assert(mode ? model_calls == called : model_calls > called);
                                                     assert(!fail_bus && !fail_skip && !protect_at &&
