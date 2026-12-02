@@ -2053,6 +2053,28 @@ It checks both page sizes, all FPCR rounding directions and all three
 precisions, with a link wrapper rejecting checked frame processing for these
 completed native cases.
 
+### Masked arithmetic and signaling NaN moves
+
+Generated arithmetic commits masked inexact, divide-by-zero, operand error
+and signaling-NaN status. Enabled exceptions retain the checked frame path.
+Mapped memory arithmetic retains the fetched operand for that path, including
+when a bus callback changes the exception mask during the read.
+
+Generated FMOVE handles masked signaling NaNs in single-precision register
+destinations and single-, double- and extended-precision memory destinations.
+Extended transfers preserve the sign, payload and explicit integer bit.
+The mapped destination fixture checks the live exception mask after an EA
+callback, exact transfer order and status at each store. The flat fixture also
+runs the conversions through compiled block entry and persisted AOT entry.
+
+The ROMAW bundle from `ff52e981` was rebuilt and audited at
+`build/68040-snan-memory-release-output/stage/bin`. Its staged CPU archive
+passed 150,192 mapped memory-source cases and cold and warm AOT. Windows help,
+Browser startup and 68K Speedometer startup passed. The later conversion
+archive passed 150,240 mapped source cases, 126,006 mapped destination cases
+and 23,936 flat cases in the focused runs. The conversion release build
+and grouped regression checks are tracked separately.
+
 ## Still required for full compatibility
 
 - General busy-frame continuation, including FPSP-generated internal states
