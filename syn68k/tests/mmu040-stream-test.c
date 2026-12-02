@@ -1461,12 +1461,32 @@ static void guest_call_pointer_faults(void)
     unsigned first = cases;
     for (unsigned page8k = 0; page8k < 2; ++page8k)
         for (unsigned form = 13; form < 16; ++form)
-            for (unsigned physical_fault = 0; physical_fault < 2; ++physical_fault) {
+            for (unsigned scenario = 0; scenario < 8; ++scenario) {
+                unsigned prefix = scenario / 2, physical_fault = scenario & 1;
                 unsigned operand = 0x28100, target;
                 unsigned next = call_store_setup(page8k, form, operand, 0, 0, 0, &target);
+                unsigned pointer = 0x24080, recovery_pte = 0x1c001;
+                if (prefix) {
+                    pointer = 0x24000 + page_size - prefix;
+                    unsigned saved_target = target - (form == 15 ? 0 : 0x22);
+                    put32(pte(pointer + prefix), 0x1e001);
+                    for (unsigned i = 0; i < 4; ++i) {
+                        unsigned byte_address = i < prefix ? 0x1c000 + page_size - prefix + i : 0x1e000 + i - prefix;
+                        ram[byte_address] = saved_target >> ((3 - i) * 8);
+                    }
+                    if (form == 13)
+                        EM_A0 = pointer;
+                    else {
+                        unsigned offset = pointer - (form == 14 ? 0x10002 : EM_A7);
+                        code_word(0x10004, offset >> 16);
+                        code_word(0x10006, offset);
+                    }
+                    watched_tail_physical = 0x1e000;
+                    recovery_pte = 0x1e001;
+                }
                 M68kReg expected[16];
                 memcpy(expected, cpu_state.regs, sizeof expected);
-                unsigned descriptor = pte(0x24080);
+                unsigned descriptor = pte(pointer + prefix);
                 if (physical_fault)
                     fail_physical = watched_tail_physical;
                 else
@@ -1476,14 +1496,14 @@ static void guest_call_pointer_faults(void)
                 assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
                 assert(run.reason == SYN68K_MAPPED_EXCEPTION && !run.completed && cpu.pc == 0x10000 &&
                        run.step.vector == 2 && run.step.format == 7 && run.step.restartable_read && !run.step.store_state);
-                assert(run.step.access.request == 0x24080 && run.step.access.logical == 0x24080 &&
+                assert(run.step.access.request == pointer && run.step.access.logical == pointer + prefix &&
                        run.step.access.size == 4 && run.step.access.fc == 1 && !run.step.access.writing &&
-                       !run.step.access.completed && run.step.access.bus_error == (int)physical_fault);
+                       run.step.access.completed == prefix && run.step.access.bus_error == (int)physical_fault);
                 assert(!memcmp(expected, cpu_state.regs, sizeof expected) && !writes &&
                        watched_tail_reads == physical_fault && scalar_store_value(operand, 4) == 0x91929394);
 
                 fail_physical = UINT32_MAX;
-                put32(descriptor, 0x1c001);
+                put32(descriptor, recovery_pte);
                 supervisor = 1;
                 put32(pte(0x10000), 0xc001);
                 put32(pte(0x20000), 0x18001);
