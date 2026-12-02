@@ -347,6 +347,19 @@ static void live_sources(void)
     paging = bank = direct_ram = warm = 0;
 }
 
+static void reserved_register_sources(void)
+{
+    const unsigned formats[] = {0, 1, 2, 4, 5, 6};
+    const unsigned operations[] = {0, 4, 0x22, 0x3a};
+    unsigned first = cases;
+    for (unsigned ea = 8; ea < 16; ++ea)
+        for (unsigned format = 0; format < sizeof formats / sizeof *formats; ++format)
+            for (unsigned operation = 0; operation < sizeof operations / sizeof *operations; ++operation) {
+                compare_source(ea, 0x4000 | formats[format] << 10 | operations[operation], ea, 1);
+                assert(transfer_count == 1 && !captures);
+            }
+    printf("%u reserved mapped FPU address-register source cases passed.\n", cases - first);
+}
 #ifndef MAPPED_FPU_SOURCE_TEST_ENTRY
 #define MAPPED_FPU_SOURCE_TEST_ENTRY main
 #endif
@@ -362,6 +375,7 @@ int MAPPED_FPU_SOURCE_TEST_ENTRY(int argc, char** argv)
         puts("Mapped FPU AOT consumed live memory formats, values and exceptional sources");
         return 0;
     }
+    reserved_register_sources();
     for (mutate_control = 1; mutate_control <= 2; ++mutate_control)
         for (unsigned mode = 0; mode < 16; ++mode)
             compare_source(24, 0x4804, mode, 0);
