@@ -21,6 +21,7 @@ int frame_control_fixture(int argc, char** argv);
 static uint32_t frame_header;
 static unsigned frame_pending, frame_mutation, frame_exits;
 static uint32_t frame_pc;
+static unsigned posted_frame_size;
 static CPUState pipeline[64], expected_pipeline[64];
 
 int __real_syn68k_fpu_finish_frame(const Syn68kFPUFrame*, Syn68kMMU040Memory*, Syn68kFPUStep*);
@@ -45,7 +46,7 @@ static void frame_callback(uint32_t address, int ok)
         cpu_state.fpu.null_state ^= 1;
         cpu_state.sr ^= 0x2000;
         if (frame_mutation == 3) {
-            cpu_state.fpu.frame_size = 52;
+            cpu_state.fpu.frame_size = posted_frame_size ? posted_frame_size : 52;
             cpu_state.fpu.pending_vector = 55;
         }
     }
@@ -264,11 +265,13 @@ static void posted_save_checks(void)
     const unsigned opcodes[] = {0xf328, 0xf330, 0xf338, 0xf339};
     require_native_save = 1;
     frame_mutation = 3;
-    for (unsigned i = 0; i < sizeof opcodes / sizeof *opcodes; ++i)
-        for (unsigned mode = 0; mode < 16; ++mode)
-            for (fault_call = 0; fault_call <= 5; ++fault_call)
-                compare_frame(opcodes[i], mode);
-    require_native_save = frame_mutation = fault_call = 0;
+    for (posted_frame_size = 52; posted_frame_size <= 100; posted_frame_size += 48)
+        for (through_cpu = 0; through_cpu < 2; ++through_cpu)
+            for (unsigned i = 0; i < sizeof opcodes / sizeof *opcodes; ++i)
+                for (unsigned mode = 0; mode < 16; ++mode)
+                    for (fault_call = 0; fault_call <= 5; ++fault_call)
+                        compare_frame(opcodes[i], mode);
+    require_native_save = frame_mutation = fault_call = posted_frame_size = through_cpu = 0;
 }
 
 static void reserved_frame_eas(void)
