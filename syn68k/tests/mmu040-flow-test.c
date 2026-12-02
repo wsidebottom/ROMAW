@@ -19,6 +19,7 @@
 #include "syn68k_public.h"
 #include "integer.h"
 #include "jit-x64.h"
+#include "native040.h"
 #include <stdlib.h>
 #include <assert.h>
 #include <stdio.h>
@@ -633,6 +634,59 @@ static void native_bsr_extensions(void)
                 }
     printf("%u native mapped BSR extension fault and retry cases passed.\n", count);
 }
+
+static void native_move16_ram(void)
+{
+    unsigned count = 0;
+    Syn68kMMU040Native native;
+    assert(syn68k_native040_memory(&memory, &native, (Syn68kNative040RAM){ram, 0, sizeof ram}));
+    for (unsigned page = 0; page < 2; ++page)
+        for (unsigned privileged = 0; privileged < 2; ++privileged)
+            for (unsigned form = 0; form < 5; ++form)
+                for (unsigned source_lane = 0; source_lane < 16; source_lane += 4)
+                    for (unsigned destination_lane = 0; destination_lane < 16; destination_lane += 4) {
+                        fixture(page, privileged);
+                        uint32 source_line = 0x20040, target_line = 0x20080 + page_size;
+                        uint32 source = source_line + source_lane, target = target_line + destination_lane;
+                        uint32 absolute = form & 1 ? source : target;
+                        unsigned opcode = 0xf600 | form << 3;
+                        EM_A0 = form & 1 ? target : source;
+                        EM_A1 = target;
+                        code_word(0x10000, opcode);
+                        if (form == 4)
+                            code_word(0x10002, 0x9000);
+                        else {
+                            code_word(0x10002, absolute >> 16);
+                            code_word(0x10004, absolute);
+                        }
+                        for (unsigned byte = 0; byte < 16; ++byte)
+                            ram[physical(source_line + byte)] = 0xb0 + byte;
+                        memset(ram + physical(target_line), 0, 16);
+                        uint32 slot = pte(target_line), mapping = physical(target_line) & ~(page_size - 1);
+
+                        put32(slot, 0);
+                        Syn68kIntegerStep step;
+                        assert(syn68k_x64_mapped_mmu(0x10000, opcode, &memory, &step) == 1);
+                        assert(step.vector == 2 && step.format == 7 && step.move16.state == 1 &&
+                               step.move16.source == source && step.move16.destination == target);
+                        assert(step.fault_address == target && !reads && !writes);
+                        assert(EM_A0 == (form & 1 ? target : source) && EM_A1 == target);
+                        for (unsigned word = 0; word < 4; ++word)
+                            assert(step.move16.data[word] == 0xb0b1b2b3u + word * 0x04040404u);
+
+                        put32(slot, mapping | 1);
+                        syn68k_mmu040_flush(&mmu, 1, 0, privileged, 1);
+                        assert(syn68k_x64_mapped_mmu(0x10000, opcode, &memory, &step) == 1);
+                        assert(!step.vector && step.next == (form == 4 ? 0x10004 : 0x10006) && !reads && !writes);
+                        assert(EM_A0 == (form & 1 ? target : source) + (form < 2 || form == 4 ? 16 : 0));
+                        assert(EM_A1 == target + (form == 4 ? 16 : 0));
+                        assert(!memcmp(ram + physical(source_line), ram + physical(target_line), 16));
+                        ++count;
+                    }
+    memory.native = NULL;
+    printf("%u native mapped MOVE16 RAM walk, writeback and retry cases passed.\n", count);
+}
+
 #endif
 
 int main(int argc, char** argv)
@@ -642,6 +696,7 @@ int main(int argc, char** argv)
         uint64 emits_before = syn68k_native_compile_count(), hits_before = syn68k_aot_hit_count();
         native_stack_reads();
         native_bsr_extensions();
+        native_move16_ram();
         uint64 emits = syn68k_native_compile_count() - emits_before, hits = syn68k_aot_hit_count() - hits_before;
         printf("Mapped stack-read entries emitted=%llu hits=%llu.\n", (unsigned long long)emits,
                (unsigned long long)hits);
@@ -658,6 +713,7 @@ int main(int argc, char** argv)
 #ifdef GENERATE_X64_CODE
     native_stack_reads();
     native_bsr_extensions();
+    native_move16_ram();
 #endif
     movec();
     mmu_instructions();
