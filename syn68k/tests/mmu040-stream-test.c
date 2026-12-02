@@ -7716,10 +7716,28 @@ static void guest_ccr_fetch_faults(void)
                     set_status(entry);
                     code_word(pc, opcodes[op]);
                     code_word(pc + 2, 0xffff);
+                    unsigned fault_pte = pte(pc + 2), extension_physical = physical(pc + 2);
+                    unsigned root = privileged ? 0x6000 : 0x3000;
+                    supervisor = 1;
+                    unsigned handler = 0x10040;
+                    put32(pte(handler), 0xc001);
+                    put32(pte(0x20000), 0x18001);
+                    unsigned table_page = root & ~(page_size - 1);
+                    put32(pte(0x30000), table_page | 1);
+                    unsigned target = 0x30000 + fault_pte - table_page;
+                    const unsigned program[] = {0x23fc, extension_physical >> 16, (extension_physical & 0xffff) | 1,
+                                                target >> 16, target & 0xffff, 0xf518, 0x4e73};
+                    for (unsigned k = 0; k < sizeof program / sizeof *program; ++k)
+                        code_word(handler + k * 2, program[k]);
+                    cpu_state.vbr = 0x20000;
+                    put32(physical(cpu_state.vbr + 8), handler);
+                    unsigned sp = privileged ? 0x20100 : 0x76543210;
+                    EM_A7 = sp;
+                    cpu_state.isp = 0x20100;
                     if (physical_fault)
-                        fail_physical = physical(pc + 2);
+                        fail_physical = extension_physical;
                     else
-                        put32(pte(pc + 2), 0);
+                        put32(fault_pte, 0);
                     Syn68kMappedCPU cpu = {.pc = pc, .memory = &memory, .native = native_execution};
                     Syn68kMappedRun run;
                     uint64 executions = syn68k_x64_executions;
@@ -7730,9 +7748,26 @@ static void guest_ccr_fetch_faults(void)
                     assert(run.step.access.request == pc + 2 && run.step.access.size == 2 &&
                            !run.step.access.writing);
                     assert(status() == entry && !writes);
+                    assert(run.step.restartable_read);
+                    fail_physical = UINT32_MAX;
+                    Syn68kMappedDelivery delivery;
+                    assert(syn68k_mapped_exception_enter(&cpu, &run.step, 0, &delivery));
+                    assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == handler);
+                    unsigned frame = 0x20100 - 60;
+                    assert(EM_A7 == frame && mapped_value(frame + 20, 4) == pc + 2);
+                    assert((mapped_value(frame + 12, 2) & 7) == (privileged ? 6 : 2));
+                    assert(syn68k_mapped_cpu_run(&cpu, 3, &run));
+                    assert(run.reason == SYN68K_MAPPED_BUDGET && cpu.pc == pc && status() == entry && EM_A7 == sp);
+                    executions = syn68k_x64_executions;
+                    assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+                    assert(syn68k_x64_executions == executions + !!native_execution);
+                    assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.step.vector == 9 && run.step.format == 2 &&
+                           run.step.exception_pc == pc + 4 && run.step.fault_address == pc);
+                    unsigned expected_ccr[] = {31, 17, 14};
+                    assert(status() == ((entry & ~31u) | expected_ccr[op]) && EM_A7 == sp);
                     ++cases;
                 }
-    printf("%u mapped CCR immediate fetch fault cases passed\n", cases - initial);
+    printf("%u mapped CCR immediate fetch fault and guest RTE cases passed\n", cases - initial);
 }
 
 static void guest_integer_traces(void)
