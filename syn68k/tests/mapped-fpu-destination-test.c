@@ -79,8 +79,12 @@ static int destination_write(void* opaque, uint32_t address, const unsigned char
 enum {
     POSITIVE_INFINITY_SAMPLE = 9,
     POSITIVE_QUIET_NAN_SAMPLE,
+    POSITIVE_SIGNALING_NAN_SAMPLE,
     NEGATIVE_INFINITY_SAMPLE = 14,
     NEGATIVE_QUIET_NAN_SAMPLE,
+    ZERO_J_INFINITY_SAMPLE,
+    ZERO_J_QUIET_NAN_SAMPLE,
+    ZERO_J_SIGNALING_NAN_SAMPLE,
 };
 
 static const Syn68kFP80 samples[] = {
@@ -95,11 +99,14 @@ static const Syn68kFP80 samples[] = {
     {1, UINT64_C(0x8000000000000000)},
     [POSITIVE_INFINITY_SAMPLE] = {0x7fff, UINT64_C(0x8000000000000000)},
     [POSITIVE_QUIET_NAN_SAMPLE] = {0x7fff, UINT64_C(0xc000000000000001)},
-    {0x7fff, UINT64_C(0xa000000000000001)},
+    [POSITIVE_SIGNALING_NAN_SAMPLE] = {0x7fff, UINT64_C(0xa000000000000001)},
     {0, 1},
     {0x3fff, UINT64_C(0x7000000000000000)},
     [NEGATIVE_INFINITY_SAMPLE] = {0xffff, UINT64_C(0x8000000000000000)},
     [NEGATIVE_QUIET_NAN_SAMPLE] = {0xffff, UINT64_C(0xc23456789abcdef0)},
+    [ZERO_J_INFINITY_SAMPLE] = {0xffff, 0},
+    [ZERO_J_QUIET_NAN_SAMPLE] = {0xffff, UINT64_C(0x423456789abcdef0)},
+    [ZERO_J_SIGNALING_NAN_SAMPLE] = {0xffff, UINT64_C(0x0123456789abcdef)},
 };
 
 static void destination_setup(unsigned ea, unsigned command, unsigned mode)
@@ -261,20 +268,27 @@ static void nonfinite_destinations(void)
 }
 static void signaling_extended_destinations(void)
 {
-    sample_index = 11;
-    for (unsigned mode = 0; mode < 16; ++mode)
-        for (fault_call = 0; fault_call <= 6; ++fault_call) {
-            enables = 0;
-            compare_destination(24, 0x6800, mode, 1);
-            enables = 0x4000;
-            compare_destination(24, 0x6800, mode, 0);
-        }
+    const unsigned inputs[] = {POSITIVE_SIGNALING_NAN_SAMPLE, ZERO_J_SIGNALING_NAN_SAMPLE};
+    for (unsigned i = 0; i < sizeof inputs / sizeof *inputs; ++i) {
+        sample_index = inputs[i];
+        for (unsigned mode = 0; mode < 16; ++mode)
+            for (fault_call = 0; fault_call <= 6; ++fault_call) {
+                enables = 0;
+                compare_destination(24, 0x6800, mode, 1);
+                enables = 0x4000;
+                compare_destination(24, 0x6800, mode, 0);
+            }
+    }
+    sample_index = ZERO_J_INFINITY_SAMPLE;
+    compare_destination(24, 0x6800, 1, 1);
+    sample_index = ZERO_J_QUIET_NAN_SAMPLE;
+    compare_destination(24, 0x6800, 1, 1);
     sample_index = enables = fault_call = 0;
 }
 
 static void signaling_destination_ea_callback(void)
 {
-    sample_index = 11;
+    sample_index = POSITIVE_SIGNALING_NAN_SAMPLE;
     change_source = 2;
     for (unsigned mode = 0; mode < 16; ++mode) {
         enables = 0x4000;
