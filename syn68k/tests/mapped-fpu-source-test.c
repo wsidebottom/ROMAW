@@ -27,6 +27,7 @@ int fpu_source_command_fixture(void);
 
 static unsigned forbid_ea;
 static unsigned native_active, captures, command_exits, fault_call, source_kind, native_bus, through_cpu;
+static unsigned zero_source;
 static Syn68kMMU040Native native_memory;
 static unsigned paging, page8k, bank, direct_ram, warm, crossing, invalid_page;
 static unsigned reenter, callbacks, indexed_extension;
@@ -235,6 +236,15 @@ static void setup(unsigned ea, unsigned command, unsigned mode)
                                              : 0x3fc00000
                         : 3,
             sizes[format] > 4 ? 4 : sizes[format]);
+    if (zero_source) {
+        cpu_state.fpu.fpcr = (mode & 4) ? 0x400 : 0;
+        cpu_state.fpu.regs[0] =
+            (Syn68kFP80){0x3fff | ((mode & 8) << 12), UINT64_C(0x8000000000000000)};
+        unsigned sign = (mode & 2) ? 0x80000000 : 0;
+        put(address, sign, 4);
+        for (unsigned offset = 4; offset < sizes[format]; offset += 4)
+            put(address + offset, 0, 4);
+    }
     memset(table, 0, sizeof table);
     if (paging) {
         mmu.tc = page8k ? 0xc000 : 0x8000;
@@ -320,13 +330,29 @@ static void compare_source(unsigned ea, unsigned command, unsigned mode, unsigne
                a.writing == b.writing);
     }
     assert(command_exits == unsupported);
-    if (!source_kind && !unsupported && !indexed_extension && !target_kind && !mutate_control)
+    if (zero_source)
+        assert(captures == !!(mode & 4));
+    else if (!source_kind && !unsupported && !indexed_extension && !target_kind && !mutate_control)
         assert(!captures);
     if (source_kind && !fault_call && !unsupported && (ea >= 16 && ea <= 60) &&
         ((command >> 10 & 7) == 1 || (command >> 10 & 7) == 2 || (command >> 10 & 7) == 5))
         assert(captures == 1);
     assert(!syn68k_native_checkpoint());
     ++cases;
+}
+
+static void divide_zero_sources(void)
+{
+    const unsigned formats[] = {1, 2, 5};
+    const unsigned operations[] = {0x20, 0x24, 0x60, 0x64};
+    zero_source = paging = 1;
+    for (through_cpu = 0; through_cpu < 2; ++through_cpu)
+        for (page8k = 0; page8k < 2; ++page8k)
+            for (unsigned format = 0; format < sizeof formats / sizeof *formats; ++format)
+                for (unsigned op = 0; op < sizeof operations / sizeof *operations; ++op)
+                    for (unsigned mode = 0; mode < 16; ++mode)
+                        compare_source(24, 0x4000 | formats[format] << 10 | operations[op], mode, 0);
+    zero_source = paging = through_cpu = page8k = 0;
 }
 
 static void live_sources(void)
@@ -369,6 +395,7 @@ int MAPPED_FPU_SOURCE_TEST_ENTRY(int argc, char** argv)
     assert(!_putenv_s("SYN68K_AOT_CACHE", argc == 3 ? argv[1] : ""));
     if (argc == 3) {
         live_sources();
+        divide_zero_sources();
         reserved_register_sources();
         assert(syn68k_aot_hit_count() == 9u * (unsigned)atoi(argv[2]));
         assert(syn68k_native_compile_count() == 9u * (unsigned)!atoi(argv[2]));
@@ -377,6 +404,7 @@ int MAPPED_FPU_SOURCE_TEST_ENTRY(int argc, char** argv)
         return 0;
     }
     reserved_register_sources();
+    divide_zero_sources();
     for (mutate_control = 1; mutate_control <= 2; ++mutate_control)
         for (unsigned mode = 0; mode < 16; ++mode)
             compare_source(24, 0x4804, mode, 0);
