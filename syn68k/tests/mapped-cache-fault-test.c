@@ -565,13 +565,14 @@ static int inject_locked_line_after_prefix(void* opaque, uint32_t address, const
     return ok;
 }
 
-static void compound_locked_push(unsigned mode)
+static void compound_locked_push(unsigned mode, unsigned trace)
 {
     Syn68kMappedCPU cpu = setup(mode);
     prepare(mode);
     memory.write = inject_locked_line_after_prefix;
     mmu.dtt[0] = 0xc040;
     cpu_state.cacr = 0x80000000;
+    cpu_state.sr = 0x2000 | trace << 14;
     EM_A0 = 0x904f;
     EM_D0 = 0x11223344;
     EM_D1 = 0xaabbccdd;
@@ -584,7 +585,7 @@ static void compound_locked_push(unsigned mode)
     assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
     assert(injected_locked_line == 1 && run.reason == SYN68K_MAPPED_EXCEPTION && run.step.vector == 2 &&
            run.step.access.request == 0x904f && run.step.access.logical == 0x9050 && run.step.access.completed == 1 &&
-           run.step.store_state == 2 && run.step.store_locked && run.step.access.cache.fault == CACHE040_PUSH_FAULT &&
+           run.step.store_state == (trace ? 3 : 2) && run.step.store_locked && run.step.access.cache.fault == CACHE040_PUSH_FAULT &&
            run.step.access.cache.cycle.locked && ram[0x904f] == 0xaa);
     Syn68kIntegerStep invalid = run.step;
     invalid.access.cache.cycle.locked = 0;
@@ -600,6 +601,8 @@ static void compound_locked_push(unsigned mode)
     memcpy(push_data, run.step.access.cache.push_data, sizeof push_data);
     memory.write = failing_push;
     cleanup(0x9050);
+    put(0x8102, 2, 24); /* Keep the trace PC at offset 8. */
+    put(0x8136, 2, 24);
     unsigned handler_end = 0x8138;
     put(handler_end, 2, 0x222f); /* MOVE.L WB2D(A7),D1. */
     put(handler_end + 2, 2, 36);
@@ -609,13 +612,19 @@ static void compound_locked_push(unsigned mode)
     put(handler_end + 10, 2, 0x4e73);
     assert(syn68k_mapped_exception_enter(&cpu, &run.step, 0, &delivery));
     assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == 0x8100 && EM_A7 == 0x9fc4);
-    assert(get(EM_A7 + 2, 4) == 0x8004 && get(EM_A7 + 6, 2) == 0x7008 && get(EM_A7 + 12, 2) == 0x260);
+    assert(get(EM_A7 + 2, 4) == 0x8004 && get(EM_A7 + 6, 2) == 0x7008 && get(EM_A7 + 12, 2) == (trace ? 0x2260 : 0x260));
+    assert(get(EM_A7 + 8, 4) == (trace ? 0x8000 : 0));
     assert(get(EM_A7 + 14, 2) == 0 && get(EM_A7 + 16, 2) == 0x85 && get(EM_A7 + 18, 2) == 0);
     assert(get(EM_A7 + 20, 4) == 0x9050 && get(EM_A7 + 40, 4) == 0x9050);
     assert(get(EM_A7 + 32, 4) == 0x904f && get(EM_A7 + 36, 4) == 0xaabbccdd);
     assert(!memcmp(ram + EM_A7 + 44, push_data, sizeof push_data));
     assert(syn68k_mapped_cpu_run(&cpu, 14, &run));
-    assert(run.reason == SYN68K_MAPPED_BUDGET && run.completed == 14 && cpu.pc == 0x8004 && EM_A7 == 0xa000);
+    assert(cpu.pc == 0x8004 && EM_A7 == 0xa000);
+    if (trace)
+        assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.completed == 13 && run.step.vector == 9 &&
+               run.step.format == 2 && run.step.exception_pc == 0x8004 && run.step.fault_address == 0x8000);
+    else
+        assert(run.reason == SYN68K_MAPPED_BUDGET && run.completed == 14);
     assert(get(0x904f, 4) == 0xaabbccdd && !memcmp(ram + 0x9053, push_data + 3, 13));
     ++cases;
 }
@@ -627,7 +636,8 @@ int main(int argc, char** argv)
     uint64_t compiled = syn68k_native_compile_count(), hits = syn68k_aot_hit_count();
     for (unsigned mode = 0; mode < 3; ++mode) {
         rte_push(mode);
-        compound_locked_push(mode);
+        for (unsigned trace = 0; trace < 4; ++trace)
+            compound_locked_push(mode, trace);
         maintenance(mode);
         read_faults(mode, 0, 0);
         read_faults(mode, 0, 1);
