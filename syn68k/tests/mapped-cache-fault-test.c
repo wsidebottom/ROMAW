@@ -582,6 +582,7 @@ static void compound_locked_push(unsigned mode, unsigned trace, unsigned prefix,
     EM_D1 = 0xaabbccdd;
     put(operand, 4, EM_D0);
     unsigned next = 0x8004;
+    unsigned tail = pair == 1;
     if (pair) {
         EM_A1 = 0x9070;
         EM_D1 = 0x55667788;
@@ -591,6 +592,14 @@ static void compound_locked_push(unsigned mode, unsigned trace, unsigned prefix,
         put(0x8000, 2, 0x0efc); /* CAS2.L D0:D1,D2:D3,(A0):(A1). */
         put(0x8002, 2, 0x8080);
         put(0x8004, 2, 0x90c1);
+        if (pair == 2) {
+            EM_A0 = 0x9070;
+            EM_A1 = operand;
+            EM_D0 = 0x55667788;
+            EM_D1 = 0x11223344;
+            EM_D2 = 0xdeadbeef;
+            EM_D3 = 0xaabbccdd;
+        }
         next += 2;
     }
     else {
@@ -612,8 +621,10 @@ static void compound_locked_push(unsigned mode, unsigned trace, unsigned prefix,
            run.step.access.cache.bus_address == failing_address);
     for (unsigned byte = 0; byte < beat * 4; ++byte)
         assert(ram[0x9050 + byte] == run.step.access.cache.push_data[byte]);
-    assert(run.step.store_tail_valid == (pair ? 2 : 0));
-    if (pair)
+    assert(run.step.store_tail_valid == (tail ? 2 : 0));
+    if (pair == 2)
+        assert(get(0x9070, 4) == 0xdeadbeef);
+    if (tail)
         assert(run.step.store_tail_address == 0x9070 && run.step.store_tail == 0xdeadbeef &&
                run.step.store_tail_fc == 5 && get(0x9070, 4) == 0x55667788);
     Syn68kIntegerStep invalid = run.step;
@@ -630,7 +641,7 @@ static void compound_locked_push(unsigned mode, unsigned trace, unsigned prefix,
     memcpy(push_data, run.step.access.cache.push_data, sizeof push_data);
     memory.write = failing_push;
     cleanup(0x9050);
-    unsigned scratch = pair ? 40 : 24;
+    unsigned scratch = tail ? 40 : 24;
     put(0x8102, 2, scratch); /* Keep the trace PC and pending tail intact. */
     unsigned handler_end = single ? 0x8114 : 0x8138;
     put(handler_end - 4, 2, 0x202f);
@@ -641,7 +652,7 @@ static void compound_locked_push(unsigned mode, unsigned trace, unsigned prefix,
     put(handler_end + 6, 2, 32);
     put(handler_end + 8, 2, 0x2081); /* MOVE.L D1,(A0). */
     handler_end += 10;
-    if (pair) {
+    if (tail) {
         put(handler_end, 2, 0x262f); /* MOVE.L WB3D(A7),D3. */
         put(handler_end + 2, 2, 28);
         put(handler_end + 4, 2, 0x226f); /* MOVEA.L WB3A(A7),A1. */
@@ -655,13 +666,13 @@ static void compound_locked_push(unsigned mode, unsigned trace, unsigned prefix,
     unsigned ssw = 0x200 | (single ? 0 : 0x60) | (trace ? 0x2000 : 0);
     assert(get(EM_A7 + 2, 4) == next && get(EM_A7 + 6, 2) == 0x7008 && get(EM_A7 + 12, 2) == ssw);
     assert(get(EM_A7 + 8, 4) == (trace ? 0x8000 : 0));
-    assert(get(EM_A7 + 14, 2) == (pair ? 0x85 : 0) && get(EM_A7 + 16, 2) == 0x85 && get(EM_A7 + 18, 2) == 0);
+    assert(get(EM_A7 + 14, 2) == (tail ? 0x85 : 0) && get(EM_A7 + 16, 2) == 0x85 && get(EM_A7 + 18, 2) == 0);
     assert(get(EM_A7 + 20, 4) == 0x9050 && get(EM_A7 + 40, 4) == 0x9050);
     assert(get(EM_A7 + 32, 4) == operand && get(EM_A7 + 36, 4) == 0xaabbccdd);
-    if (pair)
+    if (tail)
         assert(get(EM_A7 + 24, 4) == 0x9070 && get(EM_A7 + 28, 4) == 0xdeadbeef);
     assert(!memcmp(ram + EM_A7 + 44, push_data, sizeof push_data));
-    unsigned budget = (single ? 8 : 14) + (pair ? 3 : 0);
+    unsigned budget = (single ? 8 : 14) + (tail ? 3 : 0);
     assert(syn68k_mapped_cpu_run(&cpu, budget, &run));
     assert(cpu.pc == next && EM_A7 == 0xa000);
     if (trace)
@@ -688,7 +699,7 @@ int main(int argc, char** argv)
             for (unsigned prefix = 1; prefix < 4; ++prefix)
                 for (unsigned single = 0; single < 2; ++single)
                     for (unsigned beat = 0; beat < (single ? 1u : 4u); ++beat)
-                        for (unsigned pair = 0; pair < 2; ++pair)
+                        for (unsigned pair = 0; pair < 3; ++pair)
                             compound_locked_push(mode, trace, prefix, single, beat, pair);
         maintenance(mode);
         read_faults(mode, 0, 0);
