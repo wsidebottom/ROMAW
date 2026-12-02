@@ -156,7 +156,7 @@ uint32 __wrap_trap_exception(uint32 vector, uint32 pc, uint32 address, unsigned 
     return 0x7654;
 }
 
-static unsigned divide_zero_case;
+static unsigned divide_zero_case, signaling_moveout;
 
 static void flat_setup(unsigned opcode, unsigned command, unsigned mode)
 {
@@ -243,6 +243,12 @@ static void flat_setup(unsigned opcode, unsigned command, unsigned mode)
         cpu_state.fpu.fpsr = 0x08a52008;
         cpu_state.fpu.regs[0] = (Syn68kFP80){0x3fff | ((mode & 1) << 15), UINT64_C(0x8000000000000000)};
         cpu_state.fpu.regs[1] = (Syn68kFP80){(mode & 2) << 14, 0};
+    }
+    if (signaling_moveout) {
+        cpu_state.fpu.fpcr = mode & 4 ? 0x4000 : 0;
+        cpu_state.fpu.fpsr = 0x08a52008;
+        cpu_state.fpu.regs[0] =
+            (Syn68kFP80){0x7fff | ((mode & 1) << 15), UINT64_C(0x0123456789abcdef) | ((uint64)(mode & 2) << 62)};
     }
     memset(&flat_trap, 0, sizeof flat_trap);
 }
@@ -438,6 +444,18 @@ static void flat_divide_zero_cases(void)
     flat_compiled = divide_zero_case = 0;
 }
 
+static void flat_signaling_moveout_cases(void)
+{
+    signaling_moveout = 1;
+    for (flat_compiled = 0; flat_compiled < 2; ++flat_compiled)
+        for (unsigned mode = 0; mode < 8; ++mode) {
+            flat_compare(0xf200, 0x6400, mode, mode & 4);
+            flat_compare(0xf210, 0x6400, mode, mode & 4);
+            flat_compare(0xf218, 0x7400, mode, mode & 4);
+        }
+    flat_compiled = signaling_moveout = 0;
+}
+
 int main(int argc, char** argv)
 {
     assert(argc == 1 || argc == 4);
@@ -456,10 +474,11 @@ int main(int argc, char** argv)
         if (atoi(argv[3]) == 3) {
             uint64 emitted_before = syn68k_native_compile_count(), hits_before = syn68k_aot_hit_count();
             flat_divide_zero_cases();
+            flat_signaling_moveout_cases();
             uint64 emitted = syn68k_native_compile_count() - emitted_before;
             uint64 hits = syn68k_aot_hit_count() - hits_before;
             assert(warm ? !emitted && hits : emitted);
-            printf("%u flat divide-zero cases passed; emitted=%llu hits=%llu\n", cases,
+            printf("%u flat divide-zero and signaling move-out cases passed; emitted=%llu hits=%llu\n", cases,
                    (unsigned long long)emitted, (unsigned long long)hits);
             syn68k_x64_mapped_clear();
             free(flat_alias_allocation);
@@ -626,6 +645,7 @@ int main(int argc, char** argv)
     free(flat_alias_allocation);
     free(expected_flat_aliases);
     flat_divide_zero_cases();
+    flat_signaling_moveout_cases();
     printf("%u flat decoded/compiled FPU memory/control/list/predicate/frame cases passed\n", cases);
     return 0;
 }
