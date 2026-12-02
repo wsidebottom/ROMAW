@@ -18,6 +18,7 @@
 /* Mapped control transfers, extension fetches and exception metadata. */
 #include "syn68k_public.h"
 #include "integer.h"
+#include "jit-x64.h"
 #include <stdlib.h>
 #include <assert.h>
 #include <stdio.h>
@@ -527,11 +528,88 @@ static void move_lines(void)
         }
 }
 
-int main(void)
+#ifdef GENERATE_X64_CODE
+static void native_stack_reads(void)
 {
+    static const unsigned opcodes[] = {0x4e58, 0x4e5f, 0x4e74, 0x4e75, 0x4e77, 0x41f0};
+    unsigned count = 0;
+    for (unsigned page = 0; page < 2; ++page)
+        for (unsigned privileged = 0; privileged < 2; ++privileged)
+            for (unsigned kind = 0; kind < sizeof opcodes / sizeof *opcodes; ++kind)
+                for (unsigned scenario = 0; scenario < 7; ++scenario) {
+                    unsigned prefix = scenario ? (scenario + 1) / 2 : 1;
+                    unsigned unlk = kind < 2, rtr = kind == 4;
+                    Syn68kIntegerStep expected;
+                    uint32 expected_a0 = 0, expected_sp = 0;
+                    unsigned expected_flags = 0, expected_reads = 0;
+                    for (unsigned native = 0; native < 2; ++native) {
+                        fixture(page, privileged);
+                        unsigned operand = 0x20000 + page_size - prefix;
+                        unsigned stack = operand - 2 * rtr;
+                        EM_A7 = unlk && !kind ? 0x20200 : stack;
+                        EM_A0 = stack;
+                        flags(9);
+                        code_word(0x10000, opcodes[kind]);
+                        code_word(0x10002, kind == 5 ? 0x0151 : 0xfff0);
+                        if (rtr) {
+                            ram[physical(stack)] = 0;
+                            ram[physical(stack + 1)] = 21;
+                        }
+                        for (unsigned byte = 0; byte < 4; ++byte)
+                            ram[physical(operand + byte)] = 0x12345678u >> ((3 - byte) * 8);
+                        if (scenario & 1)
+                            fail_physical = physical(operand + prefix);
+                        else if (scenario)
+                            put32(pte(operand + prefix), 0);
+                        if (!native) {
+                            assert(syn68k_integer_step_decoded(0x10000, opcodes[kind], &memory, &expected));
+                            assert(expected.vector == (scenario ? 2 : 0));
+                            expected_a0 = EM_A0;
+                            expected_sp = EM_A7;
+                            expected_flags = status();
+                            expected_reads = reads;
+                        }
+                        else {
+                            Syn68kIntegerStep result;
+                            assert(syn68k_x64_mapped_mmu(0x10000, opcodes[kind], &memory, &result) == 1);
+                            assert(result.next == expected.next && result.vector == expected.vector &&
+                                   result.format == expected.format && result.exception_pc == expected.exception_pc);
+                            assert(EM_A0 == expected_a0 && EM_A7 == expected_sp && status() == expected_flags);
+                            assert(reads == expected_reads && !writes);
+                            if (scenario)
+                                assert(result.access.request == operand && result.access.completed == prefix &&
+                                       result.fault_address == operand + prefix &&
+                                       result.access.fc == (privileged ? 5 : 1) &&
+                                       result.access.bus_error == (int)(scenario & 1));
+                        }
+                    }
+                    ++count;
+                }
+    printf("%u native mapped stack-read, return and LEA cases passed.\n", count);
+}
+#endif
+int main(int argc, char** argv)
+{
+#ifdef GENERATE_X64_CODE
+    if (argc > 1) {
+        uint64 emits_before = syn68k_native_compile_count(), hits_before = syn68k_aot_hit_count();
+        native_stack_reads();
+        uint64 emits = syn68k_native_compile_count() - emits_before, hits = syn68k_aot_hit_count() - hits_before;
+        printf("Mapped stack-read entries emitted=%llu hits=%llu.\n", (unsigned long long)emits,
+               (unsigned long long)hits);
+        assert(atoi(argv[1]) ? emits == 0 && hits > 0 : emits > 0);
+        return 0;
+    }
+#else
+    (void)argc;
+    (void)argv;
+#endif
     branches();
     counters();
     stack_and_faults();
+#ifdef GENERATE_X64_CODE
+    native_stack_reads();
+#endif
     movec();
     mmu_instructions();
     bounds();

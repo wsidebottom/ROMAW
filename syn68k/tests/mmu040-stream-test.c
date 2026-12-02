@@ -1684,7 +1684,9 @@ static void stack_store_completions(void)
                                             Syn68kMappedCPU cpu = {
                                                 .pc = 0x10000, .memory = &memory, .native = native_execution};
                                             Syn68kMappedRun run;
+                                            uint64 executions = syn68k_x64_executions;
                                             assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+                                            assert(syn68k_x64_executions == executions + !!native_execution);
                                             step = run.step;
                                             assert(cpu.pc == next &&
                                                    !memcmp(expected, cpu_state.regs, sizeof expected));
