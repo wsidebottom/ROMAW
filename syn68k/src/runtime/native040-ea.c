@@ -57,6 +57,12 @@ __attribute__((used, noinline)) void native040_ea_body(void)
 #include "locked040.h"
 #include "bounds040.h"
 #include "muldiv040.h"
+#include "native040-status.h"
+#define load_status_register(value) rte_frame_load_status(&cpu_state, value)
+#define write_checked_memory syn68k_ea_write_memory
+#include "status040.h"
+#undef write_checked_memory
+#undef load_status_register
 #define write_stack_long(context, value) syn68k_ea_write_memory(context, EM_A7, 4, value)
 #include "control-address040.h"
 #include "stack040.h"
@@ -83,6 +89,8 @@ __attribute__((used, noinline)) void native040_integer_ea_body(void)
         packet->step.next = branch_subroutine(packet->pc, packet->opcode, context, &packet->step);
     else if (locked040_opcode(packet->opcode))
         packet->step.next = native_locked_address(packet->pc, packet->opcode, context, &packet->step);
+    else if (status040_opcode(packet->opcode))
+        packet->step.next = status_address(packet->pc, packet->opcode, context, &packet->step);
     else if (muldiv040_opcode(packet->opcode))
         packet->step.next = muldiv_address(packet->pc, packet->opcode, context, &packet->step);
     else if (bounds040_opcode(packet->opcode))

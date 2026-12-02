@@ -7645,10 +7645,12 @@ static void guest_fpu_mmu_traces(void)
 static void guest_integer_traces(void)
 {
     const struct {
-        unsigned opcode, extension, words, serial, privileged;
-    } forms[] = {{0x4e71, 0, 1, 1, 0}, {0x7001, 0, 1, 0, 0},      {0x027c, 0xffff, 2, 1, 1}, {0x007c, 0, 2, 1, 1},
-                 {0x0a7c, 0, 2, 1, 1}, {0x46fc, 0x2000, 2, 1, 1}, {0x46c0, 0, 1, 1, 1},      {0x4e60, 0, 1, 1, 1},
-                 {0x4e68, 0, 1, 1, 1}, {0x4e76, 0, 1, 0, 0},      {0x08c0, 0, 2, 0, 0}};
+        unsigned opcode, extension, words, serial, privileged, generated;
+    } forms[] = {{0x4e71, 0, 1, 1, 0, 0}, {0x7001, 0, 1, 0, 0, 0},      {0x027c, 0xffff, 2, 1, 1, 1},
+                 {0x007c, 0, 2, 1, 1, 1}, {0x0a7c, 0, 2, 1, 1, 1},      {0x46fc, 0x2000, 2, 1, 1, 1},
+                 {0x46c0, 0, 1, 1, 1, 1}, {0x4e60, 0, 1, 1, 1, 1},      {0x4e68, 0, 1, 1, 1, 1},
+                 {0x40c0, 0, 1, 0, 1, 1}, {0x42c0, 0, 1, 0, 0, 1},      {0x44fc, 0x001a, 2, 0, 0, 1},
+                 {0x4e76, 0, 1, 0, 0, 0}, {0x08c0, 0, 2, 0, 0, 0}};
 
     unsigned initial = cases;
     for (unsigned page8k = 0; page8k < 2; ++page8k)
@@ -7687,6 +7689,12 @@ static void guest_integer_traces(void)
                             }
                             else if (forms[f].opcode == 0x46fc || forms[f].opcode == 0x46c0)
                                 expected_sr = 0x2000;
+                            else if (forms[f].opcode == 0x40c0)
+                                expected_regs[0].ul.n = expected_sr;
+                            else if (forms[f].opcode == 0x42c0)
+                                expected_regs[0].ul.n = expected_sr & 31;
+                            else if (forms[f].opcode == 0x44fc)
+                                expected_sr = (expected_sr & ~31u) | 0x1a;
                             else if (forms[f].opcode == 0x4e60)
                                 expected_usp = EM_A0;
                             else if (forms[f].opcode == 0x4e68)
@@ -7694,7 +7702,10 @@ static void guest_integer_traces(void)
                         }
                         Syn68kMappedCPU cpu = {.pc = 0x10000, .memory = &memory, .native = native_execution};
                         Syn68kMappedRun run;
+                        uint64 executions = syn68k_x64_executions;
                         assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+                        if (forms[f].generated)
+                            assert(syn68k_x64_executions == executions + !!native_execution);
                         if (run.step.vector != vector || cpu.pc != next || status() != expected_sr)
                             fprintf(stderr,
                                     "Integer trace op=%04x entry=%u live=%u user=%u vectors=%u/%u PC=%x/%x SR=%x/%x\n",
