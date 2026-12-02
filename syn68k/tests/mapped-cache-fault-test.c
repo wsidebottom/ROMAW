@@ -606,7 +606,7 @@ static void compound_locked_push(unsigned mode, unsigned trace, unsigned prefix,
         put(0x8000, 2, 0x0ed0); /* CAS.L D0,D1,(A0). */
         put(0x8002, 2, 0x0040);
     }
-    locked_push_dirty = single ? 1 : 15;
+    locked_push_dirty = single ? 1u << beat : 15;
     injected_locked_line = armed = 0;
     failing_address = 0x9050 + 4 * beat;
     Syn68kMappedRun run;
@@ -615,11 +615,11 @@ static void compound_locked_push(unsigned mode, unsigned trace, unsigned prefix,
            run.step.access.request == operand && run.step.access.logical == 0x9050 && run.step.access.completed == prefix &&
            run.step.store_state == (trace ? 3 : 2) && run.step.store_locked && run.step.access.cache.fault == CACHE040_PUSH_FAULT &&
            run.step.access.cache.cycle.locked);
-    for (unsigned byte = 0; byte < (beat ? prefix : 4); ++byte)
+    for (unsigned byte = 0; byte < (!single && beat ? prefix : 4); ++byte)
         assert(ram[operand + byte] == ((byte < prefix ? UINT32_C(0xaabbccdd) : UINT32_C(0x11223344)) >> (24 - byte * 8) & 255));
     assert(run.step.access.cache.push_size == (single ? 4 : 16) && run.step.access.cache.push_word == beat &&
            run.step.access.cache.bus_address == failing_address);
-    for (unsigned byte = 0; byte < beat * 4; ++byte)
+    for (unsigned byte = 0; byte < (single ? 0 : beat * 4); ++byte)
         assert(ram[0x9050 + byte] == run.step.access.cache.push_data[byte]);
     assert(run.step.store_tail_valid == (tail ? 2 : 0));
     if (pair == 2)
@@ -640,7 +640,10 @@ static void compound_locked_push(unsigned mode, unsigned trace, unsigned prefix,
     unsigned char push_data[16];
     memcpy(push_data, run.step.access.cache.push_data, sizeof push_data);
     memory.write = failing_push;
-    cleanup(0x9050);
+    unsigned push_address = single ? failing_address : 0x9050;
+    cleanup(push_address);
+    if (single)
+        put(0x8106, 2, 44 + beat * 4);
     unsigned scratch = tail ? 40 : 24;
     put(0x8102, 2, scratch); /* Keep the trace PC and pending tail intact. */
     unsigned handler_end = single ? 0x8114 : 0x8138;
@@ -667,7 +670,7 @@ static void compound_locked_push(unsigned mode, unsigned trace, unsigned prefix,
     assert(get(EM_A7 + 2, 4) == next && get(EM_A7 + 6, 2) == 0x7008 && get(EM_A7 + 12, 2) == ssw);
     assert(get(EM_A7 + 8, 4) == (trace ? 0x8000 : 0));
     assert(get(EM_A7 + 14, 2) == (tail ? 0x85 : 0) && get(EM_A7 + 16, 2) == 0x85 && get(EM_A7 + 18, 2) == 0);
-    assert(get(EM_A7 + 20, 4) == 0x9050 && get(EM_A7 + 40, 4) == 0x9050);
+    assert(get(EM_A7 + 20, 4) == push_address && get(EM_A7 + 40, 4) == push_address);
     assert(get(EM_A7 + 32, 4) == operand && get(EM_A7 + 36, 4) == 0xaabbccdd);
     if (tail)
         assert(get(EM_A7 + 24, 4) == 0x9070 && get(EM_A7 + 28, 4) == 0xdeadbeef);
@@ -698,7 +701,7 @@ int main(int argc, char** argv)
         for (unsigned trace = 0; trace < 4; ++trace)
             for (unsigned prefix = 1; prefix < 4; ++prefix)
                 for (unsigned single = 0; single < 2; ++single)
-                    for (unsigned beat = 0; beat < (single ? 1u : 4u); ++beat)
+                    for (unsigned beat = 0; beat < 4; ++beat)
                         for (unsigned pair = 0; pair < 3; ++pair)
                             compound_locked_push(mode, trace, prefix, single, beat, pair);
         maintenance(mode);
