@@ -316,6 +316,25 @@ static void special_arithmetic(void)
                 compare_native(0, 0x80 | divisions[i], mode, 1);
                 compare_native(0, 0x80 | divisions[i], mode, 0);
             }
+    const struct {
+        unsigned operation;
+        Syn68kFP80 source, target;
+    } invalid[] = {
+        {4, {0xbfff, UINT64_C(0x8000000000000000)}, {0}},
+        {0x41, {0xbfff, UINT64_C(0x8000000000000000)}, {0}},
+        {0x45, {0xbfff, UINT64_C(0x8000000000000000)}, {0}},
+        {0x20, {0}, {0x8000, 0}},
+        {0x24, {0x8000, 0}, {0}},
+        {0x28, {0x7fff, UINT64_C(0x8000000000000000)}, {0x7fff, UINT64_C(0x8000000000000000)}},
+        {0x23, {0x7fff, UINT64_C(0x8000000000000000)}, {0}},
+    };
+    for (unsigned mode = 0; mode < 16; ++mode)
+        for (unsigned i = 0; i < sizeof invalid / sizeof *invalid; ++i) {
+            special_source = invalid[i].source;
+            special_target = invalid[i].target;
+            compare_native(0, 0x80 | invalid[i].operation, mode, 1);
+            compare_native(0, 0x80 | invalid[i].operation, mode, 0);
+        }
     special_operands = 0;
 }
 #ifndef MAPPED_FPU_TEST_ENTRY

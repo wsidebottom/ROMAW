@@ -233,9 +233,11 @@ static void calculate(unsigned operation)
         int source_nan = (source.high & 0x7fff) == 0x7fff && (source.low << 1);
         int target_nan = (target.high & 0x7fff) == 0x7fff && (target.low << 1);
         result.result = source;
-        if ((source_nan && !(source.low & UINT64_C(0x4000000000000000))) ||
-            (operation == 0x38 && target_nan && !(target.low & UINT64_C(0x4000000000000000))))
+        if ((source_nan && floatx80_is_signaling_nan(source)) ||
+            (operation == 0x38 && target_nan && floatx80_is_signaling_nan(target))) {
+            native_fpu->signaling = 1;
             float_exception_flags |= float_flag_invalid;
+        }
         if (operation == 0x38) {
             if (source_nan || target_nan)
                 result.result = (floatx80){0x7fff, UINT64_MAX};
@@ -266,8 +268,10 @@ static void calculate(unsigned operation)
             /* The 68040 prefers the destination NaN, keeping its sign and J bit. */
             result.result = target_nan ? target : source;
             result.result.low |= UINT64_C(0x4000000000000000);
-            if ((source_nan && floatx80_is_signaling_nan(source)) || (target_nan && floatx80_is_signaling_nan(target)))
+            if ((source_nan && floatx80_is_signaling_nan(source)) || (target_nan && floatx80_is_signaling_nan(target))) {
+                native_fpu->signaling = 1;
                 float_exception_flags |= float_flag_invalid;
+            }
         }
         else if (!operation && native_fpu->precision == 80 && source_special)
             result.result = source; // Plain FMOVE retains either infinity encoding.
