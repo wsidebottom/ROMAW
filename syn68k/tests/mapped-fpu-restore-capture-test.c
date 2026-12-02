@@ -534,6 +534,44 @@ static void arithmetic_replay_operations(void)
         }
 }
 
+static void combined_stage_rounding(void)
+{
+    for (unsigned page = 0; page < 2; ++page)
+        for (unsigned precision = 0; precision < 3; ++precision)
+            for (unsigned rounding = 0; rounding < 4; ++rounding)
+                for (unsigned destination = 0; destination < 2; ++destination) {
+                    Syn68kFPUState expected;
+                    for (unsigned config = 0; config < 4; ++config) {
+                        unsigned frame = 0x20000 + (page ? 8192 : 4096) - 48;
+                        unsigned fpcr = precision << 6 | rounding << 4;
+                        Syn68kMappedCPU cpu = setup(config, page, 6, frame, 1, 0, fpcr);
+                        ram[physical(frame + 0x41)] = destination << 7 | 0x20; /* E1 FDIV. */
+                        ram[physical(frame + 0x3d)] = 0x80; /* E3 has a sticky rounding bit. */
+                        ram[physical(frame + 0x58)] = 0x40;
+                        ram[physical(frame + 0x59)] = 0;
+                        ram[physical(frame + 0x5c)] = 0xc0; /* ETEMP = 3, FPTEMP = 2. */
+#ifdef VERIFY_NATIVE_RESTORE_IMAGE
+                        expect_direct_restore = config & 1;
+#endif
+                        Syn68kMappedRun run;
+                        assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+#ifdef VERIFY_NATIVE_RESTORE_IMAGE
+                        expect_direct_restore = 0;
+#endif
+                        assert(run.reason == SYN68K_MAPPED_BUDGET && cpu.pc == 0x10002 && EM_A0 == frame + 100);
+                        assert(!cpu_state.fpu.frame_size && !cpu_state.fpu.pending_vector);
+                        assert((cpu_state.fpu.fpsr & 0x208) == 0x208);
+                        assert(cpu_state.fpu.fpiar == 0x13572468);
+                        expect_once(25);
+                        if (!config)
+                            expected = cpu_state.fpu;
+                        else
+                            assert(!memcmp(&cpu_state.fpu, &expected, sizeof expected));
+                        ++cases;
+                    }
+                }
+}
+
 static void tagged_exponent_replay(void)
 {
     const unsigned operations[] = {0x20, 0x38, 0x3a};
@@ -614,6 +652,7 @@ int CAPTURE_TEST_ENTRY(int argc, char** argv)
     short_frame_command_matrix();
     pending_arithmetic_frames();
     arithmetic_replay_operations();
+    combined_stage_rounding();
     tagged_exponent_replay();
     malformed_frame_exits();
     uint64_t emitted = syn68k_native_compile_count() - compiled, loaded = syn68k_aot_hit_count() - hits;
