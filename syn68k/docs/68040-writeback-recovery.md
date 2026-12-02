@@ -391,8 +391,12 @@ Further active-stack/double-fault variants and compound descriptor-push
 continuations after consumed MOVE16 source reads remain open. Ordinary MOVE16
 line abort, PD cleanup, source-push recovery and retry now use the physical line
 bus.
-Compound locked cache-push faults after a partial operand remain outside the
-certified continuation contract. General busy-frame, encoding,
+A compound locked push after a partial CAS.L write retains the physical
+line in PD and the pending operand in WB2. The guest drains both, then RTE
+continues at the next instruction or delivers the entry trace through CT.
+The fixture injects a dirty line after the first scalar write and verifies
+that malformed lock metadata prevents delivery. Wider compound locked cases
+still need validation. General busy-frame, encoding,
 special-value, privileged/MMU/cache and application compatibility audits are
 still required; these writeback regressions do not establish complete 68040 or
 paged Toolbox compatibility.
