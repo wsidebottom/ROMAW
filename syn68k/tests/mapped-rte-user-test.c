@@ -158,6 +158,14 @@ static unsigned header_faults(void)
     return passed;
 }
 
+static uint32_t read_push_frame(unsigned address, unsigned size)
+{
+    uint32_t value;
+    Syn68kMMU040Access access = syn68k_mmu040_read(&memory, address, 5, size, 0, &value);
+    assert(!access.translation.fault && !access.bus_error);
+    return value;
+}
+
 static unsigned cache_faults(void)
 {
     unsigned passed = 0;
@@ -263,6 +271,9 @@ static unsigned cache_faults(void)
                                 run.step.restartable_read, run.step.cache_restart, run.step.access.cache.fault);
                     assert(run.step.vector == 2 && EM_A7 == next && run.step.access.fc == 1);
                     assert(kind >= 2 ? run.step.cache_restart == 2 : run.step.restartable_read == 1);
+                    uint16 push_ssw = 0;
+                    if (kind >= 2)
+                        assert(syn68k_mmu040_cache_push_ssw(&run.step.access, &push_ssw));
                     unsigned push_address = run.step.access.cache.push_address;
                     unsigned char push_data[16];
                     memcpy(push_data, run.step.access.cache.push_data, 16);
@@ -272,6 +283,20 @@ static unsigned cache_faults(void)
                     assert(d.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == 0x10040);
                     unsigned expected_sp = (m ? 0x201c0 : frame + 8) - 60;
                     assert(EM_A7 == expected_sp);
+                    if (kind >= 2) {
+                        assert(read_push_frame(expected_sp, 2) == (m ? 0x1015 : 0x0015));
+                        assert(read_push_frame(expected_sp + 2, 4) == 0x10000);
+                        assert(read_push_frame(expected_sp + 6, 2) == 0x7008);
+                        assert(read_push_frame(expected_sp + 12, 2) == push_ssw);
+                        assert(read_push_frame(expected_sp + 20, 4) == push_address);
+                        assert(read_push_frame(expected_sp + 40, 4) == push_address);
+                        for (unsigned word = 0; word < 4; ++word) {
+                            uint32_t expected = 0;
+                            for (unsigned byte = 0; byte < 4; ++byte)
+                                expected = expected << 8 | push_data[word * 4 + byte];
+                            assert(read_push_frame(expected_sp + 44 + word * 4, 4) == expected);
+                        }
+                    }
                     assert(syn68k_mapped_cpu_run(&cpu, kind >= 2 ? 11 : 1, &run));
                     if (kind >= 2)
                         assert(!memcmp(ram + push_address, push_data, 16) && EM_D0 == saved_d0);
