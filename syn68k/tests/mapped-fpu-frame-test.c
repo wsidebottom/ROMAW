@@ -259,6 +259,18 @@ static void busy_save_checks(void)
     require_native_save = frame_pending = software_e1 = mutate_save = crossing = fault_call = 0;
 }
 
+static void posted_save_checks(void)
+{
+    const unsigned opcodes[] = {0xf328, 0xf330, 0xf338, 0xf339};
+    require_native_save = 1;
+    frame_mutation = 3;
+    for (unsigned i = 0; i < sizeof opcodes / sizeof *opcodes; ++i)
+        for (unsigned mode = 0; mode < 16; ++mode)
+            for (fault_call = 0; fault_call <= 5; ++fault_call)
+                compare_frame(opcodes[i], mode);
+    require_native_save = frame_mutation = fault_call = 0;
+}
+
 static void reserved_frame_eas(void)
 {
     const unsigned invalid[] = {0xf33a, 0xf33b, 0xf33c, 0xf37c, 0xf37d};
@@ -299,6 +311,7 @@ int main(int argc, char** argv)
         assert(syn68k_native_compile_count() == (unsigned)!atoi(argv[2]) * 2);
         uint64_t before_emitted = syn68k_native_compile_count(), before_hits = syn68k_aot_hit_count();
         busy_save_checks();
+        posted_save_checks();
         uint64_t emitted = syn68k_native_compile_count() - before_emitted;
         uint64_t hits = syn68k_aot_hit_count() - before_hits;
         assert(atoi(argv[2]) ? !emitted && hits : emitted > 0);
@@ -314,6 +327,7 @@ int main(int argc, char** argv)
     }
     reserved_frame_eas();
     busy_save_checks();
+    posted_save_checks();
     for (unsigned h = 0; h < sizeof headers / sizeof *headers; ++h) {
         frame_header = headers[h];
         for (unsigned opcode = 0xf300; opcode < 0xf380; ++opcode)

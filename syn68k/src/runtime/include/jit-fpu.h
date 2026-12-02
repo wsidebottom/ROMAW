@@ -1358,13 +1358,16 @@ static int fpu_mapped_frame(emitter* out, unsigned opcode, uint32 pc)
         fpu_cpu(out, 0x83, 7, offsetof(CPUState, fpu.frame_size));
         byte(out, 0);
         unsigned null_or_idle = jump(out, 0x84);
-        fpu_packet(out, 0x83, 7, offsetof(FPUInvocation, ea.size), 0);
-        byte(out, 4);
-        failures[count++] = jump(out, 0x84); // An EA callback posted a busy frame.
         fpu_mapped_preflight(out, failures, &count);
         fpu_constant(out, offsetof(FPUInvocation, operation), 1, 0);
-        unsigned short_done = 0;
+        unsigned posted_done = 0, short_done = 0;
         for (unsigned i = 0; i < 100; i += 4) {
+            if (i == 4) {
+                // An EA callback can post a frame after the four-byte size was latched.
+                fpu_packet(out, 0x83, 7, offsetof(FPUInvocation, ea.size), 0);
+                byte(out, 4);
+                posted_done = jump(out, 0x84);
+            }
             if (i == 52) {
                 fpu_packet(out, 0x83, 7, offsetof(FPUInvocation, ea.size), 0);
                 byte(out, 52);
@@ -1384,6 +1387,7 @@ static int fpu_mapped_frame(emitter* out, unsigned opcode, uint32 pc)
             fpu_packet(out, 0x89, 0, offsetof(FPUInvocation, memory.value), 0);
             fpu_mapped_transfer(out, i, 4, 1, failures, &count);
         }
+        patch(out, posted_done, out->size);
         patch(out, short_done, out->size);
         fpu_cpu(out, 0xc7, 0, offsetof(CPUState, fpu.frame_size));
         word32(out, 0);
