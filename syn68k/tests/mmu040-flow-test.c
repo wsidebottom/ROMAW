@@ -587,13 +587,61 @@ static void native_stack_reads(void)
                 }
     printf("%u native mapped stack-read, return and LEA cases passed.\n", count);
 }
+
+static void native_bsr_extensions(void)
+{
+    unsigned count = 0;
+    for (unsigned page = 0; page < 2; ++page)
+        for (unsigned privileged = 0; privileged < 2; ++privileged)
+            for (unsigned wide = 0; wide < 2; ++wide)
+                for (unsigned bus_fault = 0; bus_fault < 2; ++bus_fault) {
+                    fixture(page, privileged);
+                    uint32 pc = 0x10000 + page_size - 2, extension = pc + 2;
+                    unsigned opcode = wide ? 0x61ff : 0x6100;
+                    unsigned size = wide ? 4 : 2;
+                    code_word(pc, opcode);
+                    code_word(extension, wide ? 0xffff : 0x0010);
+                    if (wide)
+                        code_word(extension + 2, 0xfff0);
+                    uint32 descriptor = pte(extension);
+                    uint32 mapping = physical(extension) | 1;
+                    if (bus_fault)
+                        fail_physical = physical(extension);
+                    else
+                        put32(descriptor, 0);
+                    EM_A7 = 0x20104;
+                    flags(21);
+                    Syn68kIntegerStep step;
+                    assert(syn68k_x64_mapped_mmu(pc, opcode, &memory, &step) == 1);
+                    assert(step.vector == 2 && step.format == 7 && step.fault_address == extension &&
+                           step.access.request == extension && step.access.fc == (privileged ? 6 : 2));
+                    assert(step.access.size == size && !step.access.completed &&
+                           step.access.bus_error == (int)bus_fault);
+                    assert(EM_A7 == 0x20104 && !writes && status() == 21);
+
+                    fail_physical = UINT32_MAX;
+                    put32(descriptor, mapping);
+                    syn68k_mmu040_flush(&mmu, 1, 0, privileged, 1);
+                    assert(syn68k_x64_mapped_mmu(pc, opcode, &memory, &step) == 1);
+                    assert(!step.vector && step.next == extension + (wide ? -16 : 16));
+                    assert(EM_A7 == 0x20100 && writes == 1 && status() == 21);
+                    uint32 saved = 0;
+                    for (unsigned byte = 0; byte < 4; ++byte)
+                        saved = (saved << 8) | ram[physical(EM_A7 + byte)];
+                    assert(saved == extension + size);
+                    ++count;
+                }
+    printf("%u native mapped BSR extension fault and retry cases passed.\n", count);
+}
 #endif
+
 int main(int argc, char** argv)
 {
 #ifdef GENERATE_X64_CODE
     if (argc > 1) {
         uint64 emits_before = syn68k_native_compile_count(), hits_before = syn68k_aot_hit_count();
         native_stack_reads();
+        native_bsr_extensions();
         uint64 emits = syn68k_native_compile_count() - emits_before, hits = syn68k_aot_hit_count() - hits_before;
         printf("Mapped stack-read entries emitted=%llu hits=%llu.\n", (unsigned long long)emits,
                (unsigned long long)hits);
@@ -609,6 +657,7 @@ int main(int argc, char** argv)
     stack_and_faults();
 #ifdef GENERATE_X64_CODE
     native_stack_reads();
+    native_bsr_extensions();
 #endif
     movec();
     mmu_instructions();

@@ -707,26 +707,8 @@ static uint32 execute_control(uint32 pc, unsigned opcode, Syn68kEAContext* conte
         }
         return taken ? target : integer_pc(context, context->pc);
     }
-    if ((opcode & 0xff00) == 0x6100) {
-        context->pc = pc + 2;
-        uint32 displacement = (int8)opcode;
-        unsigned size = (opcode & 255) == 0 ? 2 : (opcode & 255) == 255 ? 4 : 0;
-        if (size) {
-            displacement = syn68k_ea_fetch_memory(context, context->pc, size);
-            if (context->error)
-                return integer_exception(step, context, 2, pc, context->fault_address, 7);
-            if (size == 2)
-                displacement = (int16)displacement;
-            context->pc += size;
-        }
-        EM_A7 -= 4;
-        write_stack_long(context, integer_pc(context, context->pc));
-        if (context->error)
-            return call_store_exception(step, context, pc, integer_pc(context, pc + 2 + displacement));
-        if (!context->memory)
-            cache_return(integer_pc(context, context->pc));
-        return integer_pc(context, pc + 2 + displacement);
-    }
+    if ((opcode & 0xff00) == 0x6100)
+        return branch_subroutine(pc, opcode, context, step);
     if (stack040_opcode(opcode))
         return stack_address(pc, opcode, context, step);
     if ((opcode & 0xf0ff) >= 0x50fa && (opcode & 0xf0ff) <= 0x50fc) {

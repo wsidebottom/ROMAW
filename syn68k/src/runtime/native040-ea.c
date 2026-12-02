@@ -80,6 +80,8 @@ __attribute__((used, noinline)) void native040_integer_ea_body(void)
         packet->step.next = move_alternate(packet->pc, packet->opcode, context, &packet->step);
     else if (movem040_opcode(packet->opcode))
         packet->step.next = move_multiple(packet->pc, packet->opcode, context, &packet->step);
+    else if ((packet->opcode & 0xff00) == 0x6100)
+        packet->step.next = branch_subroutine(packet->pc, packet->opcode, context, &packet->step);
     else if (stack040_opcode(packet->opcode))
         packet->step.next = stack_address(packet->pc, packet->opcode, context, &packet->step);
     else

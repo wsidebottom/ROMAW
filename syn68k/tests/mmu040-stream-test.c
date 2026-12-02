@@ -1419,7 +1419,9 @@ static void guest_call_writebacks(void)
                                     Syn68kMappedCPU cpu = {
                                         .pc = 0x10000, .memory = &memory, .native = native_execution};
                                     Syn68kMappedRun run;
+                                    uint64 executions = syn68k_x64_executions;
                                     assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+                                    assert(syn68k_x64_executions == executions + !!native_execution);
                                     assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.step.vector == 2 &&
                                            run.step.store_state == (odd     ? 4u
                                                                     : trace ? 3u
