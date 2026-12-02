@@ -147,7 +147,6 @@ typedef struct {
    stores; their deferred CCR is committed once and CT uses instruction-entry
    SR, retaining callback changes in the stacked live SR. Operand reads and
    completed address updates are not repeated by cleanup.
-   MOVE16 continuation/writeback formats remain unsupported.
    A pending post-instruction FPU exception carries CP and the original EA;
    RTE reports it after writeback cleanup, ahead of trace. The FPU handler
    owns the stacked trace condition and pending busy-frame recovery.
@@ -178,7 +177,7 @@ typedef struct {
    Final TAS/CAS writes and both CAS2 write positions can retire through WB1/WB2
    with LK retained. A CAS2 first-write fault captures its independently addressed
    second store in the next slot; guest cleanup does not repeat completed reads
-   or stores. Unaligned locked stores remain unsupported.
+   or stores. Unaligned locked writes retain the full scalar in the same slots.
    All legal MOVEM data-read and data-write modes carry CM/EA. RTE resumes
    past address calculation and repeats the operand list, including completed
    transfers. Store faults additionally retain their scalar in WB1/WB2 for guest
@@ -199,8 +198,8 @@ typedef struct {
    MOVES supports ordinary and alternate-space scalar writebacks, preserving
    converted TM and alternate TT=2. Alternate spaces permit physical faults,
    without translation or additional tail writes. MOVES normal/deferred trace
-   also uses instruction-entry T1/T0. Separate call/PEA/LINK stack decoders
-   still require continuation work.
+   also uses instruction-entry T1/T0. Call, PEA and LINK stack writes use
+   the scalar writeback contract. Callback mutations can deny abort/replay.
    Invalid requests and unsupported formats do not change CPU state or access
    the bus. */
 int syn68k_mapped_exception_enter(Syn68kMappedCPU* cpu, const Syn68kIntegerStep* exception, unsigned interrupt_level,

@@ -2031,6 +2031,28 @@ bundle passed the archive and executable hash checks, and the executable
 contains the tested CPU build identifier. Help, Browser startup and 68K
 Speedometer startup passed. The bundle and its hash manifest are under
 the local ignored directory build/68040-dec03-output/.
+### Mapped CPU restart and frame coverage
+
+The generated mapped status-register path covers SR, CCR and USP transfers
+and immediate logical operations on SR and CCR. Regression checks cover live
+status changes during instruction fetch, privilege, stack-bank transitions,
+and guest page repair and RTE after a CCR extension-word access fault.
+The retry delivers entry T1 after completing the CCR update.
+
+Mapped FSAVE uses the size and source offset selected before EA calculation.
+If an EA read posts a busy frame after a four-byte size was selected, the
+generated path transfers the first word of the live frame. It clears the
+pending state only after that store succeeds. The frame suite compares
+generated and checked bus transfers, CPU state and fault records for both
+52-byte and 100-byte callback-posted frames. Cold and warm AOT use the same
+generated bodies through both component stepping and the mapped CPU runner.
+
+The combined-stage FRESTORE fixture verifies that the older E3 writeback
+precedes E1 arithmetic replay, including when both target the same register.
+It checks both page sizes, all FPCR rounding directions and all three
+precisions, with a link wrapper rejecting checked frame processing for these
+completed native cases.
+
 ## Still required for full compatibility
 
 - General busy-frame continuation, including FPSP-generated internal states
