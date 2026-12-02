@@ -8,6 +8,15 @@
   Copyright and Legal notices: Applicable license: syn68k/COPYING.
 ===================================================================+*/
 
+static void status_load_ccr(unsigned value)
+{
+    cpu_state.ccc = value & 1;
+    cpu_state.ccv = value & 2;
+    cpu_state.ccnz = !(value & 4);
+    cpu_state.ccn = value & 8;
+    cpu_state.ccx = value & 16;
+}
+
 static uint32 status_address(uint32 pc, unsigned opcode, Syn68kEAContext* context, Syn68kIntegerStep* step)
 {
     if ((opcode & 0xfff0) == 0x4e60) {
@@ -37,13 +46,8 @@ static uint32 status_address(uint32 pc, unsigned opcode, Syn68kEAContext* contex
             }
             else {
                 uint32 value = syn68k_ea_read_operand(context, ea, 2);
-                if (!context->error) {
-                    cpu_state.ccc = value & 1;
-                    cpu_state.ccv = value & 2;
-                    cpu_state.ccnz = !(value & 4);
-                    cpu_state.ccn = value & 8;
-                    cpu_state.ccx = value & 16;
-                }
+                if (!context->error)
+                    status_load_ccr(value);
             }
         }
         if (context->error)
@@ -80,17 +84,22 @@ static uint32 status_address(uint32 pc, unsigned opcode, Syn68kEAContext* contex
         }
         return context->pc;
     }
-    if (opcode == 0x027c || opcode == 0x007c || opcode == 0x0a7c) {
-        if (!(cpu_state.sr & SR_SUPERVISOR_BIT))
+    if ((opcode & 0xfdbf) == 0x003c || (opcode & 0xffbf) == 0x0a3c) {
+        int full_status = (opcode & 0x40) != 0;
+        if (full_status && !(cpu_state.sr & SR_SUPERVISOR_BIT))
             return integer_exception(step, context, 8, pc, 0, 0);
         uint16 old_sr = COMPUTE_SR_FROM_CPU_STATE();
         uint16 immediate = syn68k_ea_fetch_memory(context, pc + 2, 2);
         if (context->error)
             return integer_exception(step, context, 2, pc, context->fault_address, 7);
-        uint16 value = opcode == 0x027c   ? old_sr & immediate
-                       : opcode == 0x007c ? old_sr | immediate
-                                          : old_sr ^ immediate;
-        load_status_register(value);
+        unsigned operation = opcode & 0x0e00;
+        uint16 value = operation == 0x0200 ? old_sr & immediate
+                       : operation == 0    ? old_sr | immediate
+                                           : old_sr ^ immediate;
+        if (full_status)
+            load_status_register(value);
+        else
+            status_load_ccr(value);
         return pc + 4;
     }
     return integer_exception(step, context, 4, pc, 0, 0);

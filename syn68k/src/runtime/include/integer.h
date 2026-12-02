@@ -109,7 +109,8 @@ static inline int status040_opcode(unsigned opcode)
 {
     unsigned family = opcode & 0xffc0;
     return (opcode & 0xfff0) == 0x4e60 || family == 0x40c0 || family == 0x42c0 || family == 0x44c0 ||
-           family == 0x46c0 || opcode == 0x027c || opcode == 0x007c || opcode == 0x0a7c;
+           family == 0x46c0 || opcode == 0x027c || opcode == 0x007c || opcode == 0x0a7c ||
+           opcode == 0x023c || opcode == 0x003c || opcode == 0x0a3c;
 }
 
 static inline int muldiv040_opcode(unsigned opcode)

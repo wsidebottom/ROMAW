@@ -7702,6 +7702,39 @@ static void guest_status_memory(void)
     printf("%u mapped SR memory, stack bank and access error cases passed\n", cases - initial);
 }
 
+static void guest_ccr_fetch_faults(void)
+{
+    const unsigned opcodes[] = {0x003c, 0x023c, 0x0a3c};
+    unsigned initial = cases;
+    for (unsigned page8k = 0; page8k < 2; ++page8k)
+        for (unsigned privileged = 0; privileged < 2; ++privileged)
+            for (unsigned op = 0; op < sizeof opcodes / sizeof *opcodes; ++op)
+                for (unsigned physical_fault = 0; physical_fault < 2; ++physical_fault) {
+                    fixture(page8k, privileged);
+                    unsigned pc = 0x10000 + page_size - 2;
+                    unsigned entry = (privileged ? 0x2000 : 0) | 0xc011;
+                    set_status(entry);
+                    code_word(pc, opcodes[op]);
+                    code_word(pc + 2, 0xffff);
+                    if (physical_fault)
+                        fail_physical = physical(pc + 2);
+                    else
+                        put32(pte(pc + 2), 0);
+                    Syn68kMappedCPU cpu = {.pc = pc, .memory = &memory, .native = native_execution};
+                    Syn68kMappedRun run;
+                    uint64 executions = syn68k_x64_executions;
+                    assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+                    assert(syn68k_x64_executions == executions + !!native_execution);
+                    assert(run.reason == SYN68K_MAPPED_EXCEPTION && !run.completed &&
+                           run.step.vector == 2 && run.step.format == 7 && run.step.exception_pc == pc);
+                    assert(run.step.access.request == pc + 2 && run.step.access.size == 2 &&
+                           !run.step.access.writing);
+                    assert(status() == entry && !writes);
+                    ++cases;
+                }
+    printf("%u mapped CCR immediate fetch fault cases passed\n", cases - initial);
+}
+
 static void guest_integer_traces(void)
 {
     const struct {
@@ -7710,6 +7743,7 @@ static void guest_integer_traces(void)
                  {0x007c, 0, 2, 1, 1, 1}, {0x0a7c, 0, 2, 1, 1, 1},      {0x46fc, 0x2000, 2, 1, 1, 1},
                  {0x46c0, 0, 1, 1, 1, 1}, {0x4e60, 0, 1, 1, 1, 1},      {0x4e68, 0, 1, 1, 1, 1},
                  {0x40c0, 0, 1, 0, 1, 1}, {0x42c0, 0, 1, 0, 0, 1},      {0x44fc, 0x001a, 2, 0, 0, 1},
+                 {0x003c, 0xff08, 2, 0, 0, 1}, {0x023c, 0xff10, 2, 0, 0, 1}, {0x0a3c, 0xff11, 2, 0, 0, 1},
                  {0x4e76, 0, 1, 0, 0, 0}, {0x08c0, 0, 2, 0, 0, 0}};
 
     unsigned initial = cases;
@@ -7755,6 +7789,12 @@ static void guest_integer_traces(void)
                                 expected_regs[0].ul.n = expected_sr & 31;
                             else if (forms[f].opcode == 0x44fc)
                                 expected_sr = (expected_sr & ~31u) | 0x1a;
+                            else if (forms[f].opcode == 0x003c)
+                                expected_sr |= 8;
+                            else if (forms[f].opcode == 0x023c)
+                                expected_sr &= ~1u;
+                            else if (forms[f].opcode == 0x0a3c)
+                                expected_sr &= ~17u;
                             else if (forms[f].opcode == 0x4e60)
                                 expected_usp = EM_A0;
                             else if (forms[f].opcode == 0x4e68)
@@ -7785,6 +7825,7 @@ static void guest_integer_traces(void)
                     }
     printf("%u integer T1/serializing-T0/entry-SR/privilege cases passed\n", cases - initial);
     guest_status_memory();
+    guest_ccr_fetch_faults();
 }
 
 static void stop_setup(unsigned page8k, unsigned mode, unsigned trace)
