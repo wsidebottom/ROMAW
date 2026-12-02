@@ -103,12 +103,16 @@ static void fpu_normal_guard(emitter* out, unsigned failures[], unsigned* count,
     else {
         unsigned finite = fpu_jump(out);
         patch(out, special, out->size);
-        // A canonical infinity has only the explicit integer bit set.
+        // Accept canonical quiet NaNs and infinities. Signaling NaNs and
+        // noncanonical encodings still need the checked destination path.
+        FP_BYTES(out, 0x49, 0x89, 0xd1, 0x49, 0xc1, 0xe9, 62, 0x41, 0x83, 0xf9, 3);
+        unsigned quiet_nan = jump(out, 0x84);
         FP_BYTES(out, 0x49, 0xb9);
         word32(out, 0);
         word32(out, 0x80000000);
         FP_BYTES(out, 0x4c, 0x39, 0xca); // CMP RDX,R9.
         failures[(*count)++] = jump(out, 0x85);
+        patch(out, quiet_nan, out->size);
         patch(out, finite, out->size);
     }
 }
