@@ -2014,6 +2014,23 @@ JIT, cold AOT and warm AOT. It checks address-register updates, extension
 and pointer faults, FC routing and partial-store continuation records.
 A further 48 cases per generated mode verify callback-free transfers in
 bound RAM. The warm run loads 460 entries with no emissions.
+### Flat MOVES and staged Windows checkpoint
+
+Flat MOVES now enters the same generated integer effective-address root as
+mapped MOVES. The flat bus still rejects alternate function codes without
+a device mapping. Stores use the native flat bus and its code-invalidation
+binding.
+
+The flat regression passes 39,936 cases in each of checked execution, JIT,
+cold AOT and warm AOT with the rebuilt CPU archive. The native runs reject a
+checked-decoder call for MOVES, and the preceding archive trips that check.
+The warm run records 98,758 hits and zero compilations across the fixture.
+
+ROMAW commit 1452766c was rebuilt with that archive. The isolated staged
+bundle passed the archive and executable hash checks, and the executable
+contains the tested CPU build identifier. Help, Browser startup and 68K
+Speedometer startup passed. The bundle and its hash manifest are under
+the local ignored directory build/68040-dec03-output/.
 ## Still required for full compatibility
 
 - General busy-frame continuation, including FPSP-generated internal states
