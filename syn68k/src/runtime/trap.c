@@ -195,29 +195,7 @@ static void write_stack_long(Syn68kEAContext* context, uint32 value)
 
 /* A mapped step reports exceptions without using the flat vector/stack bus.
    Ordinary dispatch retains its existing exception delivery paths. */
-static uint32 integer_exception(Syn68kIntegerStep* step, const Syn68kEAContext* context, unsigned vector, uint32 pc,
-                                uint32 address, unsigned format)
-{
-    if (!step)
-        return vector == 5 ? trap_direct(vector, pc, address) : trap_exception(vector, pc, address, format);
-    Syn68kMMU040Access prefetch;
-    const Syn68kMMU040Prefetch* boundary = context->memory ? context->memory->prefetch : NULL;
-    if (boundary && boundary->page_fault && format == 2 && vector == 6 &&
-        boundary->page_fault(boundary->opaque, context->pc, &prefetch)) {
-        step->vector = 2;
-        step->format = 7;
-        step->exception_pc = boundary->pc;
-        step->fault_address = prefetch.logical;
-        step->access = prefetch;
-        return boundary->pc;
-    }
-    step->vector = vector;
-    step->exception_pc = pc;
-    step->fault_address = address;
-    step->format = format;
-    step->access = context->access;
-    return pc;
-}
+#include "exception040.h"
 
 /* These stores leave CCR unchanged. Preserve component-step fault state; the
    mapped runner alone retires their final scalar and any captured LINK updates.
@@ -504,16 +482,8 @@ static uint32 execute_control(uint32 pc, unsigned opcode, Syn68kEAContext* conte
         return branch_subroutine(pc, opcode, context, step);
     if (stack040_opcode(opcode))
         return stack_address(pc, opcode, context, step);
-    if ((opcode & 0xf0ff) >= 0x50fa && (opcode & 0xf0ff) <= 0x50fc) {
-        unsigned bytes = (opcode & 255) == 0xfc ? 0 : (opcode & 255) == 0xfa ? 2 : 4;
-        context->pc = pc + 2 + bytes;
-        if (bytes)
-            syn68k_ea_fetch_memory(context, pc + 2, bytes);
-        if (context->error)
-            return integer_exception(step, context, 2, pc, context->fault_address, 7);
-        return condition_true((opcode >> 8) & 15) ? integer_exception(step, context, 7, context->pc, pc, 2)
-                                                  : context->pc;
-    }
+    if (trapcc040_opcode(opcode))
+        return trapcc_address(pc, opcode, context, step);
     if (opcode == 0x4e73) {
         Syn68kRTEFrameResult frame = rte_frame_execute(&cpu_state, context, pc, context->memory != NULL);
         if (frame.backing_fault) {
@@ -634,85 +604,7 @@ static uint32 execute_control(uint32 pc, unsigned opcode, Syn68kEAContext* conte
     return integer_exception(step, context, 4, pc, 0, 0);
 }
 
-static uint32 checked_bounds(uint32 pc, unsigned opcode, Syn68kEAContext* context, Syn68kIntegerStep* step)
-{
-    if ((opcode & 0xF140) == 0x4100) {
-        unsigned mode = (opcode >> 3) & 7, ea_reg = opcode & 7;
-        if (mode == 1 || (mode == 7 && ea_reg > 4))
-            return integer_exception(step, context, 4, pc, 0, 0);
-        unsigned size = opcode & 0x80 ? 2 : 4;
-        context->pc = pc + 2;
-        Syn68kEA ea = syn68k_effective_address(context, opcode & 63, size, 0, 1);
-        uint32 bound = syn68k_ea_read_operand(context, ea, size);
-        if (context->error)
-            return integer_exception(step, context, context->error == 11 ? 4 : context->error, pc,
-                                     context->fault_address, context->error == 2 ? 7 : 0);
-        uint32 raw = cpu_state.regs[(opcode >> 9) & 7].ul.n;
-        int32 value = size == 2 ? (int16)raw : (int32)raw;
-        int32 upper = size == 2 ? (int16)bound : (int32)bound;
-        // Fetch the bound even for a negative Dn; access errors precede CHK.
-        // X is preserved; the undefined Z/V/C retain their incoming values.
-        if ((value < 0 || value > upper) && step) {
-            uint32 next = integer_exception(step, context, 6, context->pc, pc, 2);
-            if (step->vector == 6)
-                cpu_state.ccn = value < 0;
-            return next;
-        }
-        cpu_state.ccn = value < 0;
-        if (value < 0 || value > upper)
-            return integer_exception(step, context, 6, context->pc, pc, 2);
-        return context->pc;
-    }
-    if ((opcode & 0xF9C0) == 0x00C0 && (opcode & 0x0600) != 0x0600) {
-        unsigned mode = (opcode >> 3) & 7, ea_reg = opcode & 7;
-        if (mode != 2 && mode != 5 && mode != 6 && (mode != 7 || ea_reg > 3))
-            return integer_exception(step, context, 4, pc, 0, 0);
-        context->pc = pc + 2;
-        unsigned extension = syn68k_ea_fetch_memory(context, context->pc, 2);
-        if (context->error)
-            return integer_exception(step, context, 2, pc, context->fault_address, 7);
-        if (extension & 0x07ff)
-            return integer_exception(step, context, 4, pc, 0, 0);
-        context->pc += 2;
-        unsigned size = 1u << ((opcode >> 9) & 3), reg = extension >> 12;
-        Syn68kEA ea = syn68k_effective_address(context, opcode & 63, size, 0, 0);
-        uint32 lower = syn68k_ea_read_memory(context, ea.address, size);
-        uint32 upper = syn68k_ea_read_memory(context, ea.address + size, size);
-        if (context->error)
-            return integer_exception(step, context, context->error == 11 ? 4 : context->error, pc,
-                                     context->fault_address, context->error == 2 ? 7 : 0);
-        uint32 value = cpu_state.regs[reg].ul.n;
-        if (reg & 8) {
-            if (size == 1) {
-                lower = (int8)lower;
-                upper = (int8)upper;
-            }
-            else if (size == 2) {
-                lower = (int16)lower;
-                upper = (int16)upper;
-            }
-        }
-        else if (size < 4)
-            value &= size == 1 ? 0xff : 0xffff;
-        uint32 mask = reg & 8 || size == 4 ? ~(uint32)0 : size == 1 ? 0xff : 0xffff;
-        unsigned nonzero = value != lower && value != upper;
-        unsigned outside = ((value - lower) & mask) > ((upper - lower) & mask);
-        if ((extension & 0x0800) && outside && step) {
-            uint32 next = integer_exception(step, context, 6, context->pc, pc, 2);
-            if (step->vector == 6) {
-                cpu_state.ccnz = nonzero;
-                cpu_state.ccc = outside;
-            }
-            return next;
-        }
-        cpu_state.ccnz = nonzero;
-        cpu_state.ccc = outside;
-        if ((extension & 0x0800) && outside)
-            return integer_exception(step, context, 6, context->pc, pc, 2);
-        return context->pc;
-    }
-    return integer_exception(step, context, 4, pc, 0, 0);
-}
+#include "bounds040.h"
 
 static int integer_opcode(unsigned opcode)
 {
@@ -730,7 +622,7 @@ static uint32 execute_integer(uint32 pc, unsigned opcode, Syn68kEAContext* conte
     if ((opcode & 0xFFC0) == 0xF600)
         return move16(pc, opcode, context, step);
     if ((opcode & 0xF140) == 0x4100 || ((opcode & 0xF9C0) == 0x00C0 && (opcode & 0x600) != 0x600))
-        return checked_bounds(pc, opcode, context, step);
+        return bounds_address(pc, opcode, context, step);
     if (control_opcode(opcode) || (opcode == 0x4e72 && context->memory))
         return execute_control(pc, opcode, context, step);
     if ((opcode & 0xf0c0) == 0xc0c0)

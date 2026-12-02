@@ -382,7 +382,21 @@ static void operand(unsigned logical, unsigned size, uint32_t value)
         ram[physical(logical + i)] = value >> ((size - i - 1) * 8);
 }
 
-static void bounds(void)
+static void bounds_step(int native, uint32 pc, unsigned opcode, Syn68kIntegerStep* result)
+{
+#ifdef GENERATE_X64_CODE
+    if (native) {
+        assert(syn68k_x64_mapped_mmu(pc, opcode, &memory, result) == 1);
+        return;
+    }
+#else
+    (void)native;
+    (void)opcode;
+#endif
+    assert(syn68k_integer_step(pc, &memory, result));
+}
+
+static void bounds(int native)
 {
     const uint32_t values[] = {0, 1, 3, 7, 10, 0x7FFF, 0x8000, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF};
     for (unsigned page8k = 0; page8k < 2; ++page8k)
@@ -391,14 +405,15 @@ static void bounds(void)
                 for (unsigned sample = 0; sample < 10; ++sample) {
                     fixture(page8k, privileged);
                     unsigned pc = 0x10000 + page_size - 2;
-                    code_word(pc, size == 2 ? 0x4190 : 0x4110);
+                    unsigned opcode = size == 2 ? 0x4190 : 0x4110;
+                    code_word(pc, opcode);
                     EM_D0 = values[sample];
                     EM_A0 = 0x20000 + page_size - 1;
                     operand(EM_A0, size, 7);
                     flags(31);
                     int32_t value = size == 2 ? (int16_t)EM_D0 : (int32_t)EM_D0;
                     Syn68kIntegerStep result;
-                    assert(syn68k_integer_step(pc, &memory, &result));
+                    bounds_step(native, pc, opcode, &result);
                     assert(result.vector == (value < 0 || value > 7 ? 6U : 0U));
                     assert(status() == (23U | (value < 0 ? 8 : 0)));
                     if (result.vector)
@@ -420,7 +435,8 @@ static void bounds(void)
                                     uint32_t lower = values[lower_i] & mask;
                                     uint32_t upper = values[upper_i] & mask;
                                     uint32_t value = values[value_i];
-                                    code_word(pc, 0x00D0 | field << 9);
+                                    unsigned opcode = 0x00d0 | field << 9;
+                                    code_word(pc, opcode);
                                     code_word(pc + 2, reg << 12 | (trap ? 0x800 : 0));
                                     EM_A0 = 0x20000 + page_size - size;
                                     operand(EM_A0, size, lower);
@@ -436,7 +452,7 @@ static void bounds(void)
                                                                  : value < lower && value > upper;
                                     flags(31);
                                     Syn68kIntegerStep result;
-                                    assert(syn68k_integer_step(pc, &memory, &result));
+                                    bounds_step(native, pc, opcode, &result);
                                     assert(result.vector == (trap && outside ? 6U : 0U));
                                     assert(status() ==
                                            (26U | (outside ? 1 : 0) | (value == lower || value == upper ? 4 : 0)));
@@ -702,6 +718,8 @@ int main(int argc, char** argv)
 #ifdef GENERATE_X64_CODE
     if (argc > 1) {
         uint64 emits_before = syn68k_native_compile_count(), hits_before = syn68k_aot_hit_count();
+        bounds(1);
+        printf("%u native mapped CHK, CHK2 and CMP2 cases passed.\n", cases);
         native_stack_reads();
         native_branch_extensions();
         native_move16_ram();
@@ -725,7 +743,7 @@ int main(int argc, char** argv)
 #endif
     movec();
     mmu_instructions();
-    bounds();
+    bounds(0);
     move_lines();
     printf("%u mapped control flow, stack, RTE and fetch-fault cases passed.\n", cases);
     return 0;

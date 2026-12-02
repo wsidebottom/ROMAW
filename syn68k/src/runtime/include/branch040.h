@@ -62,3 +62,15 @@ static uint32 branch_address(uint32 pc, unsigned opcode, Syn68kEAContext* contex
     }
     return taken ? target : integer_pc(context, context->pc);
 }
+
+static uint32 trapcc_address(uint32 pc, unsigned opcode, Syn68kEAContext* context, Syn68kIntegerStep* step)
+{
+    unsigned bytes = (opcode & 255) == 0xfc ? 0 : (opcode & 255) == 0xfa ? 2 : 4;
+    context->pc = pc + 2 + bytes;
+    if (bytes)
+        syn68k_ea_fetch_memory(context, pc + 2, bytes);
+    if (context->error)
+        return integer_exception(step, context, 2, pc, context->fault_address, 7);
+    return condition_true((opcode >> 8) & 15) ? integer_exception(step, context, 7, context->pc, pc, 2)
+                                              : context->pc;
+}

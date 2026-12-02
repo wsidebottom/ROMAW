@@ -44,16 +44,7 @@ __attribute__((used, noinline)) void native040_ea_body(void)
     context->memory = original;
 }
 
-static inline uint32 integer_exception(Syn68kIntegerStep* step, const Syn68kEAContext* context, unsigned vector,
-                                       uint32 pc, uint32 address, unsigned format)
-{
-    step->vector = vector;
-    step->exception_pc = pc;
-    step->fault_address = address;
-    step->format = format;
-    step->access = context->access;
-    return pc;
-}
+#include "exception040.h"
 
 #define write_checked_memory syn68k_ea_write_memory
 #include "movem040.h"
@@ -64,6 +55,7 @@ static inline uint32 integer_exception(Syn68kIntegerStep* step, const Syn68kEACo
 #include "condition040.h"
 #include "branch040.h"
 #include "locked040.h"
+#include "bounds040.h"
 #define write_stack_long(context, value) syn68k_ea_write_memory(context, EM_A7, 4, value)
 #include "control-address040.h"
 #include "stack040.h"
@@ -90,6 +82,10 @@ __attribute__((used, noinline)) void native040_integer_ea_body(void)
         packet->step.next = branch_subroutine(packet->pc, packet->opcode, context, &packet->step);
     else if (locked040_opcode(packet->opcode))
         packet->step.next = native_locked_address(packet->pc, packet->opcode, context, &packet->step);
+    else if (bounds040_opcode(packet->opcode))
+        packet->step.next = bounds_address(packet->pc, packet->opcode, context, &packet->step);
+    else if (trapcc040_opcode(packet->opcode))
+        packet->step.next = trapcc_address(packet->pc, packet->opcode, context, &packet->step);
     else if (branch040_opcode(packet->opcode))
         packet->step.next = branch_address(packet->pc, packet->opcode, context, &packet->step);
     else if (stack040_opcode(packet->opcode))
