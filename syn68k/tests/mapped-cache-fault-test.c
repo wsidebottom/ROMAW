@@ -550,14 +550,14 @@ static void malformed(unsigned mode)
     }
 }
 
-static unsigned injected_locked_line;
+static unsigned injected_locked_line, locked_push_dirty;
 
 static int inject_locked_line_after_prefix(void* opaque, uint32_t address, const unsigned char* bytes, unsigned size,
                                            uint32_t attributes, unsigned fc)
 {
     int ok = failing_push(opaque, address, bytes, size, attributes, fc);
     if (ok && address >= 0x904d && address + size == 0x9050 && fc == 5) {
-        Syn68kCache040Line* victim = line(0x9050, 15, 0);
+        Syn68kCache040Line* victim = line(0x9050, locked_push_dirty, 0);
         memcpy(victim->bytes, ram + 0x9050, 16);
         ++injected_locked_line;
         armed = 1;
@@ -565,7 +565,7 @@ static int inject_locked_line_after_prefix(void* opaque, uint32_t address, const
     return ok;
 }
 
-static void compound_locked_push(unsigned mode, unsigned trace, unsigned prefix)
+static void compound_locked_push(unsigned mode, unsigned trace, unsigned prefix, unsigned single)
 {
     Syn68kMappedCPU cpu = setup(mode);
     prepare(mode);
@@ -580,6 +580,7 @@ static void compound_locked_push(unsigned mode, unsigned trace, unsigned prefix)
     put(operand, 4, EM_D0);
     put(0x8000, 2, 0x0ed0); /* CAS.L D0,D1,(A0). */
     put(0x8002, 2, 0x0040);
+    locked_push_dirty = single ? 1 : 15;
     injected_locked_line = armed = 0;
     failing_address = 0x9050;
     Syn68kMappedRun run;
@@ -590,6 +591,7 @@ static void compound_locked_push(unsigned mode, unsigned trace, unsigned prefix)
            run.step.access.cache.cycle.locked);
     for (unsigned byte = 0; byte < 4; ++byte)
         assert(ram[operand + byte] == ((byte < prefix ? EM_D1 : UINT32_C(0x11223344)) >> (24 - byte * 8) & 255));
+    assert(run.step.access.cache.push_size == (single ? 4 : 16));
     Syn68kIntegerStep invalid = run.step;
     invalid.access.cache.cycle.locked = 0;
     invalid.access.cache.cycle.traffic = CACHE040_NORMAL;
@@ -605,8 +607,9 @@ static void compound_locked_push(unsigned mode, unsigned trace, unsigned prefix)
     memory.write = failing_push;
     cleanup(0x9050);
     put(0x8102, 2, 24); /* Keep the trace PC at offset 8. */
-    put(0x8136, 2, 24);
-    unsigned handler_end = 0x8138;
+    unsigned handler_end = single ? 0x8114 : 0x8138;
+    put(handler_end - 4, 2, 0x202f);
+    put(handler_end - 2, 2, 24);
     put(handler_end, 2, 0x222f); /* MOVE.L WB2D(A7),D1. */
     put(handler_end + 2, 2, 36);
     put(handler_end + 4, 2, 0x206f); /* MOVEA.L WB2A(A7),A0. */
@@ -615,19 +618,20 @@ static void compound_locked_push(unsigned mode, unsigned trace, unsigned prefix)
     put(handler_end + 10, 2, 0x4e73);
     assert(syn68k_mapped_exception_enter(&cpu, &run.step, 0, &delivery));
     assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == 0x8100 && EM_A7 == 0x9fc4);
-    assert(get(EM_A7 + 2, 4) == 0x8004 && get(EM_A7 + 6, 2) == 0x7008 && get(EM_A7 + 12, 2) == (trace ? 0x2260 : 0x260));
+    assert(get(EM_A7 + 2, 4) == 0x8004 && get(EM_A7 + 6, 2) == 0x7008 && get(EM_A7 + 12, 2) == (0x200 | (single ? 0 : 0x60) | (trace ? 0x2000 : 0)));
     assert(get(EM_A7 + 8, 4) == (trace ? 0x8000 : 0));
     assert(get(EM_A7 + 14, 2) == 0 && get(EM_A7 + 16, 2) == 0x85 && get(EM_A7 + 18, 2) == 0);
     assert(get(EM_A7 + 20, 4) == 0x9050 && get(EM_A7 + 40, 4) == 0x9050);
     assert(get(EM_A7 + 32, 4) == operand && get(EM_A7 + 36, 4) == 0xaabbccdd);
     assert(!memcmp(ram + EM_A7 + 44, push_data, sizeof push_data));
-    assert(syn68k_mapped_cpu_run(&cpu, 14, &run));
+    unsigned budget = single ? 8 : 14;
+    assert(syn68k_mapped_cpu_run(&cpu, budget, &run));
     assert(cpu.pc == 0x8004 && EM_A7 == 0xa000);
     if (trace)
-        assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.completed == 13 && run.step.vector == 9 &&
+        assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.completed + 1 == budget && run.step.vector == 9 &&
                run.step.format == 2 && run.step.exception_pc == 0x8004 && run.step.fault_address == 0x8000);
     else
-        assert(run.reason == SYN68K_MAPPED_BUDGET && run.completed == 14);
+        assert(run.reason == SYN68K_MAPPED_BUDGET && run.completed == budget);
     assert(get(operand, 4) == 0xaabbccdd);
     unsigned suffix = 4 - prefix;
     assert(!memcmp(ram + 0x9050 + suffix, push_data + suffix, 16 - suffix));
@@ -643,7 +647,8 @@ int main(int argc, char** argv)
         rte_push(mode);
         for (unsigned trace = 0; trace < 4; ++trace)
             for (unsigned prefix = 1; prefix < 4; ++prefix)
-                compound_locked_push(mode, trace, prefix);
+                for (unsigned single = 0; single < 2; ++single)
+                    compound_locked_push(mode, trace, prefix, single);
         maintenance(mode);
         read_faults(mode, 0, 0);
         read_faults(mode, 0, 1);
