@@ -603,6 +603,9 @@ EOF
         "$fixture/flat-test.exe" "$(wslpath -m "$fixture/$directory")" 0 "$compiled"
         "$fixture/flat-test.exe" "$(wslpath -m "$fixture/$directory")" 1 "$compiled"
       done
+      mkdir -p "$fixture/flat-divzero"
+      "$fixture/flat-test.exe" "$(wslpath -m "$fixture/flat-divzero")" 0 3
+      "$fixture/flat-test.exe" "$(wslpath -m "$fixture/flat-divzero")" 1 3
       "$fixture/flat-test.exe" "$(wslpath -m "$fixture/flat-trace")" 0 2
       "$fixture/flat-test.exe" "$(wslpath -m "$fixture/flat-trace")" 1 2
       "$cc" -std=gnu17 -g -O2 -Isyn68k/obj/src/include -Isyn68k/src/include \

@@ -143,16 +143,24 @@ static void fpu_rounding(emitter* out, int mapped)
     fpu_packet(out, 0x89, 0, offsetof(FPUInvocation, arithmetic.rounding), 0); // Also clear flags/tininess.
 }
 
-static void fpu_result_guard(emitter* out, unsigned failures[], unsigned* count)
+static void fpu_result_guard(emitter* out, unsigned failures[], unsigned* count, int arithmetic)
 {
     fpu_packet(out, 0x83, 7, offsetof(FPUInvocation, arithmetic.status), 0);
     byte(out, 0);
     failures[(*count)++] = jump(out, 0x85);
     fpu_packet(out, 0x0fb6, 0, offsetof(FPUInvocation, arithmetic.flags), 0);
     byte(out, 0xa9);
-    word32(out, ~0x20u); // Only masked inexact is an ordinary result.
+    word32(out, arithmetic ? ~0x24u : ~0x20u);
     failures[(*count)++] = jump(out, 0x85);
-    FP_BYTES(out, 0x85, 0xc0);
+    if (arithmetic) {
+        FP_BYTES(out, 0xa8, 4); // Divide by zero is separate from inexact.
+        unsigned no_divzero = jump(out, 0x84);
+        fpu_cpu(out, 0xf7, 0, offsetof(CPUState, fpu.fpcr));
+        word32(out, 0x400);
+        failures[(*count)++] = jump(out, 0x85);
+        patch(out, no_divzero, out->size);
+    }
+    FP_BYTES(out, 0xa8, 0x20);
     unsigned exact = jump(out, 0x84);
     fpu_cpu(out, 0xf7, 0, offsetof(CPUState, fpu.fpcr));
     word32(out, 0x200);
@@ -311,7 +319,7 @@ static unsigned fpu_data_register_destination(emitter* out, unsigned opcode, uin
     fpu_packet(out, 0x89, 2, offsetof(FPUInvocation, arithmetic.source.low), 1);
     fpu_normal_guard(out, failures, count, 0);
     fpu_call_root(out, UINT32_MAX, failures, count);
-    fpu_result_guard(out, failures, count);
+    fpu_result_guard(out, failures, count, 0);
 
     // Move-out updates status/accrued flags without changing floating CCs.
     fpu_cpu(out, 0x8b, 2, offsetof(CPUState, fpu.fpsr));
@@ -567,7 +575,7 @@ static unsigned fpu_mapped_destination(emitter* out, unsigned ea, uint32 pc, uns
     unsigned raw_extended = jump(out, 0x84);
     fpu_call_root(out, UINT32_MAX, failures, count);
     patch(out, raw_extended, out->size);
-    fpu_result_guard(out, failures, count);
+    fpu_result_guard(out, failures, count, 0);
     fpu_cpu(out, 0x8b, 2, offsetof(CPUState, fpu.fpsr));
     FP_BYTES(out, 0x81, 0xe2);
     word32(out, 0xffff00ff);
@@ -895,7 +903,7 @@ static int fpu_register_mode(emitter* out, unsigned opcode, uint32 pc, int mappe
     patch(out, test_only, out->size);
 
     fpu_call_root(out, UINT32_MAX, failures, &count);
-    fpu_result_guard(out, failures, &count);
+    fpu_result_guard(out, failures, &count, 1);
 
     // Commit CC/status from the unscaled condition result, or the actual zero.
     FP_BYTES(out, 0x4d, 0x8d, 0x88);
@@ -937,12 +945,18 @@ static int fpu_register_mode(emitter* out, unsigned opcode, uint32 pc, int mappe
     FP_BYTES(out, 0x81, 0xe2);
     word32(out, 0x00ff00ff);
     FP_BYTES(out, 0x09, 0xc2);
-    fpu_packet(out, 0x80, 7, offsetof(FPUInvocation, arithmetic.flags), 0);
-    byte(out, 0);
+    fpu_packet(out, 0xf6, 0, offsetof(FPUInvocation, arithmetic.flags), 0);
+    byte(out, 0x20);
     unsigned no_inexact = jump(out, 0x84);
     FP_BYTES(out, 0x81, 0xca);
     word32(out, 0x208);
     patch(out, no_inexact, out->size);
+    fpu_packet(out, 0xf6, 0, offsetof(FPUInvocation, arithmetic.flags), 0);
+    byte(out, 4);
+    unsigned no_divzero = jump(out, 0x84);
+    FP_BYTES(out, 0x81, 0xca);
+    word32(out, 0x410);
+    patch(out, no_divzero, out->size);
     fpu_cpu(out, 0x89, 2, offsetof(CPUState, fpu.fpsr));
     fpu_cpu(out, 0xc7, 0, offsetof(CPUState, fpu.fpiar));
     word32(out, pc);

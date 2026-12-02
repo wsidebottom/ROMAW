@@ -156,6 +156,8 @@ uint32 __wrap_trap_exception(uint32 vector, uint32 pc, uint32 address, unsigned 
     return 0x7654;
 }
 
+static unsigned divide_zero_case;
+
 static void flat_setup(unsigned opcode, unsigned command, unsigned mode)
 {
     setup(opcode & 63, command, mode);
@@ -235,6 +237,12 @@ static void flat_setup(unsigned opcode, unsigned command, unsigned mode)
                 *(unsigned char*)SYN68K_TO_US(target + i) = ram[original + i];
         for (unsigned i = 8; i < 16; ++i)
             cpu_state.regs[i].ul.n = flat_alias_address;
+    }
+    if (divide_zero_case) {
+        cpu_state.fpu.fpcr = mode & 4 ? 0x400 : 0;
+        cpu_state.fpu.fpsr = 0x08a52008;
+        cpu_state.fpu.regs[0] = (Syn68kFP80){0x3fff | ((mode & 1) << 15), UINT64_C(0x8000000000000000)};
+        cpu_state.fpu.regs[1] = (Syn68kFP80){(mode & 2) << 14, 0};
     }
     memset(&flat_trap, 0, sizeof flat_trap);
 }
@@ -419,6 +427,17 @@ static void flat_trace_cases(void)
     syn68k_bus_read = NULL;
 }
 
+static void flat_divide_zero_cases(void)
+{
+    const unsigned operations[] = {0x20, 0x24, 0x60, 0x64};
+    divide_zero_case = 1;
+    for (flat_compiled = 0; flat_compiled < 2; ++flat_compiled)
+        for (unsigned i = 0; i < sizeof operations / sizeof *operations; ++i)
+            for (unsigned mode = 0; mode < 8; ++mode)
+                flat_compare(0xf200, 0x0400 | operations[i], mode, mode & 4);
+    flat_compiled = divide_zero_case = 0;
+}
+
 int main(int argc, char** argv)
 {
     assert(argc == 1 || argc == 4);
@@ -434,6 +453,19 @@ int main(int argc, char** argv)
     if (argc == 4) {
         assert(!_putenv_s("SYN68K_AOT_CACHE", argv[1]));
         unsigned warm = atoi(argv[2]);
+        if (atoi(argv[3]) == 3) {
+            uint64 emitted_before = syn68k_native_compile_count(), hits_before = syn68k_aot_hit_count();
+            flat_divide_zero_cases();
+            uint64 emitted = syn68k_native_compile_count() - emitted_before;
+            uint64 hits = syn68k_aot_hit_count() - hits_before;
+            assert(warm ? !emitted && hits : emitted);
+            printf("%u flat divide-zero cases passed; emitted=%llu hits=%llu\n", cases,
+                   (unsigned long long)emitted, (unsigned long long)hits);
+            syn68k_x64_mapped_clear();
+            free(flat_alias_allocation);
+            free(expected_flat_aliases);
+            return 0;
+        }
         if (atoi(argv[3]) == 2) {
             uint64 emitted_before = syn68k_native_compile_count(), hits_before = syn68k_aot_hit_count();
             flat_trace_cases();
@@ -593,6 +625,7 @@ int main(int argc, char** argv)
     syn68k_x64_mapped_clear();
     free(flat_alias_allocation);
     free(expected_flat_aliases);
+    flat_divide_zero_cases();
     printf("%u flat decoded/compiled FPU memory/control/list/predicate/frame cases passed\n", cases);
     return 0;
 }

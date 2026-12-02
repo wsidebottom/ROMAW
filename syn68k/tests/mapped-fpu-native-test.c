@@ -307,6 +307,15 @@ static void special_arithmetic(void)
             }
         }
     }
+    const unsigned divisions[] = {0x20, 0x24, 0x60, 0x64};
+    for (unsigned mode = 0; mode < 16; ++mode)
+        for (unsigned i = 0; i < sizeof divisions / sizeof *divisions; ++i)
+            for (unsigned sign = 0; sign < 4; ++sign) {
+                special_source = (Syn68kFP80){(sign & 1) << 15, 0};
+                special_target = (Syn68kFP80){0x3fff | ((sign & 2) << 14), finite.significand};
+                compare_native(0, 0x80 | divisions[i], mode, 1);
+                compare_native(0, 0x80 | divisions[i], mode, 0);
+            }
     special_operands = 0;
 }
 #ifndef MAPPED_FPU_TEST_ENTRY
