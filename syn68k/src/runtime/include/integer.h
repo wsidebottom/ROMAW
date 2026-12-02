@@ -105,6 +105,11 @@ typedef struct {
 int syn68k_integer_step(uint32_t pc, Syn68kMMU040Memory* memory, Syn68kIntegerStep* result);
 /* Same dispatch after an opcode fetched by the mapped stream romaw. */
 int syn68k_integer_step_decoded(uint32_t pc, unsigned opcode, Syn68kMMU040Memory* memory, Syn68kIntegerStep* result);
+static inline int branch040_opcode(unsigned opcode)
+{
+    return (opcode & 0xf0f8) == 0x50c8 || (opcode >> 12 == 6 && (opcode & 0x0f00) != 0x0100);
+}
+
 static inline int stack040_opcode(unsigned opcode)
 {
     return (opcode & 0xfff0) == 0x4e50 || (opcode & 0xfff8) == 0x4808 ||

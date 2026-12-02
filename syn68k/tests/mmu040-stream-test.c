@@ -1184,7 +1184,9 @@ static void guest_control_branches(void)
                                 }
                                 Syn68kMappedCPU cpu = {.pc = 0x10000, .memory = &memory, .native = native_execution};
                                 Syn68kMappedRun run;
+                                uint64 executions = syn68k_x64_executions;
                                 assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+                                assert(syn68k_x64_executions == executions + !!native_execution);
                                 unsigned vector = odd ? 3 : traced ? 9 : 0;
                                 assert(run.reason == (vector ? SYN68K_MAPPED_EXCEPTION : SYN68K_MAPPED_BUDGET) &&
                                        run.step.vector == vector && cpu.pc == (odd ? 0x10000u : expected_pc) &&

@@ -151,45 +151,7 @@ static void push_short_frame(uint16 sr, uint32 pc, unsigned vector, unsigned for
     WRITE_WORD(frame + 3, (format << 12) | (vector << 2));
 }
 
-static int condition_true(unsigned condition)
-{
-    int c = !!cpu_state.ccc, v = !!cpu_state.ccv, n = !!cpu_state.ccn;
-    int z = !cpu_state.ccnz;
-    switch (condition) {
-    case 0:
-        return 1;
-    case 1:
-        return 0;
-    case 2:
-        return !c && !z;
-    case 3:
-        return c || z;
-    case 4:
-        return !c;
-    case 5:
-        return c;
-    case 6:
-        return !z;
-    case 7:
-        return z;
-    case 8:
-        return !v;
-    case 9:
-        return v;
-    case 10:
-        return !n;
-    case 11:
-        return n;
-    case 12:
-        return n == v;
-    case 13:
-        return n != v;
-    case 14:
-        return !z && n == v;
-    default:
-        return z || n != v;
-    }
-}
+#include "condition040.h"
 
 /* Cache only an existing return block. Never fetch/compile a return site
    before the callee actually returns to it. Any block destruction clears the
@@ -467,11 +429,7 @@ static uint32 move_peripheral(uint32 pc, unsigned opcode, Syn68kEAContext* conte
     return pc + 4;
 }
 
-static uint32 integer_pc(const Syn68kEAContext* context, uint32 value)
-{
-    return context->memory ? value : CLEAN(value);
-}
-
+#include "branch040.h"
 static uint32 execute_cache(uint32 pc, unsigned opcode, Syn68kEAContext* context, Syn68kIntegerStep* step)
 {
     if (!(opcode & 0x18))
@@ -540,47 +498,8 @@ static uint32 execute_control(uint32 pc, unsigned opcode, Syn68kEAContext* conte
             cpu_state.regs[reg].ul.n = value;
         return pc + 4;
     }
-    if ((opcode & 0xf0f8) == 0x50c8) {
-        context->pc = pc + 2;
-        int32 displacement = (int16)syn68k_ea_fetch_memory(context, context->pc, 2);
-        if (context->error)
-            return integer_exception(step, context, 2, pc, context->fault_address, 7);
-        /* The conditional-branch prefetch rule also applies on fallthrough. */
-        if (step)
-            step->prefetch_address = integer_pc(context, pc + 2 + displacement);
-        if (!condition_true((opcode >> 8) & 15)) {
-            unsigned reg = opcode & 7;
-            uint32 original = cpu_state.regs[reg].ul.n;
-            uint16 counter = original - 1;
-            cpu_state.regs[reg].ul.n = (original & 0xffff0000u) | counter;
-            if (counter != 0xffff) {
-                if (step)
-                    step->flow_changed = 1;
-                return integer_pc(context, pc + 2 + displacement);
-            }
-        }
-        return integer_pc(context, pc + 4);
-    }
-    if ((opcode >> 12) == 6 && ((opcode >> 8) & 15) != 1) {
-        context->pc = pc + 2;
-        unsigned size = (opcode & 255) == 0 ? 2 : (opcode & 255) == 255 ? 4 : 0;
-        uint32 displacement = (int8)opcode;
-        if (size) {
-            displacement = syn68k_ea_fetch_memory(context, context->pc, size);
-            if (context->error)
-                return integer_exception(step, context, 2, pc, context->fault_address, 7);
-            if (size == 2)
-                displacement = (int16)displacement;
-            context->pc += size;
-        }
-        uint32 target = integer_pc(context, pc + 2 + displacement);
-        unsigned taken = condition_true((opcode >> 8) & 15);
-        if (step) {
-            step->flow_changed = taken;
-            step->prefetch_address = target;
-        }
-        return taken ? target : integer_pc(context, context->pc);
-    }
+    if (branch040_opcode(opcode))
+        return branch_address(pc, opcode, context, step);
     if ((opcode & 0xff00) == 0x6100)
         return branch_subroutine(pc, opcode, context, step);
     if (stack040_opcode(opcode))
