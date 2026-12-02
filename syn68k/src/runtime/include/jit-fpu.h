@@ -89,8 +89,6 @@ static void fpu_normal_guard(emitter* out, unsigned failures[], unsigned* count,
     byte(out, 0x3d);
     word32(out, 0x7fff);
     unsigned special = jump(out, 0x84);
-    if (!allow_nonfinite)
-        failures[(*count)++] = special;
     FP_BYTES(out, 0x48, 0x85, 0xd2);
     unsigned zero = jump(out, 0x84);
     failures[(*count)++] = jump(out, 0x89); // Nonzero unnormal/denormal operand.
@@ -99,8 +97,20 @@ static void fpu_normal_guard(emitter* out, unsigned failures[], unsigned* count,
     FP_BYTES(out, 0x85, 0xc0);
     failures[(*count)++] = jump(out, 0x85);
     patch(out, normal, out->size);
-    if (allow_nonfinite)
+    if (allow_nonfinite) {
         patch(out, special, out->size);
+    }
+    else {
+        unsigned finite = fpu_jump(out);
+        patch(out, special, out->size);
+        // A canonical infinity has only the explicit integer bit set.
+        FP_BYTES(out, 0x49, 0xb9);
+        word32(out, 0);
+        word32(out, 0x80000000);
+        FP_BYTES(out, 0x4c, 0x39, 0xca); // CMP RDX,R9.
+        failures[(*count)++] = jump(out, 0x85);
+        patch(out, finite, out->size);
+    }
 }
 
 static void fpu_rounding(emitter* out, int mapped)

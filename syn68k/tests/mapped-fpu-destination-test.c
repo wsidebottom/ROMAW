@@ -86,11 +86,12 @@ static const Syn68kFP80 samples[] = {
     {0xbffe, UINT64_C(0xfffffffffffffffe)},
     {0xc01e, UINT64_C(0x8000000000000000)}, // Exact negative integer minimum erratum.
     {1, UINT64_C(0x8000000000000000)},
-    {0x7fff, UINT64_C(0x8000000000000000)}, // Special inputs retain the checked pre-EA path.
+    {0x7fff, UINT64_C(0x8000000000000000)},
     {0x7fff, UINT64_C(0xc000000000000001)},
     {0x7fff, UINT64_C(0xa000000000000001)},
     {0, 1},
     {0x3fff, UINT64_C(0x7000000000000000)},
+    {0xffff, UINT64_C(0x8000000000000000)},
 };
 
 static void destination_setup(unsigned ea, unsigned command, unsigned mode)
@@ -236,6 +237,18 @@ static void invalid_destination_packets(void)
     assert(!__real_syn68k_fpu_finish_destination(&valid, &memory, NULL));
 }
 
+static void infinity_destinations(void)
+{
+    const unsigned formats[] = {1, 2, 5};
+    for (unsigned sign = 0; sign < 2; ++sign) {
+        sample_index = sign ? sizeof samples / sizeof *samples - 1 : 9;
+        for (unsigned mode = 0; mode < 16; ++mode) {
+            compare_destination(0, 0x6400, mode, 1);
+            for (unsigned format = 0; format < sizeof formats / sizeof *formats; ++format)
+                compare_destination(24, 0x6000 | formats[format] << 10, mode, 1);
+        }
+    }
+}
 int main(int argc, char** argv)
 {
     assert(argc == 1 || argc == 3);
@@ -245,12 +258,14 @@ int main(int argc, char** argv)
         for (sample_index = 2; sample_index < 9; ++sample_index)
             for (unsigned format = 0; format < 6; ++format)
                 compare_destination(24, 0x6000 | formats[format] << 10, sample_index & 15, sample_index == 2);
-        assert(syn68k_aot_hit_count() == (unsigned)atoi(argv[2]));
-        assert(syn68k_native_compile_count() == (unsigned)!atoi(argv[2]));
+        infinity_destinations();
+        assert(syn68k_aot_hit_count() == 2u * (unsigned)atoi(argv[2]));
+        assert(syn68k_native_compile_count() == 2u * (unsigned)!atoi(argv[2]));
         syn68k_x64_mapped_clear();
         puts("Mapped destination AOT consumed live formats, source registers and conversion exceptions");
         return 0;
     }
+    infinity_destinations();
     for (sample_index = 0; sample_index < 3; ++sample_index)
         for (unsigned mode = 0; mode < 16; ++mode)
             for (unsigned ea = 16; ea < 64; ++ea)
