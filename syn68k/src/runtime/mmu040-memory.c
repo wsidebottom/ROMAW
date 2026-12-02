@@ -578,7 +578,8 @@ int syn68k_mmu040_operand_status(const Syn68kMMU040Access* access, uint16_t* ssw
         access->logical != (uint32_t)(access->request + access->completed) ||
         (access->fc != 1 && access->fc != 2 && access->fc != 5 && access->fc != 6) ||
         (access->writing && access->fc != 1 && access->fc != 5) ||
-        (access->rmw && (access->completed || (access->fc != 1 && access->fc != 5))))
+        (access->rmw && ((access->fc != 1 && access->fc != 5) ||
+                        (access->completed && (!access->writing || !access->cache.cycle.locked)))))
         return 0;
     *ssw = access->fc |
            (access->size == 1   ? 0x20

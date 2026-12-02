@@ -584,14 +584,39 @@ static void compound_locked_push(unsigned mode)
     assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
     assert(injected_locked_line == 1 && run.reason == SYN68K_MAPPED_EXCEPTION && run.step.vector == 2 &&
            run.step.access.request == 0x904f && run.step.access.logical == 0x9050 && run.step.access.completed == 1 &&
-           run.step.store_state == 1 && run.step.store_locked && run.step.access.cache.fault == CACHE040_PUSH_FAULT &&
+           run.step.store_state == 2 && run.step.store_locked && run.step.access.cache.fault == CACHE040_PUSH_FAULT &&
            run.step.access.cache.cycle.locked && ram[0x904f] == 0xaa);
+    Syn68kIntegerStep invalid = run.step;
+    invalid.access.cache.cycle.locked = 0;
+    invalid.access.cache.cycle.traffic = CACHE040_NORMAL;
     CPUState before = cpu_state;
     unsigned old_reads = data_reads, old_writes = push_writes;
     Syn68kMappedDelivery delivery;
-    assert(syn68k_mapped_exception_enter(&cpu, &run.step, 0, &delivery));
-    assert(delivery.reason == SYN68K_DELIVERY_UNSUPPORTED && cpu.pc == 0x8000);
+    assert(syn68k_mapped_exception_enter(&cpu, &invalid, 0, &delivery));
+    assert(delivery.reason == SYN68K_DELIVERY_UNSUPPORTED && cpu.pc == 0x8004);
     assert(!memcmp(&before, &cpu_state, sizeof before) && data_reads == old_reads && push_writes == old_writes);
+
+    unsigned char push_data[16];
+    memcpy(push_data, run.step.access.cache.push_data, sizeof push_data);
+    memory.write = failing_push;
+    cleanup(0x9050);
+    unsigned handler_end = 0x8138;
+    put(handler_end, 2, 0x222f); /* MOVE.L WB2D(A7),D1. */
+    put(handler_end + 2, 2, 36);
+    put(handler_end + 4, 2, 0x206f); /* MOVEA.L WB2A(A7),A0. */
+    put(handler_end + 6, 2, 32);
+    put(handler_end + 8, 2, 0x2081); /* MOVE.L D1,(A0). */
+    put(handler_end + 10, 2, 0x4e73);
+    assert(syn68k_mapped_exception_enter(&cpu, &run.step, 0, &delivery));
+    assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == 0x8100 && EM_A7 == 0x9fc4);
+    assert(get(EM_A7 + 2, 4) == 0x8004 && get(EM_A7 + 6, 2) == 0x7008 && get(EM_A7 + 12, 2) == 0x260);
+    assert(get(EM_A7 + 14, 2) == 0 && get(EM_A7 + 16, 2) == 0x85 && get(EM_A7 + 18, 2) == 0);
+    assert(get(EM_A7 + 20, 4) == 0x9050 && get(EM_A7 + 40, 4) == 0x9050);
+    assert(get(EM_A7 + 32, 4) == 0x904f && get(EM_A7 + 36, 4) == 0xaabbccdd);
+    assert(!memcmp(ram + EM_A7 + 44, push_data, sizeof push_data));
+    assert(syn68k_mapped_cpu_run(&cpu, 14, &run));
+    assert(run.reason == SYN68K_MAPPED_BUDGET && run.completed == 14 && cpu.pc == 0x8004 && EM_A7 == 0xa000);
+    assert(get(0x904f, 4) == 0xaabbccdd && !memcmp(ram + 0x9053, push_data + 3, 13));
     ++cases;
 }
 
