@@ -8055,6 +8055,7 @@ int main(int argc, char** argv)
             guest_scalar_trace_writebacks();
             read_callback_guards();
             rte_address_callback_restarts();
+            rte_user_progress_guards();
             moves_streams();
             stack_store_completions();
             guest_control_branches();
