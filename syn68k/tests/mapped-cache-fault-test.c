@@ -568,6 +568,26 @@ static int inject_locked_line_after_prefix(void* opaque, uint32_t address, const
     return ok;
 }
 
+static unsigned cleanup_address[16], cleanup_size[16], cleanup_count;
+
+static int observe_locked_cleanup_write(void* opaque, uint32_t address, const unsigned char* bytes, unsigned size,
+                                        uint32_t attributes, unsigned fc)
+{
+    if (address >= 0x904d && address < 0x9074) {
+        assert(cleanup_count < sizeof cleanup_address / sizeof *cleanup_address);
+        cleanup_address[cleanup_count] = address;
+        cleanup_size[cleanup_count++] = size;
+    }
+    return failing_push(opaque, address, bytes, size, attributes, fc);
+}
+
+static int observe_locked_cleanup_read(void* opaque, uint32_t address, unsigned char* bytes, unsigned size,
+                                       uint32_t attributes, unsigned fc)
+{
+    assert(address < 0x904d || address >= 0x9074);
+    return failing_fill(opaque, address, bytes, size, attributes, fc);
+}
+
 static void compound_locked_push(unsigned mode, unsigned trace, unsigned prefix, unsigned single, unsigned beat, unsigned pair)
 {
     Syn68kMappedCPU cpu = setup(mode);
@@ -675,6 +695,9 @@ static void compound_locked_push(unsigned mode, unsigned trace, unsigned prefix,
     if (tail)
         assert(get(EM_A7 + 24, 4) == 0x9070 && get(EM_A7 + 28, 4) == 0xdeadbeef);
     assert(!memcmp(ram + EM_A7 + 44, push_data, sizeof push_data));
+    cleanup_count = 0;
+    memory.write = observe_locked_cleanup_write;
+    memory.read = observe_locked_cleanup_read;
     unsigned budget = (single ? 8 : 14) + (tail ? 3 : 0);
     assert(syn68k_mapped_cpu_run(&cpu, budget, &run));
     assert(cpu.pc == next && EM_A7 == 0xa000);
@@ -683,6 +706,19 @@ static void compound_locked_push(unsigned mode, unsigned trace, unsigned prefix,
                run.step.format == 2 && run.step.exception_pc == next && run.step.fault_address == 0x8000);
     else
         assert(run.reason == SYN68K_MAPPED_BUDGET && run.completed == budget);
+    unsigned pushed = single ? 4 : 16, entry = 0;
+    for (unsigned offset = 0; offset < pushed; offset += 4, ++entry)
+        assert(entry < cleanup_count && cleanup_address[entry] == push_address + offset && cleanup_size[entry] == 4);
+    for (unsigned offset = 0; offset < 4; ++entry) {
+        assert(entry < cleanup_count && cleanup_address[entry] == operand + offset && cleanup_size[entry] > 0);
+        offset += cleanup_size[entry];
+        assert(offset <= 4);
+    }
+    if (tail) {
+        assert(entry < cleanup_count && cleanup_address[entry] == 0x9070 && cleanup_size[entry] == 4);
+        ++entry;
+    }
+    assert(entry == cleanup_count);
     assert(get(operand, 4) == 0xaabbccdd);
     if (pair)
         assert(get(0x9070, 4) == 0xdeadbeef);
