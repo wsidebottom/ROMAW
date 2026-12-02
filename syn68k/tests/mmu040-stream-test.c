@@ -7642,6 +7642,66 @@ static void guest_fpu_mmu_traces(void)
 
 /* MC68040UM 8.2.6: T1 applies to normal completion; these T0 classes
    serialize the pipeline even though their next PC is linear. */
+static void guest_status_memory(void)
+{
+    const unsigned status_values[] = {0x001a, 0x201a, 0x301a, 0xffff};
+    unsigned initial = cases;
+    for (unsigned page8k = 0; page8k < 2; ++page8k)
+        for (unsigned master = 0; master < 2; ++master)
+            for (unsigned op = 0; op < 2; ++op)
+                for (unsigned v = 0; v < sizeof status_values / sizeof *status_values; ++v)
+                    for (unsigned fault = 0; fault < 3; ++fault) {
+                        unsigned pc = 0x10000, address = 0x20040;
+                        unsigned entry = 0x2011 | master << 12;
+                        unsigned value = status_values[v];
+                        fixture(page8k, 1);
+                        set_status(entry);
+                        cpu_state.usp = 0x20100;
+                        cpu_state.isp = 0x20200;
+                        cpu_state.msp = 0x20300;
+                        EM_A0 = address;
+                        EM_A7 = 0x20400;
+                        code_word(pc, op ? 0x40d0 : 0x46d0);
+                        code_word(address, value);
+                        if (fault == 1) {
+                            if (op)
+                                fail_write_physical = physical(address);
+                            else
+                                fail_physical = physical(address);
+                        }
+                        else if (fault == 2)
+                            put32(pte(address), 0);
+                        Syn68kMappedCPU cpu = {.pc = pc, .memory = &memory, .native = native_execution};
+                        Syn68kMappedRun run;
+                        uint64 executions = syn68k_x64_executions;
+                        assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+                        assert(syn68k_x64_executions == executions + !!native_execution);
+                        assert(run.step.vector == (fault ? 2 : 0) && run.completed == !fault);
+                        assert(run.reason == (fault ? SYN68K_MAPPED_EXCEPTION : SYN68K_MAPPED_BUDGET));
+                        unsigned next_sr = fault || op ? entry : value & 0xf71f;
+                        assert(status() == next_sr && EM_A0 == address);
+                        unsigned old_bank = master ? 2 : 1;
+                        unsigned new_bank = !(next_sr & 0x2000) ? 0 : (next_sr & 0x1000) ? 2 : 1;
+                        unsigned banks[] = {0x20100, 0x20200, 0x20300};
+                        unsigned sp = 0x20400;
+                        if (old_bank != new_bank) {
+                            sp = banks[new_bank];
+                            banks[old_bank] = 0x20400;
+                        }
+                        assert(cpu_state.usp == banks[0] && cpu_state.isp == banks[1] &&
+                               cpu_state.msp == banks[2] && EM_A7 == sp);
+                        assert(mapped_value(address, 2) == (op && !fault ? entry : value));
+                        if (fault) {
+                            assert(run.step.format == 7 && run.step.access.request == address &&
+                                   run.step.access.size == 2 && run.step.access.writing == op);
+                        }
+                        else
+                            assert(cpu.pc == pc + 2);
+                        ++cases;
+                    }
+    printf("%u mapped SR memory, stack bank and access error cases passed\n", cases - initial);
+}
+
 static void guest_integer_traces(void)
 {
     const struct {
@@ -7724,6 +7784,7 @@ static void guest_integer_traces(void)
                         ++cases;
                     }
     printf("%u integer T1/serializing-T0/entry-SR/privilege cases passed\n", cases - initial);
+    guest_status_memory();
 }
 
 static void stop_setup(unsigned page8k, unsigned mode, unsigned trace)
