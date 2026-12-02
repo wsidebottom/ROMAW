@@ -350,7 +350,7 @@ TEXTENSION_SUPPORT = (
 )
 
 
-def vector_cases(header="toolbox_vectors.h", count=400):
+def vector_cases(header="toolbox_vectors.h", count=406):
     source = (ROOT / "carbonlib/src" / header).read_text()
     rows = []
     for name, address, info, result in re.findall(
@@ -10358,7 +10358,7 @@ def control_manager_operations(probe):
     probe.call("CountCollectionItems", [slot(base + 28)])
     p.nonzero("serializing the document stores items in the collection")
     call("GetCollectionItem", [slot(base + 28), int.from_bytes(b"appl", "big"),
-                              int.from_bytes(b"asrb", "big"), ptr(base + 32), 0])
+                              int.from_bytes(b"sbas", "big"), ptr(base + 32), 0])
     word(32, 44, "the basic window collection record has the expected size")
     call("CreateWindowFromCollection", [0, out], -50)
     call("CreateWindowFromCollection", [slot(base + 28), out])
@@ -10376,7 +10376,7 @@ def control_manager_operations(probe):
     save(28)
     basic = struct.pack(">I8h6I", 0, 42, 45, 110, 170, 42, 45, 110, 170, 0x12345678, 0, 0, 2, 11, 0)
     tag = int.from_bytes(b"appl", "big")
-    call("AddCollectionItem", [slot(base + 28), tag, int.from_bytes(b"asrb", "big"), len(basic), probe.far_raw(basic)])
+    call("AddCollectionItem", [slot(base + 28), tag, int.from_bytes(b"sbas", "big"), len(basic), probe.far_raw(basic)])
     legacy_unicode_id = int.from_bytes(b"ustr", "big")
     legacy_title = "Legacy".encode("utf-16-be")
     call("AddCollectionItem", [slot(base + 28), tag, legacy_unicode_id, len(legacy_title), probe.far_raw(legacy_title)])
@@ -16161,7 +16161,7 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
         native_names.update(("FSExchangeObjects", "FSpExchangeFiles"))
         native_names.update(("PBExchangeFilesSync", "PBExchangeFilesAsync"))
         native_names.update(("PBExchangeObjectsSync", "PBExchangeObjectsAsync"))
-        native_names.update(("_SetEventTraceEnabled", "_TraceEvent", "_TraceEventByName", "OpenEventLog", "CloseEventLog"))
+        native_names.update(("_SetEventTraceEnabled", "_TraceEvent"))
         native_names.update(("CreateNewWindow", "CreateWindowFromCollection", "StoreWindowIntoCollection", "ShowSheetWindow", "HideSheetWindow", "RegisterWindowDefinition", "ProcessHICommand", "CreateStandardWindowMenu", "WindowPathSelect", "ResizeWindow", "CreateCustomWindow", "ReshapeCustomWindow", "NewColorDialog", "AutoSizeDialog", "MoveDialogItem", "SizeDialogItem", "GetSystemFont", "GetControlBounds"))
         native_names.update(
             (

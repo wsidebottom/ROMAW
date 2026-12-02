@@ -4640,7 +4640,7 @@ int ROMlib_carbon_create_new_window(ROMlib_carbon_ppc_frame* call)
 
 enum {
     window_collection_tag = 0x6170706c, /* appl */
-    window_collection_bounds_id = 0x61737262, /* asrb */
+    window_collection_bounds_id = 0x73626173, /* sbas */
     window_collection_title_id = 0x63667374, /* cfst */
     window_collection_record_error = -5606
 };

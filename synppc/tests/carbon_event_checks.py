@@ -19,7 +19,7 @@ import struct
 
 def event_names(root):
     source = (root / "carbonlib/src/carbon_event_entries.h").read_text()
-    return re.findall(r"^CARBON_EVENT\((\w+),", source, re.M)
+    return re.findall(r"^CARBON_EVENT\((\w+),", source, re.M) + ["_TraceEvent", "_SetEventTraceEnabled"]
 
 
 def window_property_names(root):
