@@ -1461,10 +1461,13 @@ static void guest_call_pointer_faults(void)
     unsigned first = cases;
     for (unsigned page8k = 0; page8k < 2; ++page8k)
         for (unsigned form = 13; form < 16; ++form)
-            for (unsigned scenario = 0; scenario < 8; ++scenario) {
-                unsigned prefix = scenario / 2, physical_fault = scenario & 1;
+            for (unsigned scenario = 0; scenario < 16; ++scenario) {
+                unsigned prefix = (scenario >> 1) & 3, physical_fault = scenario & 1;
+                int jump = scenario >= 8;
                 unsigned operand = 0x28100, target;
                 unsigned next = call_store_setup(page8k, form, operand, 0, 0, 0, &target);
+                if (jump)
+                    code_word(0x10000, form == 13 ? 0x4ef0 : form == 14 ? 0x4efb : 0x4ef7);
                 unsigned pointer = 0x24080, recovery_pte = 0x1c001;
                 if (prefix) {
                     pointer = 0x24000 + page_size - prefix;
@@ -1493,7 +1496,9 @@ static void guest_call_pointer_faults(void)
                     put32(descriptor, 0);
                 Syn68kMappedCPU cpu = {.pc = 0x10000, .memory = &memory, .native = native_execution};
                 Syn68kMappedRun run;
+                uint64 executions = syn68k_x64_executions;
                 assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+                assert(syn68k_x64_executions == executions + !!native_execution);
                 assert(run.reason == SYN68K_MAPPED_EXCEPTION && !run.completed && cpu.pc == 0x10000 &&
                        run.step.vector == 2 && run.step.format == 7 && run.step.restartable_read && !run.step.store_state);
                 assert(run.step.access.request == pointer && run.step.access.logical == pointer + prefix &&
@@ -1519,13 +1524,14 @@ static void guest_call_pointer_faults(void)
                        !memcmp(expected, cpu_state.regs, sizeof expected) && !status());
                 supervisor = 0;
                 assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
-                expected[15].ul.n -= 4;
+                if (!jump)
+                    expected[15].ul.n -= 4;
                 assert(run.reason == SYN68K_MAPPED_BUDGET && run.completed == 1 && cpu.pc == target &&
                        !memcmp(expected, cpu_state.regs, sizeof expected));
-                assert(watched_tail_reads == physical_fault + 1 && scalar_store_value(operand, 4) == next);
+                assert(watched_tail_reads == physical_fault + 1 && scalar_store_value(operand, 4) == (jump ? 0x91929394u : next));
                 ++cases;
             }
-    printf("%u indexed call pointer faults and guest RTE retry cases passed\n", cases - first);
+    printf("%u indexed call and jump pointer faults and guest RTE retry cases passed\n", cases - first);
 }
 static void call_replay_guards(void)
 {

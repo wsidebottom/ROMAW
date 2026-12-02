@@ -262,14 +262,6 @@ static uint32 integer_exception(Syn68kIntegerStep* step, const Syn68kEAContext* 
    Capturing live CCR also retains callback side effects. */
 #include "integer-store040.h"
 
-static uint32 call_store_exception(Syn68kIntegerStep* step, const Syn68kEAContext* context, uint32 pc, uint32 target)
-{
-    uint32 next = final_store_exception(step, context, 2, pc);
-    if (step && step->store_state == 1)
-        step->store_next = target;
-    return next;
-}
-
 /* A failed frame read has not popped the current frame. Resume at the live
    selected SP; earlier throwaway frames and callback effects stay committed. */
 typedef Syn68kEAContext RTEBus;
@@ -574,36 +566,7 @@ static uint32 divide_long(uint32 pc, unsigned opcode, Syn68kEAContext* context, 
 
 #include "moves040.h"
 
-static uint32 control_address(uint32 pc, unsigned opcode, Syn68kEAContext* context, Syn68kIntegerStep* step)
-{
-    unsigned mode = (opcode >> 3) & 7, reg = opcode & 7;
-    if (mode < 2 || mode == 3 || mode == 4 || (mode == 7 && reg > 3))
-        return integer_exception(step, context, 4, pc, 0, 0);
-    Syn68kEA ea = syn68k_effective_address(context, opcode & 63, 4, 0, 0);
-    if (context->error)
-        return integer_exception(step, context, context->error == 11 ? 4 : context->error, pc, context->fault_address,
-                                 context->error == 2 ? 7 : 0);
-    if ((opcode & 0xf1c0) == 0x41c0) {
-        /* Resolve the complete EA before replacing a source/index register. */
-        EM_AREG((opcode >> 9) & 7) = ea.address;
-        return context->pc;
-    }
-    int pea = (opcode & 0xffc0) == 0x4840;
-    uint32 next = context->memory ? context->pc : CLEAN(context->pc);
-    if (pea || !(opcode & 0x40)) {
-        /* Resolve the complete EA before changing SP, including an A7 base. */
-        EM_A7 -= 4;
-        write_stack_long(context, pea ? ea.address : next);
-        if (context->error) {
-            if (pea)
-                return final_store_exception(step, context, 2, pc);
-            return call_store_exception(step, context, pc, ea.address);
-        }
-        if (!pea && !context->memory)
-            cache_return(next);
-    }
-    return pea ? context->pc : context->memory ? ea.address : CLEAN(ea.address);
-}
+#include "control-address040.h"
 
 static uint32 move_peripheral(uint32 pc, unsigned opcode, Syn68kEAContext* context, Syn68kIntegerStep* step)
 {

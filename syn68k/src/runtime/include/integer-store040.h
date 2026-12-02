@@ -10,3 +10,11 @@ static uint32 final_store_exception(Syn68kIntegerStep* step, const Syn68kEAConte
     }
     return next;
 }
+
+static uint32 call_store_exception(Syn68kIntegerStep* step, const Syn68kEAContext* context, uint32 pc, uint32 target)
+{
+    uint32 next = final_store_exception(step, context, 2, pc);
+    if (step && step->store_state == 1)
+        step->store_next = target;
+    return next;
+}

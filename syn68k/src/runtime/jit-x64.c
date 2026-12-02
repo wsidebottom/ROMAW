@@ -3256,9 +3256,10 @@ static uint32 flat_native_run(uint32 pc, unsigned opcode)
 }
 
 static int mapped_integer_ea(uint32 pc, unsigned opcode, Syn68kMMU040Memory* memory, unsigned resuming, uint32 address,
-                        Syn68kIntegerStep* result)
+                             Syn68kIntegerStep* result)
 {
-    if ((pc & 1) || !(movem040_opcode(opcode) || (!resuming && moves040_opcode(opcode))) || !memory || !memory->mmu || !result)
+    if ((pc & 1) || !(resuming ? movem040_opcode(opcode) : mapped_integer_ea_opcode(opcode)) || !memory ||
+        !memory->mmu || !result)
         return 0;
     void* code = mapped_code(pc, opcode);
     if (!code)
@@ -3285,7 +3286,7 @@ int syn68k_x64_resume_movem(uint32 pc, unsigned opcode, Syn68kMMU040Memory* memo
 
 int syn68k_x64_mapped_mmu(uint32 pc, unsigned opcode, Syn68kMMU040Memory* memory, Syn68kIntegerStep* result)
 {
-    if (movem040_opcode(opcode) || moves040_opcode(opcode))
+    if (mapped_integer_ea_opcode(opcode))
         return mapped_integer_ea(pc, opcode, memory, 0, 0, result);
     if ((pc & 1) || !mapped_mmu_opcode(opcode) || !memory || !memory->mmu || !result)
         return 0;
