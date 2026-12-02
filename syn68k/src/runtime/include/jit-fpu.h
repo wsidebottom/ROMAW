@@ -157,10 +157,16 @@ static void fpu_result_guard(emitter* out, unsigned failures[], unsigned* count,
         unsigned no_invalid = jump(out, 0x84);
         fpu_packet(out, 0x83, 7, offsetof(FPUInvocation, arithmetic.signaling), 0);
         byte(out, 0);
+        unsigned operand_error = jump(out, 0x84);
+        fpu_cpu(out, 0xf7, 0, offsetof(CPUState, fpu.fpcr));
+        word32(out, 0x4000);
         failures[(*count)++] = jump(out, 0x85);
+        unsigned invalid_masked = fpu_jump(out);
+        patch(out, operand_error, out->size);
         fpu_cpu(out, 0xf7, 0, offsetof(CPUState, fpu.fpcr));
         word32(out, 0x2000);
         failures[(*count)++] = jump(out, 0x85);
+        patch(out, invalid_masked, out->size);
         patch(out, no_invalid, out->size);
         FP_BYTES(out, 0xa8, 4); // Divide by zero is separate from inexact.
         unsigned no_divzero = jump(out, 0x84);
@@ -969,8 +975,16 @@ static int fpu_register_mode(emitter* out, unsigned opcode, uint32 pc, int mappe
     fpu_packet(out, 0xf6, 0, offsetof(FPUInvocation, arithmetic.flags), 0);
     byte(out, 1);
     unsigned no_invalid = jump(out, 0x84);
+    fpu_packet(out, 0x83, 7, offsetof(FPUInvocation, arithmetic.signaling), 0);
+    byte(out, 0);
+    unsigned operand_error = jump(out, 0x84);
+    FP_BYTES(out, 0x81, 0xca);
+    word32(out, 0x4080);
+    unsigned invalid_done = fpu_jump(out);
+    patch(out, operand_error, out->size);
     FP_BYTES(out, 0x81, 0xca);
     word32(out, 0x2080);
+    patch(out, invalid_done, out->size);
     patch(out, no_invalid, out->size);
     fpu_cpu(out, 0x89, 2, offsetof(CPUState, fpu.fpsr));
     fpu_cpu(out, 0xc7, 0, offsetof(CPUState, fpu.fpiar));

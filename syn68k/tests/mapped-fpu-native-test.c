@@ -253,9 +253,17 @@ static void special_comparisons(void)
                 special_target = values[b];
                 compare_native(0, 0x00b8, mode, a != 7 && b != 7); // FCMP FP0,FP1.
                 compare_native(0, 0x003a, mode, a != 7);          // FTST FP0.
+                if (a == 7 || b == 7)
+                    compare_native(0, 0x00b8, mode, 1);
+                if (a == 7)
+                    compare_native(0, 0x003a, mode, 1);
                 if (a >= 3) {
                     compare_native(0, 0x44b8, mode, a != 7 && b != 7);
                     compare_native(0, 0x443a, mode, a != 7);
+                    if (a == 7 || b == 7)
+                        compare_native(0, 0x44b8, mode, 1);
+                    if (a == 7)
+                        compare_native(0, 0x443a, mode, 1);
                 }
             }
     special_operands = 0;
@@ -279,6 +287,10 @@ static void special_arithmetic(void)
                 special_source = nan[a];
                 compare_native(0, command, mode, a != 2);
                 compare_native(0, command | 0x4400, mode, a != 2);
+                if (a == 2) {
+                    compare_native(0, command, mode, 1);
+                    compare_native(0, command | 0x4400, mode, 1);
+                }
             }
             for (unsigned a = 0; a < sizeof infinity / sizeof *infinity; ++a) {
                 special_source = infinity[a];
@@ -295,6 +307,10 @@ static void special_arithmetic(void)
                     special_target = nan[b];
                     compare_native(0, command, mode, a != 2 && b != 2);
                     compare_native(0, command | 0x4400, mode, a != 2 && b != 2);
+                    if (a == 2 || b == 2) {
+                        compare_native(0, command, mode, 1);
+                        compare_native(0, command | 0x4400, mode, 1);
+                    }
                 }
             for (unsigned a = 0; a < sizeof infinity / sizeof *infinity; ++a) {
                 special_source = infinity[a];
