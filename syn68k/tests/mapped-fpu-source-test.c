@@ -369,8 +369,9 @@ int MAPPED_FPU_SOURCE_TEST_ENTRY(int argc, char** argv)
     assert(!_putenv_s("SYN68K_AOT_CACHE", argc == 3 ? argv[1] : ""));
     if (argc == 3) {
         live_sources();
-        assert(syn68k_aot_hit_count() == (unsigned)atoi(argv[2]));
-        assert(syn68k_native_compile_count() == (unsigned)!atoi(argv[2]));
+        reserved_register_sources();
+        assert(syn68k_aot_hit_count() == 9u * (unsigned)atoi(argv[2]));
+        assert(syn68k_native_compile_count() == 9u * (unsigned)!atoi(argv[2]));
         syn68k_x64_mapped_clear();
         puts("Mapped FPU AOT consumed live memory formats, values and exceptional sources");
         return 0;
