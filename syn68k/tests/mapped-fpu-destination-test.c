@@ -63,7 +63,7 @@ static int destination_read(void* opaque, uint32_t address, unsigned char* bytes
     int ok = control_read(opaque, address, bytes, size, attributes, fc);
     if (ok && change_source && address == start + 4) {
         cpu_state.fpu.regs[source_register] = (Syn68kFP80){0x4002, UINT64_C(0xa000000000000000)};
-        cpu_state.fpu.fpcr ^= 0x30;
+        cpu_state.fpu.fpcr ^= change_source == 2 ? 0x4000 : 0x30;
         cpu_state.fpu.null_state = 1;
     }
     return ok;
@@ -272,6 +272,19 @@ static void signaling_extended_destinations(void)
     sample_index = enables = fault_call = 0;
 }
 
+static void signaling_destination_ea_callback(void)
+{
+    sample_index = 11;
+    change_source = 2;
+    for (unsigned mode = 0; mode < 16; ++mode) {
+        enables = 0x4000;
+        compare_destination(41, 0x6800, mode, 1);
+        enables = 0;
+        compare_destination(41, 0x6800, mode, 0);
+    }
+    sample_index = change_source = enables = 0;
+}
+
 int main(int argc, char** argv)
 {
     assert(argc == 1 || argc == 3);
@@ -283,14 +296,16 @@ int main(int argc, char** argv)
                 compare_destination(24, 0x6000 | formats[format] << 10, sample_index & 15, sample_index == 2);
         nonfinite_destinations();
         signaling_extended_destinations();
-        assert(syn68k_aot_hit_count() == 2u * (unsigned)atoi(argv[2]));
-        assert(syn68k_native_compile_count() == 2u * (unsigned)!atoi(argv[2]));
+        signaling_destination_ea_callback();
+        assert(syn68k_aot_hit_count() == 3u * (unsigned)atoi(argv[2]));
+        assert(syn68k_native_compile_count() == 3u * (unsigned)!atoi(argv[2]));
         syn68k_x64_mapped_clear();
         puts("Mapped destination AOT consumed live formats, source registers and conversion exceptions");
         return 0;
     }
     nonfinite_destinations();
     signaling_extended_destinations();
+    signaling_destination_ea_callback();
     for (sample_index = 0; sample_index < 3; ++sample_index)
         for (unsigned mode = 0; mode < 16; ++mode)
             for (unsigned ea = 16; ea < 64; ++ea)
