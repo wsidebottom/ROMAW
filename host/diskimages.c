@@ -43,6 +43,7 @@
 #include "rsys/desktop_database.h"
 #include "rsys/ecf.h"
 #include "rsys/memsize.h"
+#include "rsys/system_resources.h"
 #include "ResourceMgr.h"
 #include "MemoryMgr.h"
 #include "../finder-metadata/include/finder_metadata/icons.h"
@@ -621,8 +622,15 @@ void ROMlib_finder_document_kind(char* host_directory, int16_t reference, uint32
     INTEGER saved_map = CurMap, saved_error = ResErr;
     BOOLEAN saved_load = ResLoad;
     SetResLoad(FALSE);
-    INTEGER file = HOpenResFile(reference, parent, name, fsRdPerm);
+    app.vRefNum = CW(reference);
+    app.parID = CL(parent);
+    memcpy(app.name, name, name[0] + 1);
+    INTEGER existing;
+    Boolean in_chain;
+    const Boolean borrowed = ROMlib_resource_file_already_open(&app, &in_chain, &existing) && in_chain;
+    INTEGER file = borrowed ? CW(existing) : HOpenResFile(reference, parent, name, fsRdPerm);
     if (file != -1) {
+        UseResFile(file);
         int count = Count1Resources(TICK("kind"));
         for (int i = 1; i <= count && !kind[0]; ++i) {
             Handle resource = Get1IndResource(TICK("kind"), i);
@@ -634,9 +642,11 @@ void ROMlib_finder_document_kind(char* host_directory, int16_t reference, uint32
                 if (ResError() == noErr && STARH(resource) && GetHandleSize(resource) >= size)
                     document_kind_resource(STARH(resource), size, type, creator, kind);
             }
-            ReleaseResource(resource);
+            if (!borrowed)
+                ReleaseResource(resource);
         }
-        CloseResFile(file);
+        if (!borrowed)
+            CloseResFile(file);
     }
     CurMap = saved_map;
     ResLoad = saved_load;

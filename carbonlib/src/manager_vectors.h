@@ -167,6 +167,8 @@ TOOLBOX_SELECTOR(SpeechBusy, 0x0e00, 0xe8, 0x003c000c, int16_t)
 TOOLBOX_SELECTOR(SpeechBusySystemWide, 0x0e00, 0xe8, 0x0040000c, int16_t)
 TOOLBOX_SELECTOR(SetSpeechRate, 0x0e00, 0xfe8, 0x0444000c, int16_t)
 TOOLBOX_SELECTOR(GetSpeechRate, 0x0e00, 0xfe8, 0x0448000c, int16_t)
+TOOLBOX_SELECTOR(SetSpeechPitch, 0x0e00, 0xfe8, 0x044c000c, int16_t)
+TOOLBOX_SELECTOR(GetSpeechPitch, 0x0e00, 0xfe8, 0x0450000c, int16_t)
 TOOLBOX_SELECTOR(SetSpeechInfo, 0x0e00, 0x3fe8, 0x0654000c, int16_t)
 TOOLBOX_SELECTOR(GetSpeechInfo, 0x0e00, 0x3fe8, 0x0658000c, int16_t)
 

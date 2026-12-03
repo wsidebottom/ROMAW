@@ -25,11 +25,13 @@
 #include <limits.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <wchar.h>
 #include "rsys/host_speech.h"
 
 struct host_speech_channel {
     struct host_speech_channel* next;
     ISpVoice* voice;
+    int pitch;
     ISpStream* file;
     int paused;
 };
@@ -144,6 +146,48 @@ void host_speech_close(host_speech_channel* channel)
     free(channel);
 }
 
+int host_speech_set_pitch(host_speech_channel* channel, int semitones)
+{
+    if (!channel || semitones < -10 || semitones > 10)
+        return 0;
+    channel->pitch = semitones;
+    return 1;
+}
+
+static WCHAR* speech_pitch_xml(const WCHAR* text, size_t length, int pitch)
+{
+    if (length > (SIZE_MAX / sizeof(WCHAR) - 48) / 5)
+        return NULL;
+    WCHAR* xml = malloc((length * 5 + 48) * sizeof *xml);
+    if (!xml)
+        return NULL;
+
+    int prefix = swprintf(xml, 48, L"<pitch absmiddle=\"%d\">", pitch);
+    if (prefix < 0) {
+        free(xml);
+        return NULL;
+    }
+    WCHAR* cursor = xml + prefix;
+    for (size_t i = 0; i < length; ++i) {
+        const WCHAR character = text[i];
+        const WCHAR* entity = character == L'&'   ? L"&amp;"
+                              : character == L'<' ? L"&lt;"
+                              : character == L'>' ? L"&gt;"
+                                                  : NULL;
+        if (entity) {
+            size_t size = wcslen(entity);
+            wmemcpy(cursor, entity, size);
+            cursor += size;
+        }
+        else
+            *cursor++ = character < 0x20 && character != L'\t' && character != L'\n' && character != L'\r'
+                            ? L' '
+                            : character;
+    }
+    wcscpy(cursor, L"</pitch>");
+    return xml;
+}
+
 static int speech_submit(host_speech_channel* channel, const char* text, size_t length, int interrupt)
 {
     if (!channel || (length && !text) || length > INT_MAX || length > SIZE_MAX / sizeof(WCHAR) - 1)
@@ -162,8 +206,15 @@ static int speech_submit(host_speech_channel* channel, const char* text, size_t 
         if (!wide[i])
             wide[i] = L' ';
     wide[count] = 0;
+    WCHAR* xml = channel->pitch ? speech_pitch_xml(wide, count, channel->pitch) : NULL;
+    if (channel->pitch && !xml) {
+        free(wide);
+        return 0;
+    }
     int stopped = !interrupt || host_speech_stop(channel);
-    HRESULT error = stopped ? ISpVoice_Speak(channel->voice, wide, SPF_ASYNC | SPF_IS_NOT_XML, NULL) : E_FAIL;
+    DWORD flags = SPF_ASYNC | (xml ? SPF_IS_XML : SPF_IS_NOT_XML);
+    HRESULT error = stopped ? ISpVoice_Speak(channel->voice, xml ? xml : wide, flags, NULL) : E_FAIL;
+    free(xml);
     free(wide);
     return SUCCEEDED(error);
 }

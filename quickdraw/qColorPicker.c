@@ -5,7 +5,7 @@
 
   Classes:   None.
 
-  Functions: C_GetColor
+  Functions: ROMlib_choose_rgb_color, C_GetColor
 
   Origin:    Existing repository source in executor/src/quickdraw; original attribution and provenance comments are
              preserved below.
@@ -25,7 +25,7 @@
 #include "rsys/system_resources.h"
 #include "rsys/hostdialog.h"
 
-P4(PUBLIC pascal trap, BOOLEAN, GetColor, Point, where, Str255, prompt, RGBColor*, in_color, RGBColor*, out_color)
+int ROMlib_choose_rgb_color(const Byte* prompt, const RGBColor* in_color, RGBColor* out_color)
 {
     unsigned short components[3] = {CW(in_color->red), CW(in_color->green), CW(in_color->blue)};
     unsigned short custom[16][3] = {{0}}, original[16][3];
@@ -36,16 +36,22 @@ P4(PUBLIC pascal trap, BOOLEAN, GetColor, Point, where, Str255, prompt, RGBColor
     memcpy(title, prompt ? (const char*)prompt + 1 : "", length);
     title[length] = 0;
 
-    /* Windows positions the owned dialog. Cancellation retains all 16 input bits. */
-    (void)where;
+    /* Cancellation retains all 16 input bits. */
     *out_color = *in_color;
     int result = host_color_dialog(title, components, custom);
     if (result >= 0 && save_custom && memcmp(original, custom, sizeof custom))
         ROMlib_color_picker_custom_colors(custom, 1);
     if (result != 1)
-        return FALSE;
+        return result;
     out_color->red = CW(components[0]);
     out_color->green = CW(components[1]);
     out_color->blue = CW(components[2]);
-    return TRUE;
+    return result;
+}
+
+P4(PUBLIC pascal trap, BOOLEAN, GetColor, Point, where, Str255, prompt, RGBColor*, in_color, RGBColor*, out_color)
+{
+    /* Windows positions the owned dialog. */
+    (void)where;
+    return ROMlib_choose_rgb_color(prompt, in_color, out_color) == 1;
 }

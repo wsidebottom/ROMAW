@@ -609,6 +609,13 @@ static int carbon_FMGetFontFamilyInstanceFromFont(ROMlib_carbon_ppc_frame* call)
     return font_result(call, noErr);
 }
 
+static uint32_t font_sfnt_format(const Byte* bytes)
+{
+    const uint32_t tag = font_read32(bytes);
+    return tag == 0x00010000 ? TICK("true") : tag;
+}
+
+
 static int carbon_FMGetFontFormat(ROMlib_carbon_ppc_frame* call)
 {
     if (!font_is_native(call->words[0]))
@@ -623,8 +630,7 @@ static int carbon_FMGetFontFormat(ROMlib_carbon_ppc_frame* call)
     if (format) {
         if (!variant.size && resource.length < 4)
             return font_result(call, font_table_error);
-        const uint32_t tag = variant.size ? 0 : font_read32(resource.bytes);
-        font_store32(format, tag == 0x00010000 ? TICK("true") : tag);
+        font_store32(format, variant.size ? 0 : font_sfnt_format(resource.bytes));
     }
     return font_result(call, noErr);
 }
@@ -983,7 +989,7 @@ static int carbon_FMGetGeneration(ROMlib_carbon_ppc_frame* call)
     return 1;
 }
 
-static int carbon_FMGetFontFamilyGeneration(ROMlib_carbon_ppc_frame* call)
+static int font_family_generation(ROMlib_carbon_ppc_frame* call)
 {
     void* output = font_output(call->words[1], 4);
     if (!output)
@@ -1005,9 +1011,181 @@ static int carbon_FMGetFontFamilyGeneration(ROMlib_carbon_ppc_frame* call)
     if (!ok)
         return 0;
     if (!handle)
-        return font_reference(call, "FMGetFontFamilyGeneration", font_invalid_family);
+        return 0;
     font_store32(output, ROMlib_resource_map_generation);
     return font_result(call, noErr);
+}
+
+static int carbon_FMGetFontFamilyGeneration(ROMlib_carbon_ppc_frame* call)
+{
+    return font_family_generation(call) || font_reference(call, "FMGetFontFamilyGeneration", font_invalid_family);
+}
+
+/* Native objects use their resource-backed FM face ID as an opaque token.
+   Real FontObjects references stay in the provider's own address space. */
+static int font_object_reference(ROMlib_carbon_ppc_frame* call, const char* name, int32_t unavailable)
+{
+    ROMlib_carbon_reference reference;
+    if (ROMlib_carbon_load_reference("FontObjects", name, &reference))
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+    return font_result(call, unavailable);
+}
+
+static int font_object_resource(uint32_t object, carbon_font_resource* resource)
+{
+    carbon_font_variant variant;
+    if (!font_find_native(object, &variant, resource) || variant.size) {
+        *resource = (carbon_font_resource){0};
+        return 0;
+    }
+    return 1;
+}
+
+static int carbon_FOFindFontObjectFromID(ROMlib_carbon_ppc_frame* call)
+{
+    const uint32_t id = call->words[0];
+    if (!font_is_native(id))
+        return font_object_reference(call, "FOFindFontObjectFromID", 0);
+    carbon_font_variant variant;
+    carbon_font_resource resource;
+    call->words[0] = font_find_native(id, &variant, &resource) ? id : 0;
+    return 1;
+}
+
+static int carbon_FOGetFontID(ROMlib_carbon_ppc_frame* call)
+{
+    if (!font_is_native(call->words[0]))
+        return font_object_reference(call, "FOGetFontID", 0);
+    return 1;
+}
+
+static int carbon_FOGetFormat(ROMlib_carbon_ppc_frame* call)
+{
+    if (!font_is_native(call->words[0]))
+        return font_object_reference(call, "FOGetFormat", 0);
+    carbon_font_resource resource;
+    call->words[0] = font_object_resource(call->words[0], &resource) && resource.length >= 4
+        ? font_sfnt_format(resource.bytes)
+        : 0;
+    return 1;
+}
+
+static unsigned font_object_table_count(const carbon_font_resource* resource)
+{
+    if (resource->length < 12)
+        return 0;
+    const unsigned count = font_read16(resource->bytes + 4);
+    return count <= (resource->length - 12) / 16 ? count : 0;
+}
+
+static int carbon_FOCountTables(ROMlib_carbon_ppc_frame* call)
+{
+    if (!font_is_native(call->words[0]))
+        return font_object_reference(call, "FOCountTables", 0);
+    carbon_font_resource resource;
+    font_object_resource(call->words[0], &resource);
+    return font_result(call, font_object_table_count(&resource));
+}
+
+static int carbon_FOGetTableTag(ROMlib_carbon_ppc_frame* call)
+{
+    if (!font_is_native(call->words[0]))
+        return font_object_reference(call, "FOGetTableTag", 0);
+    carbon_font_resource resource;
+    font_object_resource(call->words[0], &resource);
+    const uint32_t index = call->words[1];
+    const Byte* entry = index && index <= font_object_table_count(&resource)
+        ? resource.bytes + 12 + (index - 1) * 16
+        : NULL;
+    void* tag = font_output(call->words[2], 4);
+    if (tag)
+        font_store32(tag, entry ? font_read32(entry) : 0);
+    call->words[0] = entry ? font_read32(entry + 12) : 0;
+    return 1;
+}
+
+static int carbon_FOFindTableIndex(ROMlib_carbon_ppc_frame* call)
+{
+    if (!font_is_native(call->words[0]))
+        return font_object_reference(call, "FOFindTableIndex", 0);
+    carbon_font_resource resource;
+    font_object_resource(call->words[0], &resource);
+    const unsigned count = font_object_table_count(&resource);
+    unsigned index = 0;
+    uint32_t length = 0;
+    for (unsigned at = 0; at < count; ++at) {
+        const Byte* entry = resource.bytes + 12 + at * 16;
+        if (font_read32(entry) == call->words[1]) {
+            index = at + 1;
+            length = font_read32(entry + 12);
+            break;
+        }
+    }
+    void* output = font_output(call->words[2], 4);
+    if (output)
+        font_store32(output, index);
+    call->words[0] = length;
+    return 1;
+}
+
+static int font_object_read_field(ROMlib_carbon_ppc_frame* call, const char* name, uint32_t tag,
+                                  uint32_t field, uint16_t default_value)
+{
+    if (!font_is_native(call->words[0]))
+        return font_object_reference(call, name, default_value);
+    carbon_font_resource resource;
+    uint32_t start, length;
+    if (font_object_resource(call->words[0], &resource) &&
+        font_sfnt_table(&resource, tag, &start, &length) && length >= field + 2)
+        return font_result(call, font_read16(resource.bytes + start + field));
+    return font_result(call, default_value);
+}
+
+static int carbon_FOCountNames(ROMlib_carbon_ppc_frame* call)
+{
+    return font_object_read_field(call, "FOCountNames", TICK("name"), 2, 0);
+}
+
+static int carbon_FOCountVariations(ROMlib_carbon_ppc_frame* call)
+{
+    return font_object_read_field(call, "FOCountVariations", TICK("fvar"), 8, 0);
+}
+
+static int carbon_FOCountEncodings(ROMlib_carbon_ppc_frame* call)
+{
+    return font_object_read_field(call, "FOCountEncodings", TICK("cmap"), 2, 0);
+}
+
+static int carbon_FOGetUnitsPerEm(ROMlib_carbon_ppc_frame* call)
+{
+    return font_object_read_field(call, "FOGetUnitsPerEm", TICK("head"), 18, 2048);
+}
+
+static int carbon_FOCountGlyphs(ROMlib_carbon_ppc_frame* call)
+{
+    return font_object_read_field(call, "FOCountGlyphs", TICK("maxp"), 4, 258);
+}
+
+static int carbon_FOGetMinRealFontSize(ROMlib_carbon_ppc_frame* call)
+{
+    return font_object_read_field(call, "FOGetMinRealFontSize", TICK("head"), 46, 9);
+}
+
+static int carbon_FOGetGeneration(ROMlib_carbon_ppc_frame* call)
+{
+    return carbon_FMGetGeneration(call);
+}
+
+static int carbon_FOGetFontGeneration(ROMlib_carbon_ppc_frame* call)
+{
+    if (!font_is_native(call->words[0]))
+        return font_object_reference(call, "FOGetFontGeneration", paramErr);
+    return carbon_FMGetFontGeneration(call);
+}
+
+static int carbon_FOGetFontFamilyGeneration(ROMlib_carbon_ppc_frame* call)
+{
+    return font_family_generation(call) || font_object_reference(call, "FOGetFontFamilyGeneration", font_invalid_family);
 }
 
 #endif

@@ -13,7 +13,8 @@
              ROMlib_carbon_bit_xor_atomic, ROMlib_carbon_bit_xor_atomic16, ROMlib_carbon_bit_xor_atomic8,
              ROMlib_carbon_compare_and_swap, ROMlib_carbon_decrement_atomic, ROMlib_carbon_decrement_atomic16,
              ROMlib_carbon_decrement_atomic8, ROMlib_carbon_increment_atomic, ROMlib_carbon_increment_atomic16,
-             ROMlib_carbon_increment_atomic8, ROMlib_carbon_test_and_clear, ROMlib_carbon_test_and_set
+             ROMlib_carbon_increment_atomic8, ROMlib_carbon_test_and_clear, ROMlib_carbon_test_and_set,
+             ROMlib_carbon_test_and_clear_word, ROMlib_carbon_test_and_set_word
 
   Origin:    Existing repository source in packages/carbonlib/src; original attribution and provenance comments are
              preserved below.
@@ -41,7 +42,7 @@ static void leave_atomic(void)
     atomic_flag_clear_explicit(&atomic_lock, memory_order_seq_cst);
 }
 
-enum atomic_operation { carbon_add, carbon_and, carbon_or, carbon_xor };
+enum atomic_operation { carbon_add, carbon_and, carbon_or, carbon_xor, carbon_exchange };
 
 static uint32 change_number(volatile void* value, unsigned size, uint32 operand, enum atomic_operation operation)
 {
@@ -70,6 +71,9 @@ static uint32 change_number(volatile void* value, unsigned size, uint32 operand,
         break;
     case carbon_or:
         next = previous | operand;
+        break;
+    case carbon_exchange:
+        next = operand;
         break;
     default:
         next = previous ^ operand;
@@ -215,4 +219,14 @@ BOOLEAN ROMlib_carbon_compare_and_swap(uint32 expected, uint32 replacement, vola
     }
     leave_atomic();
     return matched;
+}
+
+LONGINT ROMlib_carbon_test_and_set_word(volatile uint32* value)
+{
+    return ROMlib_carbon_compare_and_swap(0, 1, value) ? -1 : 0;
+}
+
+LONGINT ROMlib_carbon_test_and_clear_word(volatile uint32* value)
+{
+    return (LONGINT)change_number(value, 4, 0, carbon_exchange);
 }

@@ -35,12 +35,16 @@ int main(int argc, char** argv)
     assert(host_speech_output_file(channel, argv[1]));
     assert(host_speech_set_rate(channel, 0));
     assert(host_speech_set_volume(channel, 75));
+    assert(!host_speech_set_pitch(channel, -11));
+    assert(!host_speech_set_pitch(channel, 11));
+    assert(host_speech_set_pitch(channel, 3));
     assert(!host_speech_set_rate(channel, 11));
     assert(!host_speech_set_volume(channel, 101));
     assert(!host_speech_speak(channel, NULL, 1));
     assert(!host_speech_speak(channel, "x", (size_t)-1));
-    const char text[] = "Kid Pix speech synthesis. Caf\216. <not XML>.";
+    const char text[] = "Kid Pix speech synthesis. Caf\216. <not XML> & no tags.";
     assert(host_speech_speak(channel, text, sizeof text - 1));
+    assert(host_speech_set_pitch(channel, 0));
     if (argc == 2)
         assert(host_speech_queue(channel, "Another buffer.", 15));
     host_speech_status status;

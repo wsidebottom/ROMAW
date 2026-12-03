@@ -265,6 +265,10 @@ extern pascal trap INTEGER C_ReplaceText(Handle base_text, Handle subst_text, St
 extern pascal trap INTEGER C_TruncString(INTEGER width, Str255 string, TruncCode code);
 extern pascal trap INTEGER C_TruncText(INTEGER width, Ptr text, INTEGER* lengthp, TruncCode code);
 
+extern Boolean ROMlib_script_two_digit_format(const NumFormatStringRec* formatp);
+extern Boolean ROMlib_script_format_two_digit_number(const Extended80* input, Byte* output);
+extern void ROMlib_script_store_small_integer(unsigned value, Extended80* output);
+
 extern pascal trap FormatStatus C_StringToExtended(Str255 string, NumFormatStringRec* formatp, NumberParts* partsp,
                                                    Extended80* xp);
 

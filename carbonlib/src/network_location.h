@@ -17,6 +17,7 @@
 
 #include "MemoryMgr.h"
 #include "ResourceMgr.h"
+#include "ToolboxEvent.h"
 #include "rsys/resource.h"
 #include "rsys/system_resources.h"
 
@@ -67,6 +68,187 @@ static const char* nsl_string(uint32 address, size_t* length)
 static int nsl_result(ROMlib_carbon_ppc_frame* call, uint32 result)
 {
     call->words[0] = result;
+    return 1;
+}
+
+typedef struct nsl_lookup {
+    struct nsl_lookup* next;
+    Byte* info;
+    uint32_t token;
+    uint32_t notifier;
+    uint32_t client_token;
+    uint32_t buffer, capacity, event;
+    Byte* pending;
+    size_t pending_length, cursor;
+} nsl_lookup;
+
+typedef struct nsl_client {
+    struct nsl_client* next;
+    nsl_lookup* requests;
+    uint32_t token;
+} nsl_client;
+
+typedef struct nsl_service {
+    struct nsl_service* next;
+    size_t url_length, scheme_length, neighborhood_length;
+    Byte data[];
+} nsl_service;
+
+static nsl_service* nsl_services;
+static nsl_client* nsl_clients;
+static uint32_t nsl_serial = 0x80000000;
+
+static int nsl_reference(const char* name, ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference original;
+    return ROMlib_carbon_load_reference("NSLPPCLib", name, &original) &&
+           ROMlib_carbon_invoke_frame(original.function, call);
+}
+
+static nsl_client** nsl_client_link(uint32_t token)
+{
+    nsl_client** link = &nsl_clients;
+    while (*link && (*link)->token != token)
+        link = &(*link)->next;
+    return link;
+}
+
+static nsl_lookup** nsl_request_link(uint32_t token)
+{
+    for (nsl_client* client = nsl_clients; client; client = client->next) {
+        for (nsl_lookup** link = &client->requests; *link; link = &(*link)->next) {
+            if ((*link)->token == token)
+                return link;
+        }
+    }
+    return NULL;
+}
+
+static void nsl_dispose_request(nsl_lookup** link)
+{
+    nsl_lookup* request = *link;
+    *link = request->next;
+    free(request->pending);
+    DisposPtr((Ptr)request->info);
+    free(request);
+}
+
+static void nsl_dispose_client(nsl_client** link)
+{
+    nsl_client* client = *link;
+    while (client->requests)
+        nsl_dispose_request(&client->requests);
+    *link = client->next;
+    free(client);
+}
+
+void ROMlib_carbon_nsl_reset(void)
+{
+    while (nsl_clients)
+        nsl_dispose_client(&nsl_clients);
+    while (nsl_services) {
+        nsl_service* entry = nsl_services;
+        nsl_services = entry->next;
+        free(entry);
+    }
+}
+
+static Byte* nsl_error_result(uint32_t address)
+{
+    return address ? ROMlib_carbon_try_guest_memory(address, 8, true) : NULL;
+}
+
+static int nsl_return_error(Byte* result, int32_t status)
+{
+    nsl_store_long(result, status);
+    nsl_store_long(result + 4, 0);
+    return 1;
+}
+
+static int carbon_NSLOpenNavigationAPI(ROMlib_carbon_ppc_frame* call)
+{
+    /* Keep reference-library clients with their original backend throughout their lifetime. */
+    if (nsl_reference("NSLOpenNavigationAPI", call))
+        return 1;
+    const uint32_t output = call->words[0];
+    if (!output || !ROMlib_carbon_try_guest_memory(output, sizeof(uint32_t), true))
+        return nsl_result(call, nsl_bad_parameter);
+    nsl_client* client = nsl_serial != UINT32_MAX ? calloc(1, sizeof *client) : NULL;
+    if (!client)
+        return nsl_result(call, memFullErr);
+
+    client->token = ++nsl_serial;
+    if (!cfp_write(output, client->token)) {
+        free(client);
+        return nsl_result(call, nsl_bad_parameter);
+    }
+    client->next = nsl_clients;
+    nsl_clients = client;
+    return nsl_result(call, noErr);
+}
+
+static int carbon_NSLCloseNavigationAPI(ROMlib_carbon_ppc_frame* call)
+{
+    nsl_client** link = nsl_client_link(call->words[0]);
+    if (!*link)
+        return nsl_reference("NSLCloseNavigationAPI", call);
+    nsl_dispose_client(link);
+    return 1;
+}
+
+static int carbon_NSLPrepareRequest(ROMlib_carbon_ppc_frame* call)
+{
+    const uint32_t* args = call->words;
+    nsl_client* client = *nsl_client_link(args[3]);
+    if (!client)
+        return nsl_reference("NSLPrepareRequest", call);
+
+    Byte* result = nsl_error_result(args[0]);
+    if (!result)
+        return 0;
+    Byte* token = args[4] ? ROMlib_carbon_try_guest_memory(args[4], 4, true) : NULL;
+    Byte* info = args[7] ? ROMlib_carbon_try_guest_memory(args[7], 4, true) : NULL;
+    if (!token || !info || !args[5] || !args[6] || args[6] > INT32_MAX ||
+        !ROMlib_carbon_try_guest_memory(args[5], args[6], true))
+        return nsl_return_error(result, nsl_bad_parameter);
+
+    nsl_lookup* request = nsl_serial != UINT32_MAX ? calloc(1, sizeof *request) : NULL;
+    if (!request)
+        return nsl_return_error(result, memFullErr);
+    /* The packed 58-byte async information block precedes the manager's private token. */
+    request->info = (Byte*)NewPtrSysClear(64);
+    if (!request->info) {
+        free(request);
+        return nsl_return_error(result, memFullErr);
+    }
+
+    request->token = ++nsl_serial;
+    request->notifier = args[1];
+    request->client_token = client->token;
+    request->buffer = args[5];
+    request->capacity = args[6];
+    nsl_store_long(request->info, args[2]);
+    nsl_store_long(request->info + 4, US_TO_SYN68K(request->info + 60));
+    nsl_store_long(request->info + 8, args[5]);
+    nsl_store_long(request->info + 16, args[6]);
+    nsl_store_long(request->info + 60, request->token);
+    nsl_store_long(token, request->token);
+    nsl_store_long(info, US_TO_SYN68K(request->info));
+    request->next = client->requests;
+    client->requests = request;
+    return nsl_return_error(result, noErr);
+}
+
+static int carbon_NSLDeleteRequest(ROMlib_carbon_ppc_frame* call)
+{
+    nsl_lookup** link = nsl_request_link(call->words[1]);
+    if (!link)
+        return nsl_reference("NSLDeleteRequest", call);
+    Byte* result = nsl_error_result(call->words[0]);
+    if (!result)
+        return 0;
+    nsl_return_error(result, noErr);
+    nsl_dispose_request(link);
     return 1;
 }
 
@@ -241,6 +423,84 @@ static uint32 nsl_neighborhood_size(uint32 address, uint32 available)
                : 0;
 }
 
+static size_t nsl_url_scheme_length(const char* url, size_t length)
+{
+    size_t scheme = 0;
+    for (; scheme < length && url[scheme] != ':'; ++scheme) {
+        const unsigned char c = url[scheme];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (scheme && ((c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.'))))
+            return 0;
+    }
+    if (!scheme || scheme == length || scheme + 1 == length)
+        return 0;
+    for (size_t index = scheme + 1; index < length; ++index) {
+        const unsigned char c = url[index];
+        if (c <= ' ' || c >= 127 || c == ',')
+            return 0;
+    }
+    return scheme;
+}
+
+static int nsl_update_registration(ROMlib_carbon_ppc_frame* call, bool registering)
+{
+    const char* original = registering ? "NSLStandardRegisterURL" : "NSLStandardDeregisterURL";
+    if (nsl_reference(original, call))
+        return 1;
+    const uint32_t* args = call->words;
+    Byte* result = nsl_error_result(args[0]);
+    if (!result)
+        return 0;
+    size_t url_length;
+    const char* url = nsl_string(args[1], &url_length);
+    const size_t scheme_length = url ? nsl_url_scheme_length(url, url_length) : 0;
+    if (!scheme_length)
+        return nsl_return_error(result, -4172); /* kNSLBadURLSyntax */
+    const size_t neighborhood_length = nsl_neighborhood_size(args[2], UINT16_MAX);
+    const Byte* neighborhood =
+        neighborhood_length ? ROMlib_carbon_try_guest_memory(args[2], neighborhood_length, false) : NULL;
+    if (args[2] && !neighborhood)
+        return nsl_return_error(result, nsl_bad_data);
+
+    nsl_service** link = &nsl_services;
+    while (*link) {
+        nsl_service* entry = *link;
+        if (entry->url_length == url_length && entry->neighborhood_length == neighborhood_length &&
+            !memcmp(entry->data, url, url_length) &&
+            (!neighborhood_length || !memcmp(entry->data + url_length, neighborhood, neighborhood_length)))
+            break;
+        link = &entry->next;
+    }
+    if (registering && !*link) {
+        nsl_service* entry = malloc(sizeof *entry + url_length + neighborhood_length);
+        if (!entry)
+            return nsl_return_error(result, memFullErr);
+        *entry = (nsl_service){.url_length = url_length,
+                               .scheme_length = scheme_length,
+                               .neighborhood_length = neighborhood_length};
+        memcpy(entry->data, url, url_length);
+        if (neighborhood_length)
+            memcpy(entry->data + url_length, neighborhood, neighborhood_length);
+        *link = entry;
+    }
+    else if (!registering && *link) {
+        nsl_service* entry = *link;
+        *link = entry->next;
+        free(entry);
+    }
+    return nsl_return_error(result, noErr);
+}
+
+static int carbon_NSLStandardRegisterURL(ROMlib_carbon_ppc_frame* call)
+{
+    return nsl_update_registration(call, true);
+}
+
+static int carbon_NSLStandardDeregisterURL(ROMlib_carbon_ppc_frame* call)
+{
+    return nsl_update_registration(call, false);
+}
+
 static int carbon_NSLCopyNeighborhood(ROMlib_carbon_ppc_frame* call)
 {
     const uint32 address = call->words[0];
@@ -335,6 +595,289 @@ static int carbon_NSLParseServicesRequestPB(ROMlib_carbon_ppc_frame* call)
     if (used > UINT16_MAX - nsl_list_header || !ROMlib_carbon_try_guest_memory(address, 16 + used, 0))
         return nsl_result(call, nsl_bad_data);
     return nsl_record_outputs(call, 1, address + 8, nsl_list_header + used);
+}
+
+static bool nsl_matches_scheme(const nsl_service* entry, const Byte* types, size_t length)
+{
+    for (size_t offset = 0; offset < length;) {
+        const size_t size = types[offset++];
+        if (size > length - offset)
+            return false;
+        if (size == entry->scheme_length) {
+            size_t index = 0;
+            for (; index < size; ++index) {
+                unsigned char first = entry->data[index], second = types[offset + index];
+                if (first >= 'A' && first <= 'Z')
+                    first += 'a' - 'A';
+                if (second >= 'A' && second <= 'Z')
+                    second += 'a' - 'A';
+                if (first != second)
+                    break;
+            }
+            if (index == size)
+                return true;
+        }
+        offset += size;
+    }
+    return false;
+}
+
+static bool nsl_matches_registration(const nsl_service* entry, const Byte* neighborhood, size_t neighborhood_length,
+                                     const Byte* types, size_t types_length)
+{
+    return (!neighborhood || (entry->neighborhood_length == neighborhood_length &&
+                             !memcmp(entry->data + entry->url_length, neighborhood, neighborhood_length))) &&
+           nsl_matches_scheme(entry, types, types_length);
+}
+
+static OSErr nsl_snapshot_services(nsl_lookup* request, uint32_t neighborhood_address, uint32_t packet_address)
+{
+    const size_t neighborhood_length = nsl_neighborhood_size(neighborhood_address, UINT16_MAX);
+    const Byte* neighborhood =
+        neighborhood_length ? ROMlib_carbon_try_guest_memory(neighborhood_address, neighborhood_length, false) : NULL;
+    const Byte* packet = packet_address ? ROMlib_carbon_try_guest_memory(packet_address, 16, false) : NULL;
+    if ((neighborhood_address && !neighborhood) || !packet || nsl_read_long(packet) != nsl_record_tag)
+        return nsl_bad_data;
+    const uint32_t length = nsl_read_long(packet + 12);
+    if (length > UINT16_MAX - nsl_list_header ||
+        !(packet = ROMlib_carbon_try_guest_memory(packet_address, 16 + length, false)))
+        return nsl_bad_list;
+
+    size_t offset = 0, count = 0;
+    for (const Byte* types = packet + 16; offset < length; ++count) {
+        const size_t size = types[offset++];
+        if (!size || size > length - offset)
+            return nsl_bad_list;
+        offset += size;
+    }
+    if (count != nsl_read_long(packet + 8))
+        return nsl_bad_list;
+
+    size_t extent = 0;
+    for (const nsl_service* entry = nsl_services; entry; entry = entry->next) {
+        if (!nsl_matches_registration(entry, neighborhood, neighborhood_length, packet + 16, length))
+            continue;
+        if (entry->url_length + 2 > INT32_MAX - extent)
+            return memFullErr;
+        extent += entry->url_length + 2;
+    }
+    Byte* copy = extent ? malloc(extent) : NULL;
+    if (extent && !copy)
+        return memFullErr;
+    Byte* cursor = copy;
+    for (const nsl_service* entry = nsl_services; entry; entry = entry->next) {
+        if (nsl_matches_registration(entry, neighborhood, neighborhood_length, packet + 16, length)) {
+            nsl_store_word(cursor, entry->url_length);
+            memcpy(cursor + 2, entry->data, entry->url_length);
+            cursor += entry->url_length + 2;
+        }
+    }
+    request->pending = copy;
+    request->pending_length = extent;
+    request->cursor = 0;
+    return noErr;
+}
+
+static bool nsl_same_neighborhood(const nsl_service* first, const nsl_service* second)
+{
+    return first->neighborhood_length == second->neighborhood_length &&
+           !memcmp(first->data + first->url_length, second->data + second->url_length, first->neighborhood_length);
+}
+
+static bool nsl_first_neighborhood(const nsl_service* entry)
+{
+    for (const nsl_service* prior = nsl_services; prior != entry; prior = prior->next) {
+        if (nsl_same_neighborhood(prior, entry))
+            return false;
+    }
+    return true;
+}
+
+static bool nsl_matches_neighborhood_query(const nsl_service* entry, const Byte* neighborhood, size_t length)
+{
+    if (!entry->neighborhood_length)
+        return false;
+    if (!neighborhood)
+        return true;
+
+    const Byte* candidate = entry->data + entry->url_length;
+    const size_t name_length = neighborhood[0], candidate_name_length = candidate[0];
+    if (name_length && (name_length != candidate_name_length || memcmp(neighborhood + 1, candidate + 1, name_length)))
+        return false;
+
+    const size_t offset = 1 + name_length + nsl_list_header;
+    const size_t candidate_offset = 1 + candidate_name_length + nsl_list_header;
+    return offset == length ||
+           (length - offset == entry->neighborhood_length - candidate_offset &&
+            !memcmp(neighborhood + offset, candidate + candidate_offset, length - offset));
+}
+
+static OSErr nsl_snapshot_neighborhoods(nsl_lookup* request, uint32_t address)
+{
+    const size_t length = nsl_neighborhood_size(address, UINT16_MAX);
+    const Byte* neighborhood = length ? ROMlib_carbon_try_guest_memory(address, length, false) : NULL;
+    if (address && !neighborhood)
+        return nsl_bad_data;
+
+    size_t extent = 0;
+    for (const nsl_service* entry = nsl_services; entry; entry = entry->next) {
+        if (!nsl_matches_neighborhood_query(entry, neighborhood, length) || !nsl_first_neighborhood(entry))
+            continue;
+        if (entry->neighborhood_length + 2 > INT32_MAX - extent)
+            return memFullErr;
+        extent += entry->neighborhood_length + 2;
+    }
+    Byte* copy = extent ? malloc(extent) : NULL;
+    if (extent && !copy)
+        return memFullErr;
+    Byte* cursor = copy;
+    for (const nsl_service* entry = nsl_services; entry; entry = entry->next) {
+        if (nsl_matches_neighborhood_query(entry, neighborhood, length) && nsl_first_neighborhood(entry)) {
+            nsl_store_word(cursor, entry->neighborhood_length);
+            memcpy(cursor + 2, entry->data + entry->url_length, entry->neighborhood_length);
+            cursor += entry->neighborhood_length + 2;
+        }
+    }
+    request->pending = copy;
+    request->pending_length = extent;
+    request->cursor = 0;
+    return noErr;
+}
+
+static OSErr nsl_deliver_page(nsl_lookup* request)
+{
+    Byte* buffer = ROMlib_carbon_try_guest_memory(request->buffer, request->capacity, true);
+    size_t used = 0;
+    uint32_t count = 0;
+    OSErr status = buffer ? noErr : nsl_bad_parameter;
+    while (!status && request->cursor < request->pending_length) {
+        uint16_t encoded;
+        const Byte* entry = request->pending + request->cursor;
+        memcpy(&encoded, entry, sizeof encoded);
+        const size_t size = CW(encoded);
+        const bool delimiter = count && request->event != nsl_neighborhood_event;
+        if (size + delimiter > request->capacity - used) {
+            if (!count)
+                status = -4187; /* kNSLBufferTooSmallForData */
+            break;
+        }
+        if (delimiter)
+            buffer[used++] = ',';
+        memcpy(buffer + used, entry + 2, size);
+        used += size;
+        ++count;
+        request->cursor += size + 2;
+    }
+
+    const bool complete = status || request->cursor == request->pending_length;
+    if (complete) {
+        free(request->pending);
+        request->pending = NULL;
+        request->pending_length = request->cursor = 0;
+    }
+    nsl_store_long(request->info + 12, used);
+    nsl_store_long(request->info + 36, count);
+    nsl_store_word(request->info + 44, complete ? 3 : 1); /* complete or buffer full */
+    nsl_store_long(request->info + 46, status);
+    nsl_store_long(request->info + 50, 0);
+    return status;
+}
+
+static void nsl_notify(const nsl_lookup* request)
+{
+    if (request->notifier) {
+        ROMlib_carbon_ppc_frame notify = {.words = {US_TO_SYN68K(request->info)}};
+        uint32_t ignored;
+        ROMlib_carbon_invoke_mixed_upp(request->notifier, 0xc0, &notify, &ignored);
+    }
+}
+
+static int nsl_start_lookup(ROMlib_carbon_ppc_frame* call, bool neighborhoods)
+{
+    const uint32_t* args = call->words;
+    nsl_lookup** link = nsl_request_link(args[1]);
+    if (!link)
+        return nsl_reference(neighborhoods ? "NSLStartNeighborhoodLookup" : "NSLStartServicesLookup", call);
+    Byte* result = nsl_error_result(args[0]);
+    if (!result)
+        return 0;
+    nsl_lookup* request = *link;
+    if (args[neighborhoods ? 3 : 4] != US_TO_SYN68K(request->info))
+        return nsl_return_error(result, -4185); /* kNSLBadClientInfoPtr */
+    const nsl_client* client = *nsl_client_link(request->client_token);
+    for (const nsl_lookup* active = client->requests; active; active = active->next) {
+        if (active->pending)
+            return nsl_return_error(result, -4180); /* kNSLSearchAlreadyInProgress */
+    }
+
+    OSErr status = neighborhoods ? nsl_snapshot_neighborhoods(request, args[2])
+                                 : nsl_snapshot_services(request, args[2], args[3]);
+    if (status)
+        return nsl_return_error(result, status);
+    const uint32_t now = C_TickCount();
+    nsl_store_long(request->info + 20, now);
+    nsl_store_long(request->info + 24, now);
+    request->event = neighborhoods ? nsl_neighborhood_event : 6; /* kNSLServicesLookupDataEvent */
+    nsl_store_long(request->info + 54, request->event);
+    status = nsl_deliver_page(request);
+    nsl_return_error(result, status);
+    nsl_notify(request);
+    return 1;
+}
+
+static int carbon_NSLStartServicesLookup(ROMlib_carbon_ppc_frame* call)
+{
+    return nsl_start_lookup(call, false);
+}
+
+static int carbon_NSLStartNeighborhoodLookup(ROMlib_carbon_ppc_frame* call)
+{
+    return nsl_start_lookup(call, true);
+}
+
+static int carbon_NSLContinueLookup(ROMlib_carbon_ppc_frame* call)
+{
+    const uint32_t address = call->words[1];
+    for (nsl_client* client = nsl_clients; client; client = client->next) {
+        for (nsl_lookup* request = client->requests; request; request = request->next) {
+            if (US_TO_SYN68K(request->info) != address)
+                continue;
+            Byte* result = nsl_error_result(call->words[0]);
+            if (!result)
+                return 0;
+            if (!request->pending)
+                return nsl_return_error(result, -4186); /* kNSLCannotContinueLookup */
+            nsl_return_error(result, nsl_deliver_page(request));
+            nsl_notify(request);
+            return 1;
+        }
+    }
+    return nsl_reference("NSLContinueLookup", call);
+}
+
+static int carbon_NSLCancelRequest(ROMlib_carbon_ppc_frame* call)
+{
+    nsl_lookup** link = nsl_request_link(call->words[1]);
+    if (!link)
+        return nsl_reference("NSLCancelRequest", call);
+    Byte* result = nsl_error_result(call->words[0]);
+    if (!result)
+        return 0;
+    nsl_lookup* request = *link;
+    if (request->pending) {
+        free(request->pending);
+        request->pending = NULL;
+        request->pending_length = request->cursor = 0;
+        nsl_store_long(request->info + 12, 0);
+        nsl_store_long(request->info + 36, 0);
+        nsl_store_word(request->info + 44, 3);
+        nsl_store_long(request->info + 46, -128); /* userCanceledErr */
+        nsl_store_long(request->info + 50, 0);
+        nsl_return_error(result, noErr);
+        nsl_notify(request);
+        return 1;
+    }
+    return nsl_return_error(result, noErr);
 }
 
 static int carbon_NSLParseServiceRegistrationPB(ROMlib_carbon_ppc_frame* call)
@@ -485,7 +1028,7 @@ static int carbon_NSLGetDefaultDialogOptions(ROMlib_carbon_ppc_frame* call)
     return nsl_result(call, noErr);
 }
 
-static OSErr nsl_error_strings(Handle resource, uint32 error, char* description, char* solution)
+static OSErr nsl_error_strings(Handle resource, uint32 error, char* description, char* solution, bool* found)
 {
     /* NSLE has a word count followed by an OSStatus and two Pascal strings per entry. */
     const Size size = resource ? GetHandleSize(resource) : 0;
@@ -510,6 +1053,8 @@ static OSErr nsl_error_strings(Handle resource, uint32 error, char* description,
         if ((size_t)size - offset < second)
             return nsl_bad_data;
         if (code == error) {
+            if (found)
+                *found = true;
             memcpy(description, first_string, first);
             description[first] = 0;
             memcpy(solution, bytes + offset, second);
@@ -537,6 +1082,31 @@ static int nsl_write_error_strings(ROMlib_carbon_ppc_frame* call, uint32_t descr
     return nsl_result(call, status);
 }
 
+static int carbon_NSLErrorToString(ROMlib_carbon_ppc_frame* call)
+{
+    const uint32_t* args = call->words;
+    /* The by-value NSLError occupies its two consecutive PowerPC argument words. */
+    if (!args[1] && args[2] && args[3]) {
+        const BOOLEAN load = ResLoad;
+        const INTEGER previous_error = ResErr;
+        char description[256] = {0}, solution[256] = {0};
+        bool found = false;
+        C_SetResLoad(TRUE);
+        const int count = C_CountResources(TICK("NSLE"));
+        for (int index = 1; index <= count && !found; ++index) {
+            Handle resource = C_GetIndResource(TICK("NSLE"), index);
+            if (resource)
+                nsl_error_strings(resource, args[0], description, solution, &found);
+        }
+        C_SetResLoad(load);
+        ResErr = previous_error;
+        if (found)
+            return nsl_write_error_strings(call, args[2], args[3], description, solution, noErr);
+    }
+
+    return nsl_reference("NSLErrorToString", call);
+}
+
 static int carbon_GetNSLErrorStringsFromHandle(ROMlib_carbon_ppc_frame* call)
 {
     if (!call->words[2] || !call->words[3])
@@ -544,7 +1114,7 @@ static int carbon_GetNSLErrorStringsFromHandle(ROMlib_carbon_ppc_frame* call)
     const uint32_t address = call->words[1];
     Handle resource = address ? ROMlib_carbon_try_guest_memory(address, sizeof(*resource), false) : NULL;
     char description[256] = {0}, solution[256] = {0};
-    const OSErr status = nsl_error_strings(resource, call->words[0], description, solution);
+    const OSErr status = nsl_error_strings(resource, call->words[0], description, solution, NULL);
     return nsl_write_error_strings(call, call->words[2], call->words[3], description, solution, status);
 }
 
@@ -615,7 +1185,7 @@ static int carbon_NSLGetErrorStringsFromResource(ROMlib_carbon_ppc_frame* call)
     char description[256] = "", solution[256] = "";
     if (!status) {
         Handle resource = C_Get1Resource(TICK("NSLE"), (INTEGER)call->words[2]);
-        status = nsl_error_strings(resource, call->words[0], description, solution);
+        status = nsl_error_strings(resource, call->words[0], description, solution, NULL);
     }
     nsl_close_error_resource_map(&map);
     return nsl_write_error_strings(call, call->words[3], call->words[4], description, solution, status);

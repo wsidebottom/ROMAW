@@ -100,11 +100,12 @@ static component_resource_file* resource_files;
 static uint32 next_id = 0x10000, modification_seed;
 static int shutting_down;
 
-OSErr ROMlib_component_copy_name(OSType type, OSType subtype, StringPtr name)
+OSErr ROMlib_component_copy_name(OSType type, OSType subtype, OSType manufacturer, StringPtr name)
 {
     for (component_entry* component = components; component; component = component->next) {
-        if (component->capture_id || component->description.type != CL(type) || component->description.subtype != CL(subtype) ||
-            !component->name)
+        if (component->capture_id || component->description.type != CL(type) ||
+            component->description.subtype != CL(subtype) ||
+            (manufacturer && component->description.manufacturer != CL(manufacturer)) || !component->name)
             continue;
         const Byte* source = (const Byte*)STARH(component->name);
         const Size length = GetHandleSize(component->name);

@@ -2306,11 +2306,50 @@ def file_spec_operations(probe):
         p.emit(0x80630000 | offset)
         p.expect(expected, "native document opening writes the built-in translation record")
 
-    desktop_dispatch = probe.far_raw(
+    application_name = b"\x0fCarbon Kind App"
+    kind_ref, prior_ref, kind_handle, kind_app, kind_output = (
+        probe.far_raw(bytes(size)) for size in (4, 4, 4, 70, 64)
+    )
+    kind_data = struct.pack(">IHHHI", creator, 0, 0, 1, type_code) + b"\x0cFixture Kind\0"
+    kind_resource = probe.far_raw(kind_data)
+    call("FSMakeFSSpec", [volume, parent, probe.far_raw(application_name), kind_app], -43)
+    probe.call("CurResFile")
+    p.emit(0x7C651B78)
+    probe.arguments([prior_ref], 0)
+    p.emit(0x90A30000)
+    probe.call("FSpCreateResFile", [kind_app, creator, 0x4150504C, 0])
+    call("ResError", [])
+    probe.call("FSpOpenResFile", [kind_app, 3])
+    p.nonzero("open the document-kind application resource fork")
+    p.emit(0x7C651B78)
+    probe.arguments([kind_ref], 0)
+    p.emit(0x90A30000)
+    call("PtrToHand", [kind_resource, kind_handle, len(kind_data)])
+    probe.call("AddResource", [probe.slot(kind_handle[1]), 0x6B696E64, 128, probe.far_raw(b"\0")])
+    call("ResError", [])
+    probe.call("CloseResFile", [probe.slot(kind_ref[1])])
+    probe.call("UseResFile", [probe.slot(prior_ref[1])])
+
+    application_reply = struct.pack(
+        ">12H",
+        0x0C68, 1, 0x001A, 0x6704, 0x70D5, 0x4E75,  # Reject requests past the first application.
+        0x217C, 0, 0, 0x0064,  # The application parent is patched after allocation.
+        0x2268, 0x0012,  # Load the output Pascal string pointer.
+    )
+    for offset in range(0, len(application_name), 4):
+        value = int.from_bytes(application_name[offset : offset + 4], "big")
+        application_reply += struct.pack(">HIH", 0x237C, value, offset)
+    application_reply += struct.pack(">2H", 0x7000, 0x4E75)
+    desktop_code_bytes = (
         struct.pack(
-            ">22H",
+            ">8H",
             0x0C40, 0x0020, 0x660A,  # Compare the selector with PBDTGetPath.
             0x317C, 0x1234, 0x0018, 0x7000, 0x4E75,  # Return a desktop refnum.
+        )
+        + struct.pack(">3H", 0x0C40, 0x0027, 0x6600 | len(application_reply))
+        + application_reply
+        + struct.pack(
+            ">14H",
             0x2268, 0x0020,  # Load the destination buffer.
             0x22BC, 0x5445, 0x5854,  # Store TEXT.
             0x237C, 0x5049, 0x4354, 0x0004,  # Store PICT.
@@ -2319,14 +2358,17 @@ def file_spec_operations(probe):
         )
         + struct.pack(">2H", 0x7000, 0x4E75)
     )
+    desktop_dispatch = probe.far_raw(desktop_code_bytes)
     saved_desktop_dispatch = probe.far_raw(bytes(8))
     desktop_code = probe.slot(saved_desktop_dispatch[1] + 4)
-    probe.call("NewPtrSys", [48])
+    probe.call("NewPtrSys", [len(desktop_code_bytes)])
     p.nonzero("allocate guest memory for the Desktop Manager trap")
     p.emit(0x7C651B78)
     probe.arguments([0, probe.ptr(saved_desktop_dispatch[1] + 4)], 0)
     p.emit(0x90A40000)
-    probe.call("BlockMoveData", [desktop_dispatch, desktop_code, 48])
+    probe.call("BlockMoveData", [desktop_dispatch, desktop_code, len(desktop_code_bytes)])
+    probe.arguments([kind_app, desktop_code], 0)
+    p.emit(0x80630002, 0x90640024)
     probe.arguments([saved_desktop_dispatch, desktop_code], 0)
     p.emit(0x81600580, 0x91630000, 0x90800580)
     desktop_probe = probe.far_raw(bytes(108))
@@ -2354,6 +2396,13 @@ def file_spec_operations(probe):
     probe.arguments([open_method], 0)
     p.emit(0x80630000)
     p.expect(0x0001BEEF, "document opening uses registered desktop types when the list is omitted")
+    call("GetDocumentKindString", [volume, type_code, creator, kind_output])
+    for offset, expected in ((0, 0x0C466978), (4, 0x74757265), (8, 0x204B696E), (12, 0x64000000)):
+        probe.arguments([kind_output], 0)
+        p.emit(0x80630000 | offset)
+        p.expect(expected, "the Translation Manager preserves the Pascal kind string")
+    call("FSpDelete", [kind_app])
+    probe.call("UseResFile", [probe.slot(prior_ref[1])])
     probe.arguments([probe.slot(saved_desktop_dispatch[1])], 0)
     p.emit(0x90600580)
     probe.call("DisposePtr", [desktop_code])
@@ -4021,6 +4070,65 @@ def network_location_operations(probe):
     p.emit(0x80630000)
     p.expect(0x1234, "NSLDisposeThread publishes the result through the shared scheduler")
 
+    nsl_client = probe.far_raw(bytes(4))
+    nsl_request = probe.far_raw(bytes(4))
+    nsl_info = probe.far_raw(bytes(4))
+    nsl_status = probe.far_raw(bytes(8))
+    nsl_buffer = probe.far_raw(bytes(24))
+    native_scheme = probe.far_raw(b"x-romaw\0")
+    native_urls = (
+        probe.far_raw(b"x-romaw://first.test/\0"),
+        probe.far_raw(b"x-romaw://next.test/\0"),
+    )
+
+    def nsl_status_call(api, arguments, expected=0):
+        probe.call(api, [nsl_status, *arguments])
+        probe.arguments([nsl_status], 0)
+        p.emit(0x80630000)
+        p.expect(expected, api + " returns the expected structured status")
+
+    call("NSLOpenNavigationAPI", [nsl_client])
+    client_ref = probe.slot(nsl_client[1])
+    request_ref = probe.slot(nsl_request[1])
+    async_ref = probe.slot(nsl_info[1])
+    nsl_status_call("NSLPrepareRequest", [0, 0, client_ref, nsl_request, nsl_buffer, 24, nsl_info])
+    save("NSLMakeNewNeighborhood", [name, 0], 24)
+    save("NSLMakeNewServicesList", [native_scheme], 0)
+    call("NSLMakeServicesRequestPB", [slot(0), ptr(4)])
+    probe.call("NSLDisposeServicesList", [slot(0)])
+    for registered_url in native_urls:
+        nsl_status_call("NSLStandardRegisterURL", [registered_url, slot(24)])
+    nsl_status_call("NSLStartServicesLookup", [request_ref, slot(24), slot(4), async_ref])
+    probe.arguments([async_ref], 0)
+    p.emit(0xA063002C)
+    p.expect(1, "the first service lookup page reports a full buffer")
+    p.emit(0x38000000, 0x901E0000 | (base + 8))
+    call("NSLGetNextUrl", [async_ref, ptr(8), ptr(12)], 1)
+    word(12, 21, "service lookup returns the first registered URL")
+    nsl_status_call("NSLContinueLookup", [async_ref])
+    probe.arguments([async_ref], 0)
+    p.emit(0xA063002C)
+    p.expect(3, "continuation completes after the last service page")
+    p.emit(0x38000000, 0x901E0000 | (base + 8))
+    call("NSLGetNextUrl", [async_ref, ptr(8), ptr(12)], 1)
+    word(12, 20, "continuation returns the next registered URL")
+
+    nsl_status_call("NSLStartNeighborhoodLookup", [request_ref, 0, async_ref])
+    p.emit(0x38000000, 0x901E0000 | (base + 8))
+    call("NSLGetNextNeighborhood", [async_ref, ptr(8), ptr(12)], 1)
+    word(12, 14, "neighborhood search returns the registered packed record")
+    call("NSLGetNextNeighborhood", [async_ref, ptr(8), ptr(12)], 0)
+
+    nsl_status_call("NSLStartServicesLookup", [request_ref, slot(24), slot(4), async_ref])
+    nsl_status_call("NSLCancelRequest", [request_ref])
+    nsl_status_call("NSLContinueLookup", [async_ref], -4186)
+    for registered_url in native_urls:
+        nsl_status_call("NSLStandardDeregisterURL", [registered_url, slot(24)])
+    call("NSLFreeTypedDataPtr", [slot(4)])
+    call("NSLFreeNeighborhood", [slot(24)])
+    nsl_status_call("NSLDeleteRequest", [request_ref])
+    probe.call("NSLCloseNavigationAPI", [client_ref])
+
     call("NSLLibraryVersion", [], 0x10100)
     save("NSLMakeNewServicesList", [service], 0)
     call("NSLServiceIsInServiceList", [slot(0), missing], 0)
@@ -4167,6 +4275,19 @@ def network_location_operations(probe):
     probe.arguments([solution], 0)
     p.emit(0x80630000)
     p.expect(0x54727920, "the detached NSLE handle supplies the solution")
+    probe.call("FSpOpenResFile", [spec, 1])
+    p.nonzero("open the NSLE table in the resource chain")
+    p.emit(0x907E0000 | (base + 24))
+    call("ResError", [])
+    call("NSLErrorToString", [-4172, 0, description, solution])
+    probe.arguments([description], 0)
+    p.emit(0x80630000)
+    p.expect(0x42616420, "NSLErrorToString decodes the by-value error code")
+    probe.arguments([solution], 0)
+    p.emit(0x80630000)
+    p.expect(0x54727920, "NSLErrorToString writes the solution to the fourth argument")
+    probe.call("CloseResFile", [slot(24)])
+    probe.call("UseResFile", [slot(16)])
     probe.call("DisposeHandle", [probe.slot(copied_table[1])])
 
 
@@ -4540,6 +4661,125 @@ def type_selection_operations(probe):
     p.expect(0x100, "classify the selected Roman digit")
 
 
+def fontsync_fond(family, ascent, glyph):
+    fond = bytearray(struct.pack(">5h", 0, family, 0, 0, ascent) + bytes(42))
+    fond.extend(struct.pack(">H3h", 0, 0, 0, 3006))
+    struct.pack_into(">I", fond, 24, len(fond))
+    names = b"\x0cROMAWPrinter\x01\x03\x08-Regular"
+    reencoding = struct.pack(">HBB", 1, 65, len(glyph)) + glyph
+    fond.extend(struct.pack(">HII", 0x0200, 60 + len(names), 0))
+    fond.extend(b"\x02" + bytes(47))
+    fond.extend(struct.pack(">H", 3) + names + reencoding)
+    return bytes(fond)
+
+
+ALIGNED_ATOMIC_IMPORTS = (
+    "CompareAndSwapAligned", "TestAndSetWordAligned", "TestAndClearWordAligned", "IncrementAtomicAligned",
+    "DecrementAtomicAligned", "AddAtomicAligned", "BitOrAtomicAligned", "BitAndAtomicAligned", "BitXorAtomicAligned",
+)
+
+
+def aligned_atomic_operations(probe):
+    p = probe.p
+    library = "AtomicV0Lib"
+    word = probe.far_raw(bytes(4))
+    for name, operands, previous, updated in (
+        ("TestAndSetWordAligned", (), -1, 1),
+        ("TestAndSetWordAligned", (), 0, 1),
+        ("TestAndClearWordAligned", (), 1, 0),
+        ("TestAndClearWordAligned", (), 0, 0),
+        ("CompareAndSwapAligned", (0, -1), 1, 0xFFFFFFFF),
+        ("CompareAndSwapAligned", (0, 9), 0, 0xFFFFFFFF),
+        ("IncrementAtomicAligned", (), -1, 0),
+        ("DecrementAtomicAligned", (), 0, 0xFFFFFFFF),
+        ("AddAtomicAligned", (2,), -1, 1),
+        ("BitOrAtomicAligned", (0x100,), 1, 0x101),
+        ("BitAndAtomicAligned", (0xFF,), 0x101, 1),
+        ("BitXorAtomicAligned", (0x10000001,), 1, 0x10000000),
+    ):
+        probe.arguments([*operands, word], 0)
+        p.call(name, library=library)
+        p.expect(previous, name + " returns the classic status or prior word")
+        probe.arguments([word], 0)
+        p.emit(0x80630000)
+        p.expect(updated, name + " updates the aligned big-endian word")
+
+
+
+ATTRIBUTE_GROUP_IMPORTS = (
+    "AGComputeByteCapacity", "AGComputeIncrementalCapacity", "AGPrepare", "AGAddAttribute",
+    "AGFindAttribute", "AGComputeChecksum", "AGGetLength", "AGGetChecksum", "AGGetType",
+    "AGSetType", "AGSetTag", "AGIdentical", "AGCongruent", "AGBeginIteration", "AGNextAttribute",
+)
+
+
+def attribute_group_operations(probe):
+    p = probe.p
+
+    def call(name, arguments, expected=None):
+        probe.arguments(arguments, 0)
+        p.call(name, library="AttributeGroup")
+        if expected is not None:
+            p.expect(expected, name + " returns the classic record result")
+
+    def word(pointer, offset, expected, label):
+        probe.arguments([pointer], 0)
+        p.emit(0x80630000 | offset)
+        p.expect(expected, label)
+
+    first, second = (probe.far_raw(bytes(64)) for _ in range(2))
+    source = probe.far_raw(b"abc")
+    value = probe.far_raw(b"data")
+    length, tag, iterator = (probe.far_raw(bytes(size)) for size in (4, 4, 8))
+    group_type, one, two, renamed = 0x61673031, 0x6F6E6520, 0x74776F20, 0x6E657720
+    checksum = (group_type + 40 + 2 + 0x40000003 + 0x61626300 + two + 3 + 0x64617461) & 0x3FFFFFFF
+
+    call("AGComputeByteCapacity", [2, 3, 4], 40)
+    call("AGComputeIncrementalCapacity", [2, 3, 4], 24)
+    call("AGComputeByteCapacity", [9, 1, 1, 1, 1, 1, 1, 1, 1, 1], 124)
+    for group in (first, second):
+        call("AGPrepare", [group, group_type])
+        call("AGGetType", [group], group_type)
+        call("AGGetLength", [group], 16)
+        call("AGGetChecksum", [group], 0)
+        call("AGAddAttribute", [group, one, 3, source])
+        p.nonzero("adding a padded attribute returns its payload")
+        call("AGAddAttribute", [group, two, 4, value])
+        call("AGGetLength", [group], 40)
+        word(group, 24, 0x61626300, "the attribute payload is padded to a word boundary")
+        call("AGComputeChecksum", [group], checksum)
+        call("AGGetChecksum", [group], checksum)
+
+    call("AGIdentical", [first, second], 1)
+    call("AGCongruent", [first, second], 1)
+    call("AGFindAttribute", [first, one, length])
+    p.nonzero("tag lookup returns the matching attribute")
+    word(length, 0, 3, "the attribute length excludes padding")
+    call("AGSetTag", [second, two, renamed])
+    p.nonzero("renaming returns the existing attribute payload")
+    call("AGFindAttribute", [second, two, length], 0)
+    call("AGIdentical", [first, second], 0)
+    call("AGCongruent", [first, second], 0)
+    call("AGSetType", [second, group_type + 1], (checksum - two + renamed + 1) & 0x3FFFFFFF)
+    call("AGGetType", [second], group_type + 1)
+    call("AGBeginIteration", [first, iterator], 2)
+    for expected_tag, expected_length in ((one, 3), (two, 4)):
+        call("AGNextAttribute", [iterator, tag, length])
+        p.nonzero("iteration returns an attribute payload")
+        word(tag, 0, expected_tag, "iteration preserves insertion order")
+        word(length, 0, expected_length, "iteration returns the unpadded length")
+    call("AGNextAttribute", [iterator, tag, length], 0)
+
+
+
+FONT_OBJECT_IMPORTS = (
+    "FOFindFontObjectFromID", "FOGetFormat", "FOCountTables", "FOCountNames", "FOCountVariations",
+    "FOCountEncodings", "FOGetUnitsPerEm", "FOCountGlyphs", "FOGetMinRealFontSize", "FOGetFontID",
+    "FOGetTableTag", "FOFindTableIndex", "FOGetGeneration", "FOGetFontGeneration",
+    "FOGetFontFamilyGeneration",
+)
+
+
 def font_catalog_operations(probe):
     p = probe.p
     _, base = probe.raw(bytes(112))
@@ -4600,6 +4840,332 @@ def font_catalog_operations(probe):
     checked("FMDisposeFontIterator", [ptr(0)], -50)
     checked("FMGetNextFont", [ptr(0), ptr(72)], -50)
     checked("FMGetFontFamilyGeneration", [32010, 0], -50)
+
+    font, direct, family_ref, version, count, match, name_index = (
+        probe.far_raw(bytes(4)) for _ in range(7)
+    )
+    family_style = probe.far_raw(bytes.fromhex("ffffa5a5"))
+    family_script = probe.far_raw(bytes.fromhex("ffffa5a5"))
+    style = probe.far_raw(bytes.fromhex("ffffa5a5"))
+    name_length, code, platform, script, language = (probe.far_raw(bytes(4)) for _ in range(5))
+    name = probe.far_raw(bytes([0xA5]) * 16)
+    matched_fonts = probe.far_raw(bytes([0xA5]) * 8)
+    matched_families = probe.far_raw(bytes([0xA5]) * 8)
+
+    def font_word(pointer, value, message, offset=0):
+        probe.arguments([pointer], 0)
+        p.emit(0x80630000 | offset)
+        p.expect(value, message)
+
+    checked("FMGetFontFromFontFamilyInstance", [16010, 0, font, 0])
+    font_id = probe.slot(font[1])
+    if not probe.original_only:
+        library = "FontObjects"
+        object_pointer = probe.far_raw(bytes(4))
+        obj = probe.slot(object_pointer[1])
+
+        def fo(name, args):
+            probe.arguments(args, 0)
+            p.call(name, library=library)
+
+        fo("FOFindFontObjectFromID", [font_id])
+        p.emit(0x7C651B78)
+        probe.arguments([object_pointer], 0)
+        p.emit(0x90A30000)
+        for symbol, value in (
+            ("FOGetFormat", 0x74727565),
+            ("FOCountTables", 1),
+            ("FOCountNames", 1),
+            ("FOCountVariations", 0),
+            ("FOCountEncodings", 0),
+            ("FOGetUnitsPerEm", 2048),
+            ("FOCountGlyphs", 258),
+            ("FOGetMinRealFontSize", 9),
+        ):
+            fo(symbol, [obj])
+            p.expect(value, symbol + " reads the native face")
+        fo("FOGetFontID", [obj])
+        p.emit(0x7C651B78)
+        probe.arguments([font_id], 0)
+        p.emit(0x7C642B78)
+        p.equal("FontObjects returns the native font ID")
+        fo("FOGetTableTag", [obj, 1, match])
+        p.expect(32, "table tag lookup returns the table length")
+        font_word(match, 0x6E616D65, "first table tag is name")
+        fo("FOFindTableIndex", [obj, 0x6E616D65, match])
+        p.expect(32, "tag search returns the table length")
+        font_word(match, 1, "tag search returns a one-based index")
+        fo("FOGetGeneration", [])
+        p.nonzero("FontObjects reports a catalog generation")
+        p.emit(0x7C651B78)
+        probe.arguments([version], 0)
+        p.emit(0x90A30000)
+        fo("FOGetFontGeneration", [obj, match])
+        p.expect(0, "native object has a generation")
+        probe.arguments([match, version], 0)
+        p.emit(0x80630000, 0x80840000)
+        p.equal("native object shares the catalog generation")
+        fo("FOGetFontFamilyGeneration", [16010, match])
+        p.expect(0, "native family has a generation")
+        probe.arguments([match, version], 0)
+        p.emit(0x80630000, 0x80840000)
+        p.equal("native family shares the catalog generation")
+    direct_ref = probe.slot(direct[1])
+    second_ref = probe.slot(family_ref[1])
+    system_info = probe.far_raw(bytes.fromhex("00000001") + bytes(24))
+    probe.call("FNSSysInfoGet", [system_info])
+    checked("FNSReferenceCreate", [font_id, 0, direct])
+    checked("FNSReferenceCreateFromFamily", [16010, 0, 0, family_ref, family_style])
+    font_word(family_style, 0x0000A5A5, "family reference creation writes only the actual style")
+    checked("FNSReferenceGetVersion", [direct_ref, version])
+    probe.arguments([version, system_info], 0)
+    p.emit(0x80630000, 0x80840008, 0x7C632278)
+    p.expect(0, "a default native reference uses the system format version")
+    checked("FNSReferenceCountNames", [direct_ref, count])
+    font_word(count, 1, "the native reference retains its sfnt name record")
+    checked("FNSReferenceGetFamilyInfo", [direct_ref, 0, family_script, style])
+    font_word(family_script, 0x0000A5A5, "the family reference reports the Roman script")
+    font_word(style, 0x0000A5A5, "the family reference reports its intrinsic style")
+
+    checked("FNSReferenceGetIndName", [direct_ref, 0, 3, name, name_length, code, platform, script, language])
+    font_word(name, 0x524F4DA5, "the indexed name query copies only the requested bytes")
+    font_word(name_length, 14, "name length is independent of the output capacity")
+    for pointer, value in ((code, 1), (platform, 1), (script, 0), (language, 0)):
+        font_word(pointer, value, "indexed name metadata retains the sfnt record fields")
+    checked("FNSReferenceGetIndName", [direct_ref, 1, 0, 0, 0, 0, 0, 0, 0], -190)
+    checked("FNSReferenceFindName", [direct_ref, 1, -1, -1, -1, 14, name, name_length, name_index])
+    font_word(name_index, 0, "the first matching name has a zero-based index")
+    font_word(name, 0x524F4D41, "name lookup expands into the full requested buffer")
+    checked("FNSReferenceFindName", [direct_ref, 2, -1, -1, -1, 0, 0, 0, 0], -29589)
+
+    checked("FNSReferenceMatch", [direct_ref, second_ref, 1, match])
+    font_word(match, 0, "matching references have no failed name options")
+    checked("FNSReferenceMatch", [direct_ref, second_ref, 0x80000040, match], -29586)
+    font_word(match, 0x40, "strict matching identifies missing kerning data")
+    probe.call("FNSMatchDefaultsGet")
+    p.nonzero("FontSync provides a default option mask")
+
+    checked("FNSReferenceMatchFonts", [direct_ref, 1, 1, matched_fonts, count])
+    font_word(count, 1, "installed font matching counts the unique fixture face")
+    probe.arguments([probe.slot(matched_fonts[1]), font_id], 0)
+    p.equal("the installed font match returns the fixture font")
+    font_word(matched_fonts, 0xA5A5A5A5, "font matching respects output capacity", 4)
+    checked("FNSReferenceMatchFamilies", [direct_ref, 1, 1, matched_families, count])
+    font_word(matched_families, 16010 << 16, "the matching family record holds the family and style")
+    font_word(count, 1, "installed family matching reports the actual count")
+
+    checked("FNSReferenceMatch", [direct_ref, second_ref, 0x80000010, match])
+    font_word(match, 0, "strict QuickDraw matching accepts the shared FOND metrics")
+    variant_fond = fontsync_fond(16011, 0x1000, b"beta")
+    fond_bytes = probe.far_raw(variant_fond)
+    fond_handle = probe.far_raw(bytes(4))
+    different_ref = probe.far_raw(bytes(4))
+    checked("PtrToHand", [fond_bytes, fond_handle, len(variant_fond)])
+    probe.call("AddResource", [probe.slot(fond_handle[1]), 0x464F4E44, 16011, probe.far_raw(b"\0")])
+    checked("ResError", [])
+    checked("FNSReferenceCreateFromFamily", [16011, 0, 0, different_ref, 0])
+    alternate_ref = probe.slot(different_ref[1])
+    checked("FNSReferenceMatch", [direct_ref, alternate_ref, 0x10, match], -29585)
+    font_word(match, 0x10, "different FOND ascent values fail the QuickDraw matching option")
+    checked("FNSReferenceMatch", [direct_ref, second_ref, 0x80000200, match])
+    font_word(match, 0, "matching FOND printer data satisfies strict print matching")
+    checked("FNSReferenceMatch", [direct_ref, alternate_ref, 0x200, match], -29585)
+    font_word(match, 0x200, "the FOND glyph re-encoding vector participates in print matching")
+    checked("FNSReferenceDispose", [alternate_ref])
+    probe.call("RemoveResource", [probe.slot(fond_handle[1])])
+    probe.call("DisposeHandle", [probe.slot(fond_handle[1])])
+    generated_wire = probe.far_raw(bytes(256))
+    generated_size, generated_ref = (probe.far_raw(bytes(4)) for _ in range(2))
+    checked("FNSReferenceFlattenedSize", [direct_ref, generated_size])
+    checked("FNSReferenceFlatten", [direct_ref, generated_wire, 0])
+    checked("FNSReferenceUnflatten", [generated_wire, probe.slot(generated_size[1]), generated_ref])
+    generated = probe.slot(generated_ref[1])
+    checked("FNSReferenceCountNames", [generated, count])
+    font_word(count, 1, "serializing a fresh reference preserves the name count")
+    checked("FNSReferenceGetIndName", [generated, 0, 16, name, name_length, code, platform, script, language])
+    font_word(code, 1, "serializing a fresh reference preserves the indexed name code")
+    checked("FNSReferenceGetVersion", [generated, version])
+    probe.arguments([version, system_info], 0)
+    p.emit(0x80630000, 0x80840008, 0x7C632278)
+    p.expect(0, "serializing a fresh reference preserves the active wire version")
+    checked("FNSReferenceMatch", [direct_ref, generated, 3, match])
+    font_word(match, 0, "serializing a fresh reference preserves name and format matching")
+    checked("FNSReferenceDispose", [generated])
+    checked("FNSReferenceDispose", [direct_ref])
+    checked("FNSReferenceGetVersion", [direct_ref, version], -29580)
+    wire_data = bytes.fromhex(
+        "0000004c 00000002 00000000 00000000 666e7372 0000003c 09901293 00000001 "
+        "6e616d65 8000000b 00000000 00000000 001a0400 00000001 001e0004 01010000 0000466f 6e745465 73740000"
+    )
+    wire = probe.far_raw(wire_data)
+    wire_ref, wire_size = (probe.far_raw(bytes(4)) for _ in range(2))
+    wire_copy = probe.far_raw(bytes(76))
+    checked("FNSReferenceUnflatten", [wire, 75, wire_ref], -29587)
+    font_word(wire_ref, 0, "invalid flattened reference clears its output")
+    checked("FNSReferenceUnflatten", [wire, 76, wire_ref])
+    restored_ref = probe.slot(wire_ref[1])
+    checked("FNSReferenceGetVersion", [restored_ref, version])
+    font_word(version, 2, "unflatten preserves the stored reference version")
+    checked("FNSReferenceGetFamilyInfo", [restored_ref, name, family_script, style])
+    font_word(name, 0x04466F6E, "unflatten restores the Pascal family name")
+    checked("FNSReferenceCountNames", [restored_ref, count])
+    font_word(count, 1, "unflatten restores the indexed name table")
+    checked("FNSReferenceGetIndName", [restored_ref, 0, 16, name, name_length, code, platform, script, language])
+    font_word(name, 0x54657374, "indexed names use the flattened string offset")
+    font_word(name_length, 4, "indexed names use the flattened string length")
+    font_word(code, 1, "indexed name codes are widened")
+    font_word(platform, 1, "indexed platform codes are widened")
+    checked("FNSReferenceMatch", [restored_ref, restored_ref, 0x80000002, match], -29585)
+    font_word(match, 2, "requiring an absent scaler reports the format bit")
+    checked("FNSReferenceFlattenedSize", [restored_ref, wire_size])
+    font_word(wire_size, 76, "flattened size includes both headers and padded attributes")
+    checked("FNSReferenceFlatten", [restored_ref, wire_copy, wire_size])
+    for offset in range(0, 76, 4):
+        probe.arguments([wire_copy, wire], 0)
+        p.emit(0x80630000 | offset, 0x80840000 | offset, 0x7C632278)
+        p.expect(0, "flatten reproduces the restored reference bytes")
+    checked("FNSReferenceDispose", [restored_ref])
+    checked("FNSReferenceDispose", [second_ref])
+
+    profile_filename = b"Carbon FontSync Profile"
+    profile_name = probe.far_raw(bytes([len(profile_filename)]) + profile_filename)
+    profile_spec = probe.far_raw(bytes(70))
+    profile_tables = bytearray()
+    profile_directory_entries = bytearray()
+    test_name = struct.pack(">I", 0x16B3720B) + wire_data[44:74]
+    next_name = struct.pack(">I", 0x5CF4F3FA) + wire_data[44:70] + b"Next"
+    for tag, entries in (
+        (b"fnsr", (wire_data[4:16],) * 3),
+        (b"name", (test_name, next_name, test_name)),
+    ):
+        table = tag + b"".join(
+            struct.pack(">I", len(entry)) + entry + bytes(-len(entry) % 4) for entry in entries
+        )
+        table_offset = 16 + len(profile_tables)
+        table += struct.pack(">I", int.from_bytes(tag, "big") ^ table_offset)
+        profile_directory_entries.extend(struct.pack(">4sII", tag, table_offset, len(table)))
+        profile_tables.extend(table)
+    directory_offset = 16 + len(profile_tables)
+    directory_size = 24 + len(profile_directory_entries)
+    profile_header = struct.pack(">4sIII", b"fnsp", 1, directory_offset, directory_size)
+    profile_directory = struct.pack(">IIIIIHH", 0x666E7370 ^ directory_offset, 1, 0, directory_size, 34, 3, 2)
+    profile_contents = profile_header + profile_tables + profile_directory + profile_directory_entries
+    profile_data = probe.far_raw(profile_contents)
+    profile_bytes = probe.far_raw(struct.pack(">I", len(profile_contents)))
+    profile_value, profile_ref = (probe.far_raw(bytes(4)) for _ in range(2))
+    _, profile_file = probe.raw(bytes(8))
+    checked("FSMakeFSSpec", [probe.slot(0x1FC0), probe.slot(0x1F42), profile_name, profile_spec], -43)
+    checked("FSpCreate", [profile_spec, 0x666E7363, 0x666E7370, 0])
+    checked("FSpOpenDF", [profile_spec, 2, probe.ptr(profile_file)])
+    p.emit(0xA87E0000 | profile_file, 0x907E0000 | (profile_file + 4))
+    profile_fork = probe.slot(profile_file + 4)
+    checked("FSWrite", [profile_fork, profile_bytes, profile_data])
+    checked("FSClose", [profile_fork])
+    checked("FNSProfileOpen", [profile_spec, 0, profile_ref])
+    opened_profile = probe.slot(profile_ref[1])
+    checked("FNSProfileGetVersion", [opened_profile, profile_value])
+    font_word(profile_value, 1, "a classic FontSync directory preserves the profile version")
+    checked("FNSProfileCountReferences", [opened_profile, profile_value])
+    font_word(profile_value, 3, "a classic FontSync directory reports its reference count")
+    archived_ref = probe.far_raw(bytes(4))
+    checked("FNSProfileGetIndReference", [opened_profile, 3, archived_ref], -190)
+    checked("FNSProfileGetIndReference", [opened_profile, 0, archived_ref])
+    queried = probe.slot(archived_ref[1])
+    profile_indices = probe.far_raw(bytes.fromhex("ffffffff a5a5a5a5"))
+    checked("FNSProfileMatchReference", [opened_profile, queried, 1, 1, profile_indices, profile_value])
+    font_word(profile_value, 2, "profile matching counts references beyond output capacity")
+    font_word(profile_indices, 0, "profile matching returns the first matching index")
+    font_word(profile_indices, 0xA5A5A5A5, "profile matching respects its one-index output capacity", 4)
+    checked("FNSProfileMatchReference", [opened_profile, queried, 1, 0, 0, profile_value])
+    font_word(profile_value, 2, "profile matching can count without an index buffer")
+    checked("FNSProfileMatchReference", [opened_profile, queried, 0x80000002, 0, 0, profile_value], -29585)
+    font_word(profile_value, 0, "requiring missing scaler data returns zero profile matches")
+    checked("FNSReferenceDispose", [queried])
+    checked("FNSProfileGetIndReference", [opened_profile, 1, archived_ref])
+    archived = probe.slot(archived_ref[1])
+    checked("FNSProfileClose", [opened_profile])
+    checked("FNSReferenceGetFamilyInfo", [archived, name, family_script, style])
+    font_word(name, 0x04466F6E, "an indexed reference remains usable after closing its profile")
+    checked("FNSReferenceGetIndName", [archived, 0, 16, name, name_length, code, platform, script, language])
+    font_word(name, 0x4E657874, "indexed retrieval skips the preceding padded record")
+    checked("FNSReferenceDispose", [archived])
+    checked("FNSProfileOpen", [profile_spec, 1, profile_ref])
+    checked("FNSProfileRemoveIndReference", [opened_profile, 3], -190)
+    checked("FNSProfileRemoveIndReference", [opened_profile, 1])
+    checked("FNSProfileCountReferences", [opened_profile, profile_value])
+    font_word(profile_value, 2, "removing a profile entry shifts all attribute tables consistently")
+    checked("FNSProfileCompact", [opened_profile])
+    checked("FNSProfileClose", [opened_profile])
+    checked("FNSProfileOpen", [profile_spec, 1, profile_ref])
+    checked("FNSProfileGetIndReference", [opened_profile, 1, archived_ref])
+    checked("FNSReferenceGetIndName", [archived, 0, 16, name, name_length, code, platform, script, language])
+    font_word(name, 0x54657374, "the next profile reference survives removal and compaction")
+    checked("FNSReferenceDispose", [archived])
+    checked("FNSProfileClear", [opened_profile])
+    checked("FNSProfileClose", [opened_profile])
+    checked("FNSProfileOpen", [profile_spec, 0, profile_ref])
+    checked("FNSProfileCountReferences", [opened_profile, profile_value])
+    font_word(profile_value, 0, "the cleared profile directory persists across reopen")
+    checked("FNSProfileClear", [opened_profile], -54)
+    checked("FNSProfileClose", [opened_profile])
+    checked("FSpDelete", [profile_spec])
+
+    checked("FSMakeFSSpec", [probe.slot(0x1FC0), probe.slot(0x1F42), profile_name, profile_spec], -43)
+    checked("FNSProfileCreate", [profile_spec, 0, 1, 2, profile_ref], -29583)
+    checked("FNSProfileCreate", [profile_spec, 0, 1, 0, profile_ref])
+    checked("FNSProfileGetVersion", [opened_profile, profile_value])
+    font_word(profile_value, 1, "FontSync creates the current profile format by default")
+    checked("FNSProfileCountReferences", [opened_profile, profile_value])
+    font_word(profile_value, 0, "a new profile starts with no archived references")
+    insert_wire = probe.far_raw(wire_data)
+    probe.arguments([insert_wire, system_info], 0)
+    p.emit(0x80840008, 0x90830004)
+    checked("FNSReferenceUnflatten", [insert_wire, len(wire_data), archived_ref])
+    checked("FNSProfileAddReference", [opened_profile, archived])
+    checked("FNSReferenceDispose", [archived])
+    checked("FNSProfileCountReferences", [opened_profile, profile_value])
+    font_word(profile_value, 1, "adding a reference advances the profile count")
+
+    complete_attributes = [(b"name", test_name), (b"fmt ", b"true"), (b"enc ", bytes(range(16)))]
+    complete_attributes.extend(
+        (tag, struct.pack(">III", index, index + 1, index + 2))
+        for index, tag in enumerate((b"glyf", b"mtx ", b"ffmx", b"bm  ", b"nfnt", b"pren", b"alay",
+                                     b"kern", b"fkrn", b"wlay"), 1)
+    )
+    attribute_bytes = bytearray()
+    for tag, payload in complete_attributes:
+        padding = -len(payload) % 4
+        packed = (padding << 30) | ((8 + len(payload) + padding) // 4)
+        attribute_bytes.extend(struct.pack(">4sI", tag, packed) + payload + bytes(padding))
+    group_size = len(attribute_bytes) + 16
+    checksum = (0x666E7372 + group_size + len(complete_attributes)
+                + sum(item[0] for item in struct.iter_unpack(">I", attribute_bytes[4:]))) & 0x3FFFFFFF
+    complete_wire = probe.far_raw(
+        struct.pack(">IIII4sIII", group_size + 16, 2, 0, 0, b"fnsr", group_size, checksum,
+                    len(complete_attributes)) + attribute_bytes
+    )
+    complete_ref = probe.far_raw(bytes(4))
+    complete = probe.slot(complete_ref[1])
+    probe.arguments([complete_wire, system_info], 0)
+    p.emit(0x80840008, 0x90830004)
+    checked("FNSReferenceUnflatten", [complete_wire, group_size + 16, complete_ref])
+    checked("FNSProfileAddReference", [opened_profile, complete])
+    checked("FNSProfileAddReference", [opened_profile, complete], -29584)
+    checked("FNSProfileCountReferences", [opened_profile, profile_value])
+    font_word(profile_value, 2, "a duplicate complete reference leaves the profile count unchanged")
+    checked("FNSProfileRemoveReference", [opened_profile, complete])
+    checked("FNSProfileRemoveReference", [opened_profile, complete], -29585)
+    checked("FNSReferenceDispose", [complete])
+    checked("FNSProfileClose", [opened_profile])
+    checked("FNSProfileOpen", [profile_spec, 1, profile_ref])
+    checked("FNSProfileCountReferences", [opened_profile, profile_value])
+    font_word(profile_value, 1, "the newly written profile survives a write-mode reopen")
+    checked("FNSProfileGetIndReference", [opened_profile, 0, archived_ref])
+    checked("FNSReferenceGetIndName", [archived, 0, 16, name, name_length, code, platform, script, language])
+    font_word(name, 0x54657374, "adding a reference persists its name data")
+    checked("FNSReferenceDispose", [archived])
+    checked("FNSProfileClose", [opened_profile])
+    checked("FSpDelete", [profile_spec])
 
 
 def theme_font_operations(probe):
@@ -5157,6 +5723,14 @@ def region_rectangle_operations(probe, base):
 
     for side in (0, 1):
         probe.call("SetRectRgn", [region, 3, 2, 9, 6])
+        probe.call("QDIsPortBuffered", [0], side)
+        p.expect(0, "classic QuickDraw has no backing port buffer")
+        probe.call("QDIsPortBufferDirty", [0], side)
+        p.expect(0, "an unbuffered port has no pending flush")
+        probe.call("QDFlushPortBuffer", [0, region], side)
+        probe.call("QDSetDirtyRegion", [0, region], side)
+        p.expect(-4, "an unbuffered port cannot accept a dirty region")
+        check_parse(5, side, rectangles[:1])
         probe.call("QDGetDirtyRegion", [0, region], side)
         p.expect(-4, "unbuffered QuickDraw ports report no dirty region")
         check_parse(5, side, [])
@@ -6357,6 +6931,14 @@ def sound_manager_operations(probe):
     p.expect(-3000, "immediate speech stop rejects a null channel")
     probe.call("StopSpeechAt", [0, 3])
     p.expect(-50, "speech stop rejects an invalid boundary selector")
+    pitch = probe.far_raw(struct.pack(">I", 0xA5A5A5A5))
+    probe.call("SetSpeechPitch", [0, 60 << 16])
+    p.expect(-3000, "setting speech pitch requires a live speech channel")
+    probe.call("GetSpeechPitch", [0, pitch])
+    p.expect(-3000, "reading speech pitch requires a live speech channel")
+    probe.arguments([pitch], 0)
+    p.emit(0x80630000)
+    p.expect(0xA5A5A5A5, "rejected speech queries preserve the output")
     sound_output_operations(probe)
     sound_preference_operations(probe)
 
@@ -8148,6 +8730,26 @@ def fixed_decimal_operations(probe):
             probe.call("StringToNum", [probe.ptr(base) if text is not None else 0, probe.ptr(base + 16)], side)
             p.emit(0x807E0000 | (base + 16))
             p.expect(expected, "Pascal decimal parser handles signs, wrapping and low nibbles")
+
+    if not probe.original_only:
+        # The canonical two-digit format is used by the classic Date & Time panel.
+        canonical = probe.far_raw(bytes.fromhex(
+            "2e00000300000000000300030003000200000000000000000000010000000000"
+            "0000000000000000000000000206"
+        ))
+        source = probe.far_raw(b"\x0207")
+        extended = probe.far_raw(bytes([0xA5]) * 12)
+        output = probe.far_raw(bytes([0xA5]) * 4)
+        probe.call("StringToExtended", [source, canonical, 0, extended])
+        p.expect(0, "the compiled two-digit format parses the Date & Time field")
+        probe.arguments([extended], 0)
+        p.emit(0x80630000)
+        p.expect(0x4001E000, "the parsed value is stored as guest extended precision")
+        probe.call("ExtendedToString", [extended, canonical, 0, output])
+        p.expect(0, "the compiled two-digit format renders the Date & Time field")
+        probe.arguments([output], 0)
+        p.emit(0x80630000)
+        p.expect(0x023037A5, "rendering pads the number and preserves the Pascal string guard")
 
 
 def fixmath_wide_operations(probe):
@@ -11082,6 +11684,16 @@ def color_sync_operations(probe):
         p.expect(status, name + " reports conversion status")
 
     store(32, 0xFFFFFFFF, 0xDEADBEEF)
+    for name in ("PickColor", "NPickColor"):
+        probe.call(name, [0])
+        p.expect(-50, name + " rejects a null color picker record")
+    picker_record = probe.far_raw(bytes(310) + bytes.fromhex("a501"))
+    probe.call("NPickColor", [picker_record])
+    p.expect(-50, "NPickColor rejects a nonzero reserved byte before opening the dialog")
+    probe.arguments([picker_record], 0)
+    p.emit(0x80630134)
+    p.expect(0x0000A501, "invalid picker records retain the selection and reserved bytes")
+
     probe.call("CMGetColorSyncVersion", [0])
     p.expect(-50, "ColorSync version requires an output location")
     probe.call("CMGetColorSyncVersion", [output])
@@ -13341,6 +13953,55 @@ def menu_text_operations(probe):
     probe.call("DisposeMenu", [menu])
 
 
+COLLECTION_NOTIFICATION_APIS = (
+    "GetCollectionNotificationAddProc",
+    "SetCollectionNotificationAddProc",
+    "GetCollectionNotificationRemoveProc",
+    "SetCollectionNotificationRemoveProc",
+)
+
+
+
+COLLECTION_COMPANION_IMPORTS = (
+    "NewCollection", "AddCollectionItem", "RemoveCollectionItem", "DisposeCollection",
+    *COLLECTION_NOTIFICATION_APIS,
+)
+
+
+def collections_companion_operations(probe):
+    p = probe.p
+    library = "Collections"
+
+    def call(name, arguments=(), expected=None):
+        probe.arguments(arguments, 0)
+        p.call(name, library=library)
+        if expected is not None:
+            p.expect(expected, name + " uses the shared Collections record")
+
+    _, storage = probe.raw(bytes(4))
+    collection = probe.slot(storage)
+    payload = probe.far_raw(b"data")
+    call("NewCollection")
+    p.nonzero("the Collections provider creates a native collection")
+    p.emit(0x907E0000 | storage)
+    call("GetCollectionNotificationAddProc", [collection], 0)
+    call("GetCollectionNotificationRemoveProc", [collection], 0)
+    call("SetCollectionNotificationAddProc", [collection, 0x1234])
+    call("SetCollectionNotificationRemoveProc", [collection, 0x5678])
+    call("GetCollectionNotificationAddProc", [collection], 0x1234)
+    call("GetCollectionNotificationRemoveProc", [collection], 0x5678)
+    call("SetCollectionNotificationAddProc", [collection, 0])
+    call("SetCollectionNotificationRemoveProc", [collection, 0])
+    call("AddCollectionItem", [collection, 0x74657374, 7, 4, payload], 0)
+    probe.call("CountCollectionItems", [collection])
+    p.expect(1, "CarbonLib sees the item inserted through Collections")
+    call("RemoveCollectionItem", [collection, 0x74657374, 7], 0)
+    probe.call("CountCollectionItems", [collection])
+    p.expect(0, "both library spellings see the same removal")
+    call("DisposeCollection", [collection])
+
+
+
 def collection_manager_operations(probe):
     p = probe.p
     ptr, slot = probe.ptr, probe.slot
@@ -14072,6 +14733,174 @@ def component_operations(probe):
     probe.arguments([codec_name], 0)
     p.emit(0x80630000)
     p.expect(0x03523358, "a missing codec preserves the name buffer")
+
+    translator_signature = int.from_bytes(b"rXlt", "big")
+    translator = probe.far_raw(struct.pack(">5I", int.from_bytes(b"xlat", "big"), 0, translator_signature, 1, 0))
+    translation = probe.far_raw(struct.pack(">I", translator_signature) + bytes(44))
+    extension_name = probe.far_raw(bytes([0xA5]) * 32)
+    translator_name = probe.far_raw(b"\x04Xlat")
+    destination_type = int.from_bytes(b"dst1", "big")
+    source_types = (int.from_bytes(b"src1", "big"), int.from_bytes(b"src2", "big"))
+    list_data = struct.pack(">4I", 0, 1, 3, 20)
+    list_data += b"".join(struct.pack(">5I", kind, 0, 0, kind, 0) for kind in (source_types[0], *source_types))
+    list_data += struct.pack(">7I", 1, 20, destination_type, 0, 0, destination_type, 0)
+    translation_list = probe.far_raw(list_data)
+    translator_entry = probe.raw(bytes(8))
+    main_code, p.code = p.code, []
+    p.emit(
+        0xA0030002, 0x2C000002, 0x4082000C, 0x3860F42E, 0x4E800020,  # Reject the conversion after output creation.
+        0x2C000001, 0x4082001C, 0x80830004, 0x3CA07372, 0x60A56331, 0x90A40000, 0x38600000, 0x4E800020,
+        0x2C000000, 0x4182000C, 0x38600000, 0x4E800020,  # Only selector zero returns the list.
+        0x9421FFC0, 0x7C0802A6, 0x90010044, 0x93C10038, 0x93E10034, 0x7C5E1378,
+        0x83E30004,
+    )
+    probe.arguments([translation_list, 0, len(list_data)], 0)
+    p.emit(0x7FE4FB78)
+    p.call("PtrToXHand")
+    p.emit(0x83E10034, 0x83C10038, 0x80010044, 0x7C0803A6, 0x38210040, 0x4E800020)
+    p.routines.append((translator_entry[1], p.code))
+    p.code = main_code
+    probe.call("NewRoutineDescriptor", [translator_entry, 0x3F0, 1])
+    p.nonzero("create a translation extension callback")
+    translator_descriptor = probe.far_raw(bytes(4))
+    p.emit(0x7C651B78)
+    probe.arguments([translator_descriptor], 0)
+    p.emit(0x90A30000)
+
+    expect("PtrToHand", [translator_name, ptr(base + 56), 5], 0)
+    probe.call("RegisterComponent", [translator, probe.slot(translator_descriptor[1]), 0, slot(base + 56), 0, 0])
+    p.nonzero("register a named file translation extension")
+    store(44)
+    probe.call("DisposeHandle", [slot(base + 56)])
+    expect("GetTranslationExtensionName", [translation, extension_name], 0)
+    for offset, word in ((0, 0x04586C61), (4, 0x74A5A5A5)):
+        probe.arguments([extension_name], 0)
+        p.emit(0x80630000 | offset)
+        p.expect(word, "the Translation Manager returns the component name without overwriting the guard")
+    original_types = probe.far_raw(struct.pack(">I", destination_type))
+    extended_types = probe.far_raw(bytes([0xA5]) * 12)
+    type_capacity = probe.far_raw(struct.pack(">HH", 2, 0xA5A5))
+    expect("ExtendFileTypeList", [original_types, 1, extended_types, type_capacity], 0)
+    probe.arguments([type_capacity], 0)
+    p.emit(0x80630000)
+    p.expect(0x0002A5A5, "the extended type list reports the deduplicated count")
+    for offset, word in enumerate((*source_types, 0xA5A5A5A5)):
+        probe.arguments([extended_types], 0)
+        p.emit(0x80630000 | (offset * 4))
+        p.expect(word, "the extended type list preserves order and the output guard")
+    path = probe.far_raw(bytes([0xA5]) * 52)
+    expect("GetFileTranslationPaths", [0, destination_type, 1, path], 1)
+    for offset, word in (
+        (0, translator_signature),
+        (8, source_types[0]),
+        (28, destination_type),
+        (40, destination_type),
+        (48, 0xA5A5A5A5),
+    ):
+        probe.arguments([path], 0)
+        p.emit(0x80630000 | offset)
+        p.expect(word, "the translation path retains the translator and file types within the caller's capacity")
+    source_name = probe.far_raw(b"\x13Carbon Xlat Source!")
+    destination_name = probe.far_raw(b"\x13Carbon Xlat Output!")
+    source_file = probe.far_raw(bytes(70))
+    destination_file = probe.far_raw(bytes(70))
+    volume, parent = slot(0x1FC0), slot(0x1F42)
+    expect("FSMakeFSSpec", [volume, parent, source_name, source_file], -43)
+    expect("FSMakeFSSpec", [volume, parent, destination_name, destination_file], -43)
+    expect("FSpCreate", [source_file, translator_signature, source_types[0], 0], 0)
+    supported_types = probe.far_raw(struct.pack(">II", destination_type, 0))
+    open_method = probe.far_raw(bytes.fromhex("ffffa5a5"))
+    selected_path = probe.far_raw(bytes([0xA5]) * 52)
+    expect("CanDocBeOpened", [source_file, volume, translator_signature, supported_types, 0, open_method, selected_path], 0)
+    probe.arguments([open_method], 0)
+    p.emit(0x80630000)
+    p.expect(0x0002A5A5, "document opening requires translation without overwriting the method guard")
+    for offset, word in ((0, translator_signature), (8, source_types[0]), (28, destination_type), (48, 0xA5A5A5A5)):
+        probe.arguments([selected_path], 0)
+        p.emit(0x80630000 | offset)
+        p.expect(word, "document opening selects a usable native translation path")
+    expect("TranslateFile", [source_file, destination_file, selected_path], -3026)
+    expect("FSMakeFSSpec", [volume, parent, destination_name, destination_file], -43)
+    expect("FSpCreate", [destination_file, translator_signature, destination_type, 0], 0)
+    expect("TranslateFile", [source_file, destination_file, path], -48)
+    expect("FSMakeFSSpec", [volume, parent, destination_name, destination_file], 0)
+    expect("FSpDelete", [destination_file], 0)
+    expect("FSpDelete", [source_file], 0)
+    expect("UnregisterComponent", [slot(base + 44)], 0)
+    probe.call("DisposeRoutineDescriptor", [probe.slot(translator_descriptor[1])])
+
+    scrap_type = int.from_bytes(b"TEXT", "big")
+    formats = probe.far_raw(struct.pack(">II", scrap_type, 4))
+    payload = probe.far_raw(b"data")
+    scrap_entry = probe.raw(bytes(8))
+    main_code, p.code = p.code, []
+    p.emit(
+        0x9421FFC0, 0x7C0802A6, 0x90010044, 0x93C10038, 0x93E10034, 0x7C5E1378, 0x7C9F2378,
+        0x3C00666D, 0x60007473, 0x7C030000, 0,
+    )
+    fetch_data = len(p.code) - 1
+    probe.arguments([formats, 0, 8], 0)
+    p.emit(0)
+    copy = len(p.code) - 1
+    p.code[fetch_data] = 0x40820000 | (len(p.code) - fetch_data) * 4
+    probe.arguments([payload, 0, 4], 0)
+    p.code[copy] = 0x48000000 | (len(p.code) - copy) * 4
+    p.emit(0x7FE4FB78)
+    p.call("PtrToXHand")
+    p.emit(0x83E10034, 0x83C10038, 0x80010044, 0x7C0803A6, 0x38210040, 0x4E800020)
+    p.routines.append((scrap_entry[1], p.code))
+    p.code = main_code
+    probe.call("NewRoutineDescriptor", [scrap_entry, 0xFE0, 1])
+    p.nonzero("create the scrap data provider")
+    store(44)
+    probe.call("NewHandle", [16])
+    p.nonzero("allocate the translation result handle")
+    store(56)
+    expect("TranslateScrap", [slot(base + 44), 0, scrap_type, slot(base + 56), 0], 0)
+    expect("GetHandleSize", [slot(base + 56)], 4)
+    probe.arguments([slot(base + 56)], 0)
+    p.emit(0x80630000, 0x80630000)
+    p.expect(0x64617461, "the Translation Manager copies the exact scrap flavor bytes")
+
+    converted_type = int.from_bytes(b"uppr", "big")
+    converter = probe.far_raw(struct.pack(">5I", int.from_bytes(b"xlat", "big"), 0, translator_signature, 2, 0))
+    scrap_list = probe.far_raw(struct.pack(">10I", 0, 1, 1, 8, scrap_type, 0, 1, 8, converted_type, 0))
+    converter_entry = probe.raw(bytes(8))
+    main_code, p.code = p.code, []
+    p.emit(0xA0030002, 0x2C00000A, 0x41820014, 0x2C00000C, 0x4182000C, 0x38600000, 0x4E800020)
+    p.emit(0x9421FFC0, 0x7C0802A6, 0x90010044, 0x93C10038, 0x93E10034, 0x7C5E1378)
+    p.emit(0xA0030002, 0x2C00000A, 0)
+    convert = len(p.code) - 1
+    p.emit(0x83E30004)
+    probe.arguments([scrap_list, 0, 40], 0)
+    p.emit(0)
+    copy = len(p.code) - 1
+    p.code[convert] = 0x40820000 | (len(p.code) - convert) * 4
+    p.emit(
+        0x83E3000C, 0x80C3001C, 0x80C60000, 0x3C00DFDF, 0x6000DFDF, 0x7CC60038,
+        0x90C10030, 0x38610030, 0x38A00004,
+    )
+    p.code[copy] = 0x48000000 | (len(p.code) - copy) * 4
+    p.emit(0x7FE4FB78)
+    p.call("PtrToXHand")
+    p.emit(0x83E10034, 0x83C10038, 0x80010044, 0x7C0803A6, 0x38210040, 0x4E800020)
+    p.routines.append((converter_entry[1], p.code))
+    p.code = main_code
+    probe.call("NewRoutineDescriptor", [converter_entry, 0x3F0, 1])
+    p.nonzero("create a scrap translation component callback")
+    store(60)
+    probe.call("RegisterComponent", [converter, slot(base + 60), 0, 0, 0, 0])
+    p.nonzero("register an uppercase scrap converter")
+    store(40)
+    expect("TranslateScrap", [slot(base + 44), 0, converted_type, slot(base + 56), 0], 0)
+    expect("GetHandleSize", [slot(base + 56)], 4)
+    probe.arguments([slot(base + 56)], 0)
+    p.emit(0x80630000, 0x80630000)
+    p.expect(0x44415441, "the registered converter receives source bytes and returns uppercase scrap")
+    expect("UnregisterComponent", [slot(base + 40)], 0)
+    probe.call("DisposeRoutineDescriptor", [slot(base + 60)])
+    probe.call("DisposeHandle", [slot(base + 56)])
+    probe.call("DisposeRoutineDescriptor", [slot(base + 44)])
 
     probe.call("DisposeRoutineDescriptor", [descriptor])
 
@@ -16793,7 +17622,7 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
                 ("SetDialogTracksCursor", 0x7A8, 0x306),
             )
         )
-    manager_rows = vector_cases("manager_vectors.h", 178) if file_entries else []
+    manager_rows = vector_cases("manager_vectors.h", 180) if file_entries else []
     browser_control_rows = data_browser_control_cases() if file_entries else []
 
     native_names = file_names | {row["name"] for row in interface_rows + manager_rows}
@@ -16876,6 +17705,7 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
         native_names.update(fsref_cases())
         color_sync_source = (ROOT / "carbonlib/src/color_sync.h").read_text()
         native_names.update(
+            ["PickColor", "NPickColor"] +
             re.findall(r"^static int carbon_(CM(?:Convert|GetColorSync)\w+)\(", color_sync_source, re.M)
         )
         data_browser = (ROOT / "carbonlib/src/data_browser.h").read_text()
@@ -17013,6 +17843,19 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
         native_names.update(PORT_APIS)
         native_names.update(FONT_FAMILY_APIS)
         native_names.update(FONT_INSTANCE_APIS)
+        native_names.update(
+            (
+                "FNSProfileCreate", "FNSProfileOpen", "FNSProfileClose", "FNSProfileGetVersion",
+                "FNSProfileCountReferences",
+                "FNSProfileGetIndReference", "FNSProfileMatchReference", "FNSProfileRemoveIndReference",
+                "FNSProfileClear", "FNSProfileCompact", "FNSProfileAddReference", "FNSProfileRemoveReference",
+                "FNSReferenceUnflatten", "FNSReferenceFlatten", "FNSReferenceFlattenedSize",
+                "FNSSysInfoGet", "FNSReferenceCreate", "FNSReferenceCreateFromFamily", "FNSReferenceGetVersion",
+                "FNSReferenceCountNames", "FNSReferenceGetFamilyInfo", "FNSReferenceGetIndName",
+                "FNSReferenceFindName", "FNSReferenceMatch", "FNSMatchDefaultsGet",
+                "FNSReferenceMatchFonts", "FNSReferenceMatchFamilies", "FNSReferenceDispose",
+            )
+        )
         native_names.update(FONT_CATALOG_APIS)
         native_names.update(("SetThemeCursor", "SetAnimatedThemeCursor", "SetThemeCursorWithOptions"))
         native_names.update(
@@ -17183,6 +18026,7 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
         native_names.update(("ICStart", "ICStop"))
         native_names.add("DelegateComponentCall")
         native_names.update(("StopSpeechAt", "SoundManagerGetInfo", "SoundManagerSetInfo", "DelaySystemIdle"))
+        native_names.update(("GetSpeechPitch", "SetSpeechPitch"))
         native_names.update(MP_SYNC_FUNCTIONS)
         native_names.update(("GetSCSIDiskModeAddress", "SetSCSIDiskModeAddress", "GetSoundMixerState", "SetSoundMixerState"))
         native_names.update(("HardDiskQInstall", "HardDiskQRemove", "PMgrStateQInstall", "PMgrStateQRemove"))
@@ -17206,8 +18050,17 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
                              "RedrawCachedMenuPixels", "SetMenuItemData"))
         native_names.update(("CurResFile", "InsertOverrideFile", "InsertSystemOverrideFile"))
         native_names.update(("NSLNewThread", "NSLDisposeThread"))
+        native_names.update(
+            (
+                "NSLOpenNavigationAPI", "NSLCloseNavigationAPI", "NSLPrepareRequest", "NSLDeleteRequest",
+                "NSLStandardRegisterURL", "NSLStandardDeregisterURL", "NSLStartServicesLookup",
+                "NSLStartNeighborhoodLookup", "NSLContinueLookup", "NSLCancelRequest", "NSLErrorToString",
+            )
+        )
         native_names.update(("CanDocBeOpened", "GetFileTypesThatAppCanNativelyOpen", "PBDTGetPath", "PBDTGetIconSync"))
-        native_names.add("NewPtrSys")
+        native_names.update(("NewPtrSys", "GetDocumentKindString", "PBDTGetAPPLSync"))
+        native_names.update(("GetTranslationExtensionName", "ExtendFileTypeList", "GetFileTranslationPaths", "TranslateFile", "PtrToXHand"))
+        native_names.add("TranslateScrap")
         geometry = (ROOT / "carbonlib/src/geometry.h").read_text()
         native_names.update(re.findall(r"^static int carbon_([A-Z]\w*)\(", geometry, re.M))
         native_names.update(
@@ -17245,6 +18098,7 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
         native_names.update(("NewGestalt", "ReplaceGestalt"))
         collection_entries = (ROOT / "carbonlib/src/collection_entries.h").read_text()
         collection_names = set(re.findall(r"^CARBON_COLLECTION_ENTRY\((\w+),", collection_entries, re.M))
+        collection_names.difference_update(COLLECTION_NOTIFICATION_APIS)
         if len(collection_names) != 42:
             raise ValueError("Incomplete Classic Collection Manager table")
         native_names.update(collection_names)
@@ -17296,6 +18150,7 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
         if not original_only:
             native_names.update(MENU_ITEM_VECTORS)
         native_names.update(UNAVAILABLE_VECTOR_ORACLES)
+        native_names.update(("StringToExtended", "ExtendedToString"))
         registers = register_cases()
         constructors, disposers, invocations = upp_cases()
         borrowed = direct_upp_cases()
@@ -17396,6 +18251,10 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
                         "DisposePort",
                         "IsValidPort",
                         "QDRegionToRects",
+                        "QDIsPortBuffered",
+                        "QDIsPortBufferDirty",
+                        "QDFlushPortBuffer",
+                        "QDSetDirtyRegion",
                         "QDGetDirtyRegion",
                         "GetPortPrintingReference",
                         "SetPortPrintingReference",
@@ -17635,13 +18494,25 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
             native_names=native_names,
             support_names=TEXTENSION_SUPPORT if file_entries else (),
             sections=("Script Manager type selection", "QuickDraw ports and Textension objects") if text_only else (),
-            companion_imports=nqd_imports
-            + (
-                ("NSLPPCLib", "GetNSLErrorStringsResHandle", 2),
-                ("NSLPPCLib", "GetNSLErrorStringsFromHandle", 2),
+            companion_imports=(
+                nqd_imports
+                + (
+                    ("NSLPPCLib", "GetNSLErrorStringsResHandle", 2),
+                    ("NSLPPCLib", "GetNSLErrorStringsFromHandle", 2),
+                )
+                if nqd_imports
+                else ()
             )
-            if nqd_imports
-            else (),
+            + tuple(
+                (library, name, 2)
+                for library, symbols in (
+                    ("FontObjects", FONT_OBJECT_IMPORTS),
+                    ("AttributeGroup", ATTRIBUTE_GROUP_IMPORTS),
+                    ("AtomicV0Lib", ALIGNED_ATOMIC_IMPORTS),
+                    ("Collections", COLLECTION_COMPANION_IMPORTS),
+                )
+                for name in symbols
+            ) if file_entries and not text_only and not original_only else nqd_imports,
         )
     if not math_only:
         probe.p.imports.append(("NQD", "RSect", 2))
@@ -17758,6 +18629,9 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
         probe.section("Font Manager families", lambda: font_family_operations(probe))
         probe.section("Font Manager instances and tables", lambda: font_instance_operations(probe))
         probe.section("Font Manager face catalog", lambda: font_catalog_operations(probe))
+        if not original_only:
+            probe.section("FontSync AttributeGroup records", lambda: attribute_group_operations(probe))
+            probe.section("Aligned atomic operations", lambda: aligned_atomic_operations(probe))
         probe.section("QuickDraw geometry and coordinate transforms", lambda: geometry_operations(probe))
         probe.section("Classic Memory Manager and A5 accessors", lambda: classic_utility_accessors(probe))
         probe.section("Font and international script selection", lambda: font_script_queries(probe))
@@ -17780,6 +18654,8 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
         )
         text_scrap_sections(probe)
         probe.section("Classic Collection Manager", lambda: collection_manager_operations(probe))
+        if not original_only:
+            probe.section("Collections companion records", lambda: collections_companion_operations(probe))
         probe.section("Multiprocessing Services storage and synchronization", lambda: multiprocessing_sync_operations(probe))
         probe.section("Classic Component Manager", lambda: component_operations(probe))
         probe.section(
@@ -17872,12 +18748,15 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
         resources.extend(((b"FOND", 32010, fond), (b"sfnt", 3004, sfnt)))
         roman_bitmap = struct.pack(">hh", 0, 16009) + bytes(48) + struct.pack(">H3h", 0, 12, 0, 3002)
         resources.append((b"FOND", 16009, roman_bitmap))
-        roman_outline = struct.pack(">hh", 0, 16010) + bytes(48) + struct.pack(">H3h", 0, 0, 0, 3006)
+        roman_outline = fontsync_fond(16010, 0, b"alpha")
         font_name = b"ROMAW Encoding"
         names = struct.pack(">9H", 0, 1, 18, 1, 0, 0, 1, len(font_name), 0) + font_name
         named_sfnt = struct.pack(">I4H4sIII", 0x00010000, 1, 16, 0, 0, b"name", 0, 28, len(names)) + names
         resources.extend(((b"FOND", 16010, roman_outline), (b"sfnt", 3006, named_sfnt)))
         resources.extend((b"NFNT", identifier, bytes(26)) for identifier in (3002, 3003, 3005))
+    import_end = probe.p.import_base + 4 * len(probe.p.imports)
+    if probe.p.import_base < probe.original_vectors < import_end:
+        raise ValueError("Toolbox imports overlap the saved PEF vectors")
     probe.p.finish(destination, name, carbon=True, extra_resources=resources)
     expected = set(probe.names) | native_names
     if text_only:

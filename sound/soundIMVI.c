@@ -425,7 +425,7 @@ OSErr ROMlib_get_sound_compression_name(OSType format, Str255 name)
             return noErr;
         }
     }
-    return ROMlib_component_copy_name(TICK("sdec"), format, name);
+    return ROMlib_component_copy_name(TICK("sdec"), format, 0, name);
 }
 
 P8(PUBLIC, pascal trap OSErr, SetupSndHeader, Handle, sndhandle, INTEGER, numchannels, Fixed, rate, INTEGER, size,

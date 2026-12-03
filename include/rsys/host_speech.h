@@ -35,6 +35,7 @@ int host_speech_stop(host_speech_channel* channel);
 int host_speech_pause(host_speech_channel* channel);
 int host_speech_resume(host_speech_channel* channel);
 int host_speech_get_status(host_speech_channel* channel, host_speech_status* status);
+int host_speech_set_pitch(host_speech_channel* channel, int semitones);
 int host_speech_set_rate(host_speech_channel* channel, int rate);
 int host_speech_set_volume(host_speech_channel* channel, unsigned volume);
 int host_speech_output_file(host_speech_channel* channel, const char* path);

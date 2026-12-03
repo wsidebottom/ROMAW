@@ -66,5 +66,11 @@ CARBON_COLLECTION_ENTRY(FlattenCollectionToHdl, collection_flatten_handle)
 CARBON_COLLECTION_ENTRY(UnflattenCollectionFromHdl, collection_unflatten_handle)
 CARBON_COLLECTION_ENTRY(GetNewCollection, collection_get_new)
 
+CARBON_COLLECTION_ENTRY(GetCollectionNotificationAddProc, collection_add_notification)
+CARBON_COLLECTION_ENTRY(SetCollectionNotificationAddProc, collection_set_add_notification)
+CARBON_COLLECTION_ENTRY(GetCollectionNotificationRemoveProc, collection_remove_notification)
+CARBON_COLLECTION_ENTRY(SetCollectionNotificationRemoveProc, collection_set_remove_notification)
+
+
 #undef CARBON_COLLECTION_ENTRY
 #endif

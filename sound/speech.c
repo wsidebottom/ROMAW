@@ -31,7 +31,7 @@ typedef struct speech_channel {
     struct speech_channel* next;
     Ptr token;
     host_speech_channel* host;
-    uint32 rate, volume, voice, refcon, done_callback, saved_a5;
+    uint32 rate, pitch, volume, voice, refcon, done_callback, saved_a5;
     uint64 serial, generation;
     uint32 text_callback;
     int active, text_pending, accept_next;
@@ -66,6 +66,8 @@ static const struct {
     {"SpeechBusySystemWide", "2", 0x0040000c},
     {"SetSpeechRate", "2p4", 0x0444000c},
     {"GetSpeechRate", "2pp", 0x0448000c},
+    {"SetSpeechPitch", "2p4", 0x044c000c},
+    {"GetSpeechPitch", "2pp", 0x0450000c},
     {"SetSpeechInfo", "2p4p", 0x0654000c},
     {"GetSpeechInfo", "2p4p", 0x0658000c},
 };
@@ -234,6 +236,7 @@ int ROMlib_speech_service(uint32_t selector, const uint32_t* a, uint32_t* result
                     created->saved_a5 = EM_A5;
                     created->voice = index;
                     created->rate = 180U << 16;
+                    created->pitch = 60U << 16;
                     created->volume = 1U << 16;
                     created->next = channels;
                     channels = created;
@@ -333,6 +336,29 @@ int ROMlib_speech_service(uint32_t selector, const uint32_t* a, uint32_t* result
         else
             speech_write(rate, channel->rate);
     }
+    else if (selector == 0x044c000c) {
+        const int32 pitch = a[1];
+        if (pitch < 0 || pitch > (127 << 16))
+            error = paramErr;
+        else {
+            int semitones = ((pitch + 32768) >> 16) - 60;
+            if (semitones < -10)
+                semitones = -10;
+            if (semitones > 10)
+                semitones = 10;
+            if (host_speech_set_pitch(channel->host, semitones))
+                channel->pitch = pitch;
+            else
+                error = -242;
+        }
+    }
+    else if (selector == 0x0450000c) {
+        void* pitch = speech_memory(a[1], 4, TRUE);
+        if (!pitch)
+            error = paramErr;
+        else
+            speech_write(pitch, channel->pitch);
+    }
     else if (selector == 0x0654000c || selector == 0x0658000c) {
         int set = selector == 0x0654000c;
         uint32 info = a[1];
@@ -346,6 +372,13 @@ int ROMlib_speech_service(uint32_t selector, const uint32_t* a, uint32_t* result
                 return ROMlib_speech_service(0x0444000c, args, result);
             }
             speech_write(data, channel->rate);
+        }
+        else if (info == TICK("pbas")) {
+            if (set) {
+                uint32 args[] = {a[0], speech_read(data), 0, 0};
+                return ROMlib_speech_service(0x044c000c, args, result);
+            }
+            speech_write(data, channel->pitch);
         }
         else if (info == TICK("volm")) {
             if (set) {

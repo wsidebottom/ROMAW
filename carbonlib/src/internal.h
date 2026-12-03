@@ -228,6 +228,8 @@ uint32 ROMlib_carbon_bit_xor_atomic8(uint32 mask, volatile Byte* value);
 uint32 ROMlib_carbon_bit_and_atomic16(uint32 mask, volatile uint16* value);
 uint32 ROMlib_carbon_bit_or_atomic16(uint32 mask, volatile uint16* value);
 uint32 ROMlib_carbon_bit_xor_atomic16(uint32 mask, volatile uint16* value);
+LONGINT ROMlib_carbon_test_and_set_word(volatile uint32* value);
+LONGINT ROMlib_carbon_test_and_clear_word(volatile uint32* value);
 BOOLEAN ROMlib_carbon_compare_and_swap(uint32 expected, uint32 replacement, volatile uint32* value);
 
 OSErr ROMlib_carbon_get_desc_data(const AEDesc* descriptor, void* output, Size maximum);

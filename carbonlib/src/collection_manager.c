@@ -857,6 +857,18 @@ int ROMlib_carbon_collection(enum carbon_collection_operation operation, ROMlib_
     case collection_set_exception:
         record->exception = CL(args[1]);
         return 1;
+    case collection_add_notification:
+        call->words[0] = CL(record->add_notification);
+        return 1;
+    case collection_set_add_notification:
+        record->add_notification = CL(args[1]);
+        return 1;
+    case collection_remove_notification:
+        call->words[0] = CL(record->remove_notification);
+        return 1;
+    case collection_set_remove_notification:
+        record->remove_notification = CL(args[1]);
+        return 1;
     default:
         break;
     }

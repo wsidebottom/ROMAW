@@ -25,10 +25,12 @@
 #include "script_utilities.h"
 #include "html_rendering.h"
 #include "debug_entries.h"
+#include "finder/image_volumes.h"
 #include "rsys/ptocflags.h"
 #include "rsys/pstuff.h"
 #include "rsys/picture.h"
 #include "rsys/resource.h"
+#include <stdlib.h>
 #include <string.h>
 
 #define CARBON_TEXTENSION(name, operation)                       \
@@ -412,7 +414,7 @@ AE_BUILD_WRAPPER(vAEBuildAppleEvent, 2, 1)
 static int carbon_GetCompressionName(ROMlib_carbon_ppc_frame* call)
 {
     Str255 name;
-    if (ROMlib_component_copy_name(TICK("sdec"), call->words[0], name))
+    if (ROMlib_component_copy_name(TICK("sdec"), call->words[0], 0, name))
         return carbon_vector_GetCompressionName(call);
 
     const size_t length = (size_t)name[0] + 1;
@@ -460,6 +462,7 @@ CARBON_REGION_BITS(QDDisposeRegionBits, 0x71908)
 #undef CARBON_REGION_BITS
 
 #include "font_access.h"
+#include "font_sync.h"
 #include "sound_input.h"
 #include "sound_converter.h"
 #include "SoundMgr.h"
@@ -524,6 +527,138 @@ static int carbon_SoundManagerSetInfo(ROMlib_carbon_ppc_frame* call)
 {
     return carbon_sound_info(call, "SoundManagerSetInfo", native_SoundManagerSetInfo, true);
 }
+
+/* Classic CarbonLib draws directly into QuickDraw port storage. */
+static int carbon_unbuffered_port_query(ROMlib_carbon_ppc_frame* call)
+{
+    call->words[0] = 0;
+    return 1;
+}
+
+static int carbon_QDFlushPortBuffer(ROMlib_carbon_ppc_frame* call)
+{
+    (void)call;
+    return 1;
+}
+
+static int carbon_QDSetDirtyRegion(ROMlib_carbon_ppc_frame* call)
+{
+    call->words[0] = (uint32_t)-4;
+    return 1;
+}
+
+
+enum { number_format_out_of_sync = 2, number_format_spurious_chars = 3, number_format_nan = 9 };
+
+static int carbon_number_format_fallback(ROMlib_carbon_ppc_frame* call, const char* entry)
+{
+    ROMlib_carbon_reference original;
+    if (ROMlib_carbon_load_reference("InterfaceLib", entry, &original))
+        return ROMlib_carbon_invoke_frame(original.function, call);
+    call->words[0] = number_format_out_of_sync;
+    return 1;
+}
+
+static bool carbon_two_digit_number_format(const ROMlib_carbon_ppc_frame* call)
+{
+    const NumFormatStringRec* format = call->words[1] ? ROMlib_carbon_try_guest_memory(call->words[1], 46, 0) : NULL;
+    if (!format || !ROMlib_script_two_digit_format(format))
+        return false;
+    if (!call->words[2])
+        return true;
+    const NumberParts* parts = ROMlib_carbon_try_guest_memory(call->words[2], sizeof *parts, 0);
+    return parts && !parts->altNumTable.size;
+}
+
+static int carbon_ExtendedToString(ROMlib_carbon_ppc_frame* call)
+{
+    const Extended80* number = call->words[0] ? ROMlib_carbon_try_guest_memory(call->words[0], sizeof *number, 0) : NULL;
+    Byte* output = call->words[3] ? ROMlib_carbon_try_guest_memory(call->words[3], 3, 1) : NULL;
+    if (number && output && carbon_two_digit_number_format(call) &&
+        ROMlib_script_format_two_digit_number(number, output)) {
+        call->words[0] = noErr;
+        return 1;
+    }
+    return carbon_number_format_fallback(call, "ExtendedToString");
+}
+
+static int carbon_StringToExtended(ROMlib_carbon_ppc_frame* call)
+{
+    const Byte* input = call->words[0] ? ROMlib_carbon_try_guest_memory(call->words[0], 1, 0) : NULL;
+    Extended80* output = call->words[3] ? ROMlib_carbon_try_guest_memory(call->words[3], sizeof *output, 1) : NULL;
+    if (!input || !output || !carbon_two_digit_number_format(call))
+        return carbon_number_format_fallback(call, "StringToExtended");
+    if (input[0] != 2 || !ROMlib_carbon_try_guest_memory(call->words[0], 3, 0)) {
+        call->words[0] = input[0] > 2 ? number_format_spurious_chars : number_format_nan;
+        return 1;
+    }
+    if (input[1] < '0' || input[1] > '9' || input[2] < '0' || input[2] > '9') {
+        call->words[0] = number_format_nan;
+        return 1;
+    }
+    ROMlib_script_store_small_integer((input[1] - '0') * 10 + input[2] - '0', output);
+    call->words[0] = noErr;
+    return 1;
+}
+
+
+typedef struct PACKED {
+    uint32_t source_profile;
+    RGBColor rgb;
+    uint16_t spare_component;
+    uint32_t destination_profile, flags;
+    uint16_t placement;
+    Point origin;
+    uint32_t picker, event_proc, color_proc, refcon;
+    Byte prompt[256];
+    uint16_t menu_items[6];
+    Byte chosen, reserved;
+} carbon_color_picker_info;
+
+_Static_assert(sizeof(carbon_color_picker_info) == 312, "classic Color Picker parameter record");
+_Static_assert(offsetof(carbon_color_picker_info, chosen) == 310, "classic Color Picker chosen byte");
+
+static int carbon_pick_color(ROMlib_carbon_ppc_frame* call, bool newer)
+{
+    const uint32_t address = call->words[0];
+    carbon_color_picker_info* info = address ? ROMlib_carbon_try_guest_memory(address, sizeof *info, 1) : NULL;
+    if (!info || (newer && info->reserved)) {
+        call->words[0] = (uint32_t)paramErr;
+        return 1;
+    }
+
+    /* The host dialog provides centered RGB selection for the default picker. */
+    bool custom_menu = false;
+    for (unsigned i = 0; i < sizeof info->menu_items / sizeof *info->menu_items; ++i)
+        custom_menu |= info->menu_items[i] != 0;
+    if (info->source_profile || info->destination_profile || (CL(info->flags) & ~UINT32_C(3)) ||
+        CW(info->placement) != 2 || info->picker || info->event_proc || info->color_proc || custom_menu) {
+        ROMlib_carbon_reference original;
+        if (ROMlib_carbon_load_reference("ColorPickerLib", newer ? "NPickColor" : "PickColor", &original))
+            return ROMlib_carbon_invoke_frame(original.function, call);
+        call->words[0] = (uint32_t)-4;
+        return 1;
+    }
+    const RGBColor input = info->rgb;
+    RGBColor output;
+    const int result = ROMlib_choose_rgb_color(info->prompt, &input, &output);
+    if (result == 1)
+        info->rgb = output;
+    info->chosen = result == 1;
+    call->words[0] = result < 0 ? (uint32_t)-4 : noErr;
+    return 1;
+}
+
+static int carbon_PickColor(ROMlib_carbon_ppc_frame* call)
+{
+    return carbon_pick_color(call, false);
+}
+
+static int carbon_NPickColor(ROMlib_carbon_ppc_frame* call)
+{
+    return carbon_pick_color(call, true);
+}
+
 
 static int carbon_StopSpeechAt(ROMlib_carbon_ppc_frame* call)
 {
@@ -724,49 +859,668 @@ static int carbon_GetFileTypesThatAppCanNativelyOpen(ROMlib_carbon_ppc_frame* ca
            ROMlib_carbon_invoke_frame(reference.function, call);
 }
 
-static int carbon_CanDocBeOpened(ROMlib_carbon_ppc_frame* call)
+typedef struct {
+    const Byte* data;
+    uint32_t count, stride;
+} translation_type_entries;
+
+typedef struct {
+    const Byte* cursor;
+    size_t remaining;
+    uint32_t groups;
+} translation_component_list;
+
+static bool translation_open_component_list(Handle handle, translation_component_list* list)
+{
+    const Size size = GetHandleSize(handle);
+    const Byte* bytes = (const Byte*)STARH(handle);
+    if (size < 8 || !bytes)
+        return false;
+    memcpy(&list->groups, bytes + 4, sizeof list->groups);
+    list->groups = CL(list->groups);
+    list->remaining = size - 8;
+    list->cursor = bytes + 8;
+    return list->groups <= list->remaining / 16;
+}
+
+static bool translation_list_entries(translation_component_list* list, translation_type_entries* entries,
+                                     uint32_t minimum_stride)
+{
+    uint32_t header[2];
+    if (list->remaining < sizeof header)
+        return false;
+    memcpy(header, list->cursor, sizeof header);
+    entries->count = CL(header[0]);
+    entries->stride = CL(header[1]);
+    if (entries->count &&
+        (entries->stride < minimum_stride || entries->count > (list->remaining - sizeof header) / entries->stride))
+        return false;
+
+    const size_t bytes = entries->count * (size_t)entries->stride;
+    entries->data = list->cursor + sizeof header;
+    list->cursor = entries->data + bytes;
+    list->remaining -= sizeof header + bytes;
+    return true;
+}
+
+typedef bool (*translation_list_visitor)(Handle list, uint32_t component, uint32_t instance, void* context);
+
+static bool translation_visit_lists(uint32_t capability, int16_t selector, translation_list_visitor visit,
+                                    void* context, const bool* finished)
+{
+    uint32_t* description = (uint32_t*)NewPtrSysClear(5 * sizeof(uint32_t));
+    if (!description)
+        return false;
+
+    description[0] = CL(TICK("xlat"));
+    description[3] = description[4] = CL(capability);
+    uint32_t find[2] = {0, US_TO_SYN68K(description)};
+    uint32_t seed, component;
+    ROMlib_component_service(6, NULL, &seed);
+    bool found = false;
+    bool valid = true;
+    while ((valid = ROMlib_component_service(4, find, &component)) && component) {
+        uint32_t instance;
+        find[0] = component;
+        if (!ROMlib_component_service(7, &component, &instance) || !instance) {
+            valid = false;
+            break;
+        }
+
+        Handle list = NewHandleClear(8);
+        valid = false;
+        if (list) {
+            ROMlib_carbon_ppc_frame request = {.words = {instance, US_TO_SYN68K(list)}};
+            found = true;
+            valid = carbon_component_message(&request, selector, 4) && !request.words[0] &&
+                    visit(list, component, instance, context);
+            DisposHandle(list);
+        }
+
+        uint32_t ignored, current_seed;
+        ROMlib_component_service(8, &instance, &ignored);
+        ROMlib_component_service(6, NULL, &current_seed);
+        if (finished && *finished)
+            break;
+        if (!valid || current_seed != seed) {
+            valid = false;
+            break;
+        }
+    }
+    DisposPtr((Ptr)description);
+    return found && valid;
+}
+
+typedef struct {
+    const uint32_t* original;
+    uint32_t* extended;
+    size_t original_count, capacity, count;
+    bool finished;
+} translation_type_list;
+
+static bool translation_extend_from_component(Handle list, uint32_t component, uint32_t instance, void* context)
+{
+    (void)component;
+    (void)instance;
+    translation_type_list* types = context;
+    translation_component_list groups;
+    if (!translation_open_component_list(list, &groups))
+        return false;
+    for (uint32_t group = 0; group < groups.groups; ++group) {
+        translation_type_entries source, target;
+        if (!translation_list_entries(&groups, &source, 20) || !translation_list_entries(&groups, &target, 20))
+            return false;
+
+        bool matches = false;
+        for (uint32_t i = 0; i < target.count && !matches; ++i) {
+            uint32_t type;
+            memcpy(&type, target.data + (size_t)i * target.stride, sizeof type);
+            for (size_t index = 0; index < types->original_count; ++index) {
+                if (types->original[index] == type) {
+                    matches = true;
+                    break;
+                }
+            }
+        }
+        if (!matches)
+            continue;
+        for (uint32_t i = 0; i < source.count && types->count < types->capacity; ++i) {
+            uint32_t type;
+            memcpy(&type, source.data + (size_t)i * source.stride, sizeof type);
+            size_t index = 0;
+            while (index < types->count && types->extended[index] != type)
+                ++index;
+            if (index == types->count)
+                types->extended[types->count++] = type;
+        }
+    }
+    types->finished = types->count == types->capacity;
+    return true;
+}
+
+static int carbon_ExtendFileTypeList(ROMlib_carbon_ppc_frame* call)
 {
     const uint32_t* args = call->words;
-    const FSSpec* document = args[0] ? ROMlib_carbon_try_guest_memory(args[0], sizeof *document, false) : NULL;
-    FInfo info;
-    void* method_output = NULL;
-    void* spec_output = NULL;
-    uint16_t method = 0;
-    bool classified = false;
-    if (document && (uint8_t)args[4]) {
-        FSSpec file = *document;
-        method_output = args[5] ? ROMlib_carbon_try_guest_memory(args[5], sizeof method, true) : NULL;
-        spec_output = args[6] ? ROMlib_carbon_try_guest_memory(args[6], 12 * sizeof(uint32_t), true) : NULL;
-        if (method_output && spec_output && !C_FSpGetFInfo(&file, &info)) {
-            const uint32_t type = CL(info.fdType);
-            _Alignas(16) uint32_t desktop_types[64];
-            const size_t count = args[3] ? 64 :
-                translation_lookup_desktop_types((int16_t)args[1], args[2], desktop_types) / sizeof *desktop_types;
-            for (size_t index = 0; index < count; ++index) {
-                uint32_t allowed;
-                if (!args[3])
-                    allowed = CL(desktop_types[index]);
-                else if (args[3] > UINT32_MAX - index * 4 || !cfp_get(args[3] + index * 4, &allowed))
-                    break;
-                if (!allowed) {
-                    classified = true;
-                    break;
+    const int16_t original_count = args[1];
+    int16_t* count_field = args[3] ? ROMlib_carbon_try_guest_memory(args[3], sizeof *count_field, true) : NULL;
+    int16_t capacity = 0;
+    if (count_field)
+        memcpy(&capacity, count_field, sizeof capacity);
+    capacity = CW(capacity);
+
+    if (count_field && original_count > 0 && capacity > 0 && args[0] && args[2]) {
+        const size_t original_bytes = (size_t)original_count * sizeof(uint32_t);
+        const size_t output_bytes = (size_t)capacity * sizeof(uint32_t);
+        const void* input = ROMlib_carbon_try_guest_memory(args[0], original_bytes, false);
+        void* output = ROMlib_carbon_try_guest_memory(args[2], output_bytes, true);
+        uint32_t* snapshot = input && output ? malloc(original_bytes + output_bytes) : NULL;
+        if (snapshot) {
+            translation_type_list types = {.original = snapshot,
+                                           .extended = snapshot + original_count,
+                                           .original_count = original_count,
+                                           .capacity = capacity};
+            memcpy(snapshot, input, original_bytes);
+            if (translation_visit_lists(1, 0, translation_extend_from_component, &types, &types.finished)) {
+                output = ROMlib_carbon_try_guest_memory(args[2], output_bytes, true);
+                count_field = ROMlib_carbon_try_guest_memory(args[3], sizeof *count_field, true);
+                if (output && count_field) {
+                    const int16_t encoded = CW((int16_t)types.count);
+                    memcpy(output, types.extended, types.count * sizeof *types.extended);
+                    memcpy(count_field, &encoded, sizeof encoded);
+                    free(snapshot);
+                    call->words[0] = noErr;
+                    return 1;
                 }
-                if (allowed == type) {
-                    method = 1; /* domNative */
-                    classified = true;
-                    break;
+            }
+        }
+        free(snapshot);
+    }
+
+    ROMlib_carbon_reference reference;
+    return ROMlib_carbon_load_reference("Translation", "ExtendFileTypeList", &reference) &&
+           ROMlib_carbon_invoke_frame(reference.function, call);
+}
+
+typedef struct {
+    uint32_t component_signature, system_info;
+    uint32_t source[5], target[5];
+} translation_file_path;
+
+typedef struct {
+    uint32_t source_file, target_type;
+    translation_file_path* paths;
+    size_t count, capacity;
+    const uint32_t* preferred_types;
+    size_t best_preference;
+    bool finished;
+} translation_path_query;
+
+static void translation_add_path(translation_path_query* query, const translation_file_path* path)
+{
+    if (!query->preferred_types) {
+        if (!query->target_type || path->target[0] == query->target_type)
+            query->paths[query->count++] = *path;
+        return;
+    }
+
+    if (CL(path->target[2]) & ~UINT32_C(1))
+        return;
+    for (size_t index = 0; index < query->best_preference; ++index) {
+        if (path->target[0] == query->preferred_types[index]) {
+            *query->paths = *path;
+            query->best_preference = index;
+            query->count = 1;
+            break;
+        }
+    }
+}
+
+static bool translation_paths_from_component(Handle handle, uint32_t component, uint32_t instance, void* context)
+{
+    translation_path_query* query = context;
+    uint32_t* scratch = (uint32_t*)NewPtrSysClear(6 * sizeof *scratch);
+    if (!scratch)
+        return false;
+    uint32_t arguments[5] = {component, US_TO_SYN68K(scratch)};
+    uint32_t status;
+    if (!ROMlib_component_service(5, arguments, &status) || status) {
+        DisposPtr((Ptr)scratch);
+        return false;
+    }
+    const uint32_t signature = scratch[2];
+    uint32_t source_type = 0;
+    if (query->source_file) {
+        ROMlib_carbon_ppc_frame identify = {.words = {instance, query->source_file, US_TO_SYN68K(&scratch[5])}};
+        if (!carbon_component_message(&identify, 1, 4 | (4 << 3))) {
+            DisposPtr((Ptr)scratch);
+            return false;
+        }
+        source_type = identify.words[0] ? 0 : scratch[5];
+    }
+    DisposPtr((Ptr)scratch);
+    if (!signature || (query->source_file && !source_type))
+        return true;
+
+    translation_component_list list;
+    if (!translation_open_component_list(handle, &list))
+        return false;
+    for (uint32_t group = 0; group < list.groups; ++group) {
+        translation_type_entries sources, targets;
+        if (!translation_list_entries(&list, &sources, 20) || !translation_list_entries(&list, &targets, 20))
+            return false;
+
+        for (uint32_t i = 0; i < sources.count && (query->preferred_types || query->count < query->capacity); ++i) {
+            translation_file_path path = {.component_signature = signature};
+            memcpy(path.source, sources.data + (size_t)i * sources.stride, sizeof path.source);
+            if (source_type && path.source[0] != source_type)
+                continue;
+            for (uint32_t j = 0; j < targets.count && (query->preferred_types || query->count < query->capacity); ++j) {
+                memcpy(path.target, targets.data + (size_t)j * targets.stride, sizeof path.target);
+                translation_add_path(query, &path);
+            }
+        }
+    }
+    query->finished = query->preferred_types ? query->best_preference == 0 : query->count == query->capacity;
+    return true;
+}
+
+static int carbon_GetFileTranslationPaths(ROMlib_carbon_ppc_frame* call)
+{
+    const uint32_t* args = call->words;
+    const uint16_t capacity = args[2];
+    const size_t bytes = (size_t)capacity * sizeof(translation_file_path);
+    if (capacity && capacity <= INT16_MAX && args[3] &&
+        ROMlib_carbon_try_guest_memory(args[3], bytes, true) &&
+        (!args[0] || ROMlib_carbon_try_guest_memory(args[0], sizeof(FSSpec), false))) {
+        translation_path_query query = {.source_file = args[0],
+                                        .target_type = CL(args[1]),
+                                        .paths = malloc(bytes),
+                                        .capacity = capacity};
+        if (query.paths) {
+            if (translation_visit_lists(1, 0, translation_paths_from_component, &query, &query.finished) && query.count) {
+                const size_t written = query.count * sizeof(*query.paths);
+                void* output = ROMlib_carbon_try_guest_memory(args[3], written, true);
+                if (output) {
+                    memcpy(output, query.paths, written);
+                    free(query.paths);
+                    call->words[0] = query.count;
+                    return 1;
                 }
-                if (allowed == TICK("****"))
-                    method = 3; /* domWildcard */
-                if (index == 63)
-                    classified = true;
+            }
+            free(query.paths);
+        }
+    }
+
+    ROMlib_carbon_reference reference;
+    return ROMlib_carbon_load_reference("Translation", "GetFileTranslationPaths", &reference) &&
+           ROMlib_carbon_invoke_frame(reference.function, call);
+}
+
+static bool translation_request_scrap(const ROMlib_carbon_ppc_frame* call, uint32_t format, Handle data, OSErr* status)
+{
+    ROMlib_carbon_ppc_frame request = {.words = {format, US_TO_SYN68K(data), call->words[1]}};
+    uint32_t result;
+    if (!ROMlib_carbon_invoke_pascal(call->words[0], 0xfe0, &request, &result))
+        return false;
+    *status = (OSErr)result;
+    return true;
+}
+
+static bool translation_has_scrap_format(Handle list, uint32_t format)
+{
+    const Size size = GetHandleSize(list);
+    const Byte* bytes = (const Byte*)STARH(list);
+    if (size <= 0 || size % (2 * sizeof(uint32_t)) || !bytes)
+        return false;
+    for (size_t offset = 0; offset < (size_t)size; offset += 2 * sizeof(uint32_t)) {
+        uint32_t entry;
+        memcpy(&entry, bytes + offset, sizeof entry);
+        if (entry == CL(format))
+            return true;
+    }
+    return false;
+}
+
+static OSErr translation_commit_scrap(Handle work, uint32_t destination)
+{
+    const Size length = GetHandleSize(work);
+    Handle output = ROMlib_carbon_try_guest_memory(destination, sizeof *output, true);
+    if (!output || !HandleZone(output) || length < 0)
+        return paramErr;
+    if (!length) {
+        SetHandleSize(output, 0);
+        return MemError();
+    }
+    HLock(work);
+    return PtrToXHand((Ptr)STARH(work), output, length);
+}
+
+typedef struct {
+    const ROMlib_carbon_ppc_frame* call;
+    Handle formats;
+    bool finished;
+    OSErr status;
+} translation_scrap_query;
+
+static OSErr translation_convert_scrap(translation_scrap_query* query, uint32_t instance, const uint32_t source[2],
+                                       const uint32_t target[2])
+{
+    Handle input = NewHandle(0);
+    Handle output = input ? NewHandle(0) : NULL;
+    OSErr status = memFullErr;
+    if (output) {
+        if (!translation_request_scrap(query->call, CL(source[0]), input, &status))
+            status = paramErr;
+        if (!status) {
+            const Size length = GetHandleSize(input);
+            if (length < 0)
+                status = paramErr;
+            else {
+                HLock(input);
+                const uint32_t input_address = length ? US_TO_SYN68K(STARH(input)) : 0;
+                /* Component parameters are in Pascal stack order, after the size and selector. */
+                const uint32_t parameters[] = {
+                    CLC(0x0020000c), target[1], target[0], CL(US_TO_SYN68K(output)), source[1], source[0],
+                    CL((uint32_t)length), CL(input_address), CL(US_TO_SYN68K(input)),
+                };
+                status = (OSErr)ROMlib_component_call(instance, parameters);
+                if (!status)
+                    status = translation_commit_scrap(output, query->call->words[3]);
+            }
+        }
+        DisposHandle(output);
+    }
+    if (input)
+        DisposHandle(input);
+    return status;
+}
+
+static bool translation_scrap_from_component(Handle handle, uint32_t component, uint32_t instance, void* context)
+{
+    (void)component;
+    translation_scrap_query* query = context;
+    const uint32_t requested = CL(query->call->words[2]);
+    translation_component_list list;
+    if (!translation_open_component_list(handle, &list))
+        return false;
+    for (uint32_t group = 0; group < list.groups; ++group) {
+        translation_type_entries sources, targets;
+        if (!translation_list_entries(&list, &sources, 8) || !translation_list_entries(&list, &targets, 8))
+            return false;
+        for (uint32_t j = 0; j < targets.count; ++j) {
+            uint32_t target[2];
+            memcpy(target, targets.data + (size_t)j * targets.stride, sizeof target);
+            if (target[0] != requested)
+                continue;
+            for (uint32_t i = 0; i < sources.count; ++i) {
+                uint32_t source[2];
+                memcpy(source, sources.data + (size_t)i * sources.stride, sizeof source);
+                if (translation_has_scrap_format(query->formats, CL(source[0]))) {
+                    query->status = translation_convert_scrap(query, instance, source, target);
+                    query->finished = true;
+                    return true;
+                }
+            }
+        }
+    }
+    return true;
+}
+
+static int carbon_TranslateScrap(ROMlib_carbon_ppc_frame* call)
+{
+    const uint32_t* args = call->words;
+    Handle output = args[3] ? ROMlib_carbon_try_guest_memory(args[3], sizeof *output, true) : NULL;
+    if (args[0] && args[2] && output && HandleZone(output)) {
+        Handle work = NewHandle(0);
+        if (work) {
+            OSErr status;
+            const bool queried = translation_request_scrap(call, TICK("fmts"), work, &status);
+            if (queried && !status && translation_has_scrap_format(work, args[2])) {
+                SetHandleSize(work, 0);
+                status = MemError();
+                if (!status && !translation_request_scrap(call, args[2], work, &status))
+                    status = paramErr;
+                if (!status)
+                    status = translation_commit_scrap(work, args[3]);
+                DisposHandle(work);
+                call->words[0] = (int32_t)status;
+                return 1;
+            }
+            if (queried && !status) {
+                translation_scrap_query query = {.call = call, .formats = work};
+                if (translation_visit_lists(2, 10, translation_scrap_from_component, &query, &query.finished) &&
+                    query.finished) {
+                    DisposHandle(work);
+                    call->words[0] = (int32_t)query.status;
+                    return 1;
+                }
+            }
+            DisposHandle(work);
+            if (queried && status) {
+                call->words[0] = (int32_t)status;
+                return 1;
             }
         }
     }
 
-    /* The saved manager can consult installed translation components. */
-    if (method != 1) {
+    ROMlib_carbon_reference reference;
+    return ROMlib_carbon_load_reference("Translation", "TranslateScrap", &reference) &&
+           ROMlib_carbon_invoke_frame(reference.function, call);
+}
+
+static OSErr translation_create_output(FSSpec* output, const translation_file_path* path, bool* created)
+{
+    HParamBlockRec request = {0};
+    request.fileParam.ioVRefNum = output->vRefNum;
+    request.fileParam.ioDirID = output->parID;
+    PP_ASSIGN(request.fileParam.ioNamePtr, (StringPtr)output->name);
+    OSErr status = PBHCreate(&request, FALSE);
+    if (status)
+        return status;
+    *created = true;
+
+    const uint32_t creator = CL(path->target[4]), type = CL(path->target[3]);
+    if (CL(path->target[2]) & 1) { /* taDstDocNeedsResourceFork */
+        C_FSpCreateResFile(output, creator, type, smSystemScript);
+        status = C_ResError();
+    }
+    FInfo info;
+    if (!status)
+        status = C_FSpGetFInfo(output, &info);
+    if (!status) {
+        info.fdCreator = path->target[4];
+        info.fdType = path->target[3];
+        status = C_FSpSetFInfo(output, &info);
+    }
+    return status;
+}
+
+static int carbon_TranslateFile(ROMlib_carbon_ppc_frame* call)
+{
+    const uint32_t* args = call->words;
+    const FSSpec* source = args[0] ? ROMlib_carbon_try_guest_memory(args[0], sizeof *source, false) : NULL;
+    const FSSpec* target = args[1] ? ROMlib_carbon_try_guest_memory(args[1], sizeof *target, false) : NULL;
+    const void* path_data = args[2] ? ROMlib_carbon_try_guest_memory(args[2], sizeof(translation_file_path), false) : NULL;
+    translation_file_path path;
+    if (source && target && path_data && source->name[0] && source->name[0] < sizeof source->name &&
+        target->name[0] && target->name[0] < sizeof target->name) {
+        memcpy(&path, path_data, sizeof path);
+        if (path.component_signature && !path.system_info && !(CL(path.target[2]) & ~UINT32_C(1))) {
+            struct {
+                uint32_t description[5];
+                FSSpec source, target;
+            } *work = (void*)NewPtrSysClear(sizeof *work);
+            if (work) {
+                work->source = *source;
+                work->target = *target;
+                work->description[0] = CL(TICK("xlat"));
+                work->description[2] = path.component_signature;
+                work->description[3] = work->description[4] = CL(1);
+                uint32_t find[2] = {0, US_TO_SYN68K(work->description)}, component, instance;
+                if (ROMlib_component_service(4, find, &component) && component &&
+                    ROMlib_component_service(7, &component, &instance) && instance) {
+                    FSSpec destination = work->target;
+                    FInfo source_info;
+                    OSErr status = C_FSpGetFInfo(&work->source, &source_info);
+                    bool created = false;
+                    if (!status)
+                        status = translation_create_output(&work->target, &path, &created);
+                    if (!status) {
+                        ROMlib_carbon_ppc_frame request = {
+                            .words = {instance, US_TO_SYN68K(work), US_TO_SYN68K(&work->source), CL(path.source[0]),
+                                      CL(path.source[1]), US_TO_SYN68K(&work->target), CL(path.target[0]),
+                                      CL(path.target[1])},
+                        };
+                        const unsigned layout = 4 | (4 << 3) | (4 << 6) | (4 << 9) | (4 << 12) | (4 << 15) | (4 << 18);
+                        status = carbon_component_message(&request, 2, layout) ? (OSErr)request.words[0] : paramErr;
+                    }
+
+                    uint32_t ignored;
+                    ROMlib_component_service(8, &instance, &ignored);
+                    if (status && created)
+                        C_FSpDelete(&destination);
+                    DisposPtr((Ptr)work);
+                    call->words[0] = (int32_t)status;
+                    return 1;
+                }
+                DisposPtr((Ptr)work);
+            }
+        }
+    }
+
+    ROMlib_carbon_reference reference;
+    return ROMlib_carbon_load_reference("Translation", "TranslateFile", &reference) &&
+           ROMlib_carbon_invoke_frame(reference.function, call);
+}
+
+static int carbon_GetTranslationExtensionName(ROMlib_carbon_ppc_frame* call)
+{
+    const uint32_t spec = call->words[0], destination = call->words[1];
+    uint32_t signature;
+    Str255 name;
+    /* FileTranslationSpec identifies an xlat component by its manufacturer. */
+    if (spec && destination && cfp_get(spec, &signature) && signature &&
+        !ROMlib_component_copy_name(TICK("xlat"), 0, signature, name) && name[0] <= 31) {
+        const size_t length = name[0] + 1;
+        void* output = ROMlib_carbon_try_guest_memory(destination, length, true);
+        if (output) {
+            memcpy(output, name, length);
+            call->words[0] = noErr;
+            return 1;
+        }
+    }
+
+    ROMlib_carbon_reference reference;
+    return ROMlib_carbon_load_reference("Translation", "GetTranslationExtensionName", &reference) &&
+           ROMlib_carbon_invoke_frame(reference.function, call);
+}
+
+static int carbon_GetDocumentKindString(ROMlib_carbon_ppc_frame* call)
+{
+    const uint32_t* args = call->words;
+    struct {
+        DTPBRec desktop;
+        Str255 name;
+    } *work = (void*)NewPtrSysClear(sizeof *work);
+    if (work) {
+        work->desktop.ioVRefNum = CW((int16_t)args[0]);
+        ROMlib_carbon_ppc_frame request = {.words = {US_TO_SYN68K(&work->desktop)}};
+        if (carbon_file_PBDTGetPath(&request) && !(int16_t)request.words[0]) {
+            const int16_t volume = CW(work->desktop.ioVRefNum);
+            PP_ASSIGN(work->desktop.ioNamePtr, (StringPtr)work->name);
+            work->desktop.ioFileCreator = CL(args[2]);
+            for (uint32_t index = 1; index <= UINT16_MAX; ++index) {
+                work->desktop.ioIndex = CW((uint16_t)index);
+                request.words[0] = US_TO_SYN68K(&work->desktop);
+                if (!carbon_file_PBDTGetAPPLSync(&request) || (int16_t)request.words[0])
+                    break;
+
+                const unsigned length = work->name[0];
+                if (!length || length > 31)
+                    continue;
+                FSSpec application = {.vRefNum = CW(volume), .parID = work->desktop.ioAPPLParID};
+                memcpy(application.name, work->name, length + 1);
+                FInfo info;
+                if (C_FSpGetFInfo(&application, &info) || CL(info.fdCreator) != args[2] ||
+                    (CL(info.fdType) != TICK("APPL") && CL(info.fdType) != TICK("FNDR")))
+                    continue;
+
+                char name[32], owner[256], kind[256];
+                memcpy(name, work->name + 1, length);
+                name[length] = 0;
+                ROMlib_finder_document_kind(NULL, volume, CL(application.parID), name, args[1], args[2], owner, kind);
+                const size_t size = strlen(kind);
+                if (size && size <= 63) {
+                    Byte* output = args[3] ? ROMlib_carbon_try_guest_memory(args[3], size + 1, true) : NULL;
+                    if (output) {
+                        output[0] = size;
+                        memcpy(output + 1, kind, size);
+                        DisposPtr((Ptr)work);
+                        call->words[0] = noErr;
+                        return 1;
+                    }
+                    break;
+                }
+            }
+        }
+        DisposPtr((Ptr)work);
+    }
+
+    ROMlib_carbon_reference reference;
+    return ROMlib_carbon_load_reference("Translation", "GetDocumentKindString", &reference) &&
+           ROMlib_carbon_invoke_frame(reference.function, call);
+}
+
+static int carbon_CanDocBeOpened(ROMlib_carbon_ppc_frame* call)
+{
+    const uint32_t* args = call->words;
+    const FSSpec* document = args[0] ? ROMlib_carbon_try_guest_memory(args[0], sizeof *document, false) : NULL;
+    void* method_output = args[5] ? ROMlib_carbon_try_guest_memory(args[5], sizeof(uint16_t), true) : NULL;
+    void* spec_output =
+        args[6] ? ROMlib_carbon_try_guest_memory(args[6], sizeof(translation_file_path), true) : NULL;
+    FInfo info;
+    translation_file_path path;
+    uint16_t method = 0;
+    bool classified = false;
+    if (document && method_output && spec_output) {
+        FSSpec file = *document;
+        if (!C_FSpGetFInfo(&file, &info)) {
+            uint32_t types[64];
+            const size_t limit = args[3] ? 64 :
+                translation_lookup_desktop_types((int16_t)args[1], args[2], types) / sizeof *types;
+            size_t count = 0;
+            for (; count < limit; ++count) {
+                if (args[3]) {
+                    uint32_t allowed;
+                    if (args[3] > UINT32_MAX - count * 4 || !cfp_get(args[3] + count * 4, &allowed))
+                        break;
+                    types[count] = CL(allowed);
+                }
+                if (!types[count] || types[count] == info.fdType) {
+                    if (types[count])
+                        method = 1; /* domNative */
+                    classified = true;
+                    break;
+                }
+                if (types[count] == CL(TICK("****")))
+                    method = 3; /* domWildcard */
+                if (count == 63)
+                    classified = true;
+            }
+
+            if (!method && classified && count && !(uint8_t)args[4]) {
+                translation_path_query query = {.source_file = args[0],
+                                                .paths = &path,
+                                                .capacity = 1,
+                                                .preferred_types = types,
+                                                .best_preference = count};
+                if (translation_visit_lists(1, 0, translation_paths_from_component, &query, &query.finished) && query.count)
+                    method = 2; /* domTranslateFirst */
+            }
+        }
+    }
+
+    if (method != 1 && method != 2) {
         ROMlib_carbon_reference reference;
         if (ROMlib_carbon_load_reference("Translation", "CanDocBeOpened", &reference))
             return ROMlib_carbon_invoke_frame(reference.function, call);
@@ -774,13 +1528,96 @@ static int carbon_CanDocBeOpened(ROMlib_carbon_ppc_frame* call)
             return 0;
     }
 
-    const uint32_t built_in[] = {CL(TICK("bltn")), 0, info.fdType, 0, 0, info.fdType,
-                                 info.fdCreator, info.fdType, 0, CL(2), 0, 0};
+    if (method != 2) {
+        path = (translation_file_path){.component_signature = CL(TICK("bltn")),
+                                       .source = {info.fdType, 0, 0, info.fdType, info.fdCreator},
+                                       .target = {info.fdType, 0, CL(2)}};
+    }
+    method_output = ROMlib_carbon_try_guest_memory(args[5], sizeof(uint16_t), true);
+    spec_output = ROMlib_carbon_try_guest_memory(args[6], sizeof path, true);
+    if (!method_output || !spec_output)
+        return 0;
     const uint16_t method_be = CW(method);
-    memcpy(spec_output, built_in, sizeof built_in);
+    memcpy(spec_output, &path, sizeof path);
     memcpy(method_output, &method_be, sizeof method_be);
     call->words[0] = method ? noErr : (uint32_t)-3032; /* noPrefAppErr */
     return 1;
+}
+
+typedef struct {
+    Byte reference[80];
+    struct {
+        uint16_t length;
+        uint16_t characters[255];
+    } name;
+} carbon_user_folder;
+
+static carbon_user_folder* carbon_find_user_folder(void)
+{
+    carbon_user_folder* folder = (void*)NewPtrSysClear(sizeof *folder);
+    if (!folder)
+        return NULL;
+    ROMlib_carbon_ppc_frame request = {
+        .words = {(uint32_t)-32763, TICK("cusr"), 0, US_TO_SYN68K(folder->reference)}, /* kUserDomain */
+    };
+    if (carbon_fs_FSFindFolder(&request) && !(int16_t)request.words[0])
+        return folder;
+    DisposPtr((Ptr)folder);
+    return NULL;
+}
+
+static uint32_t carbon_user_folder_name(carbon_user_folder* folder)
+{
+    ROMlib_carbon_ppc_frame request = {
+        .words = {US_TO_SYN68K(folder->reference), 0, 0, US_TO_SYN68K(&folder->name), 0, 0},
+    };
+    if (!carbon_fs_FSGetCatalogInfo(&request) || (int16_t)request.words[0])
+        return 0;
+    const uint16_t length = CW(folder->name.length);
+    return length && length <= 255
+               ? ROMlib_cfstring_characters(0, US_TO_SYN68K(&folder->name.characters[0]), length)
+               : 0;
+}
+
+static int carbon_CFGetUserName(ROMlib_carbon_ppc_frame* call)
+{
+    carbon_user_folder* folder = carbon_find_user_folder();
+    if (folder) {
+        const uint32_t name = carbon_user_folder_name(folder);
+        DisposPtr((Ptr)folder);
+        if (name) {
+            call->words[0] = name;
+            return 1;
+        }
+    }
+    ROMlib_carbon_reference reference;
+    return ROMlib_carbon_load_reference("CoreFoundationLib", "CFGetUserName", &reference) &&
+           ROMlib_carbon_invoke_frame(reference.function, call);
+}
+
+static int carbon_CFCopyHomeDirectoryURLForUser(ROMlib_carbon_ppc_frame* call)
+{
+    const uint32_t user = call->words[0];
+    carbon_user_folder* folder = carbon_find_user_folder();
+    if (folder) {
+        bool matches = !user;
+        if (user) {
+            const uint32_t name = carbon_user_folder_name(folder);
+            if (name) {
+                matches = ROMlib_cfvalue_equal(user, name);
+                ROMlib_carbon_cf_release(SYN68K_TO_US(name));
+            }
+        }
+        void* url = matches ? ROMlib_carbon_cf_url_from_fsref(0, folder->reference) : NULL;
+        DisposPtr((Ptr)folder);
+        if (url) {
+            call->words[0] = US_TO_SYN68K(url);
+            return 1;
+        }
+    }
+    ROMlib_carbon_reference reference;
+    return ROMlib_carbon_load_reference("CoreFoundationLib", "CFCopyHomeDirectoryURLForUser", &reference) &&
+           ROMlib_carbon_invoke_frame(reference.function, call);
 }
 
 #include "color_profiles.h"
@@ -2830,6 +3667,117 @@ static const ROMlib_carbon_export exports[] = {
      ROMLIB_CARBON_PPC_ONLY},
     {"FMGetFontContainer", carbon_FMGetFontContainer, ROMLIB_CARBON_PPC_FRAME, 0x413, "FontManager",
      ROMLIB_CARBON_PPC_ONLY},
+    {"AGComputeByteCapacity", carbon_AGComputeByteCapacity, ROMLIB_CARBON_PPC_FRAME, 0x44, "AttributeGroup",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"AGComputeIncrementalCapacity", carbon_AGComputeIncrementalCapacity, ROMLIB_CARBON_PPC_FRAME, 0xb0, "AttributeGroup",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"AGPrepare", carbon_AGPrepare, ROMLIB_CARBON_PPC_FRAME, 0x118, "AttributeGroup",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"AGAddAttribute", carbon_AGAddAttribute, ROMLIB_CARBON_PPC_FRAME, 0x134, "AttributeGroup",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"AGFindAttribute", carbon_AGFindAttribute, ROMLIB_CARBON_PPC_FRAME, 0x218, "AttributeGroup",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"AGComputeChecksum", carbon_AGComputeChecksum, ROMLIB_CARBON_PPC_FRAME, 0x280, "AttributeGroup",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"AGGetLength", carbon_AGGetLength, ROMLIB_CARBON_PPC_FRAME, 0x2ac, "AttributeGroup",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"AGGetChecksum", carbon_AGGetChecksum, ROMLIB_CARBON_PPC_FRAME, 0x2b4, "AttributeGroup",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"AGGetType", carbon_AGGetType, ROMLIB_CARBON_PPC_FRAME, 0x2bc, "AttributeGroup",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"FOFindFontObjectFromID", carbon_FOFindFontObjectFromID, ROMLIB_CARBON_PPC_FRAME, 0x938, "FontObjects",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"FOGetFontID", carbon_FOGetFontID, ROMLIB_CARBON_PPC_FRAME, 0x74, "FontObjects",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"FOGetFormat", carbon_FOGetFormat, ROMLIB_CARBON_PPC_FRAME, 0xf8, "FontObjects",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"FOCountTables", carbon_FOCountTables, ROMLIB_CARBON_PPC_FRAME, 0x2dc, "FontObjects",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"FOGetTableTag", carbon_FOGetTableTag, ROMLIB_CARBON_PPC_FRAME, 0x324, "FontObjects",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"FOFindTableIndex", carbon_FOFindTableIndex, ROMLIB_CARBON_PPC_FRAME, 0x3b8, "FontObjects",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"FOCountNames", carbon_FOCountNames, ROMLIB_CARBON_PPC_FRAME, 0x1590, "FontObjects",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"FOCountVariations", carbon_FOCountVariations, ROMLIB_CARBON_PPC_FRAME, 0x25b8, "FontObjects",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"FOCountEncodings", carbon_FOCountEncodings, ROMLIB_CARBON_PPC_FRAME, 0x1b60, "FontObjects",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"FOGetUnitsPerEm", carbon_FOGetUnitsPerEm, ROMLIB_CARBON_PPC_FRAME, 0x2650, "FontObjects",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"FOCountGlyphs", carbon_FOCountGlyphs, ROMLIB_CARBON_PPC_FRAME, 0x268c, "FontObjects",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"FOGetMinRealFontSize", carbon_FOGetMinRealFontSize, ROMLIB_CARBON_PPC_FRAME, 0x26c8, "FontObjects",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"FOGetGeneration", carbon_FOGetGeneration, ROMLIB_CARBON_PPC_FRAME, 0x48f0, "FontObjects",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"FOGetFontGeneration", carbon_FOGetFontGeneration, ROMLIB_CARBON_PPC_FRAME, 0x456c, "FontObjects",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"FOGetFontFamilyGeneration", carbon_FOGetFontFamilyGeneration, ROMLIB_CARBON_PPC_FRAME, 0x42ec, "FontObjects",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"AGSetType", carbon_AGSetType, ROMLIB_CARBON_PPC_FRAME, 0x2c4, "AttributeGroup",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"AGSetTag", carbon_AGSetTag, ROMLIB_CARBON_PPC_FRAME, 0x2ec, "AttributeGroup",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"AGIdentical", carbon_AGIdentical, ROMLIB_CARBON_PPC_FRAME, 0x384, "AttributeGroup",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"AGCongruent", carbon_AGCongruent, ROMLIB_CARBON_PPC_FRAME, 0x3cc, "AttributeGroup",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"AGBeginIteration", carbon_AGBeginIteration, ROMLIB_CARBON_PPC_FRAME, 0x500, "AttributeGroup",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"AGNextAttribute", carbon_AGNextAttribute, ROMLIB_CARBON_PPC_FRAME, 0x528, "AttributeGroup",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"FNSSysInfoGet", carbon_FNSSysInfoGet, ROMLIB_CARBON_PPC_FRAME, 0x42f, "FontSyncLib", ROMLIB_CARBON_PPC_ONLY},
+    {"FNSProfileClear", carbon_FNSProfileClear, ROMLIB_CARBON_PPC_FRAME, 0x41b, "FontSyncLib", ROMLIB_CARBON_PPC_ONLY},
+    {"FNSProfileCompact", carbon_FNSProfileCompact, ROMLIB_CARBON_PPC_FRAME, 0x42e, "FontSyncLib", ROMLIB_CARBON_PPC_ONLY},
+    {"FNSProfileRemoveIndReference", carbon_FNSProfileRemoveIndReference, ROMLIB_CARBON_PPC_FRAME, 0x41e, "FontSyncLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"FNSProfileRemoveReference", carbon_FNSProfileRemoveReference, ROMLIB_CARBON_PPC_FRAME, 0x424, "FontSyncLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"FNSProfileAddReference", carbon_FNSProfileAddReference, ROMLIB_CARBON_PPC_FRAME, 0x430, "FontSyncLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"FNSProfileCreate", carbon_FNSProfileCreate, ROMLIB_CARBON_PPC_FRAME, 0x423, "FontSyncLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"FNSProfileOpen", carbon_FNSProfileOpen, ROMLIB_CARBON_PPC_FRAME, 0x431, "FontSyncLib", ROMLIB_CARBON_PPC_ONLY},
+    {"FNSProfileClose", carbon_FNSProfileClose, ROMLIB_CARBON_PPC_FRAME, 0x422, "FontSyncLib", ROMLIB_CARBON_PPC_ONLY},
+    {"FNSProfileGetVersion", carbon_FNSProfileGetVersion, ROMLIB_CARBON_PPC_FRAME, 0x428, "FontSyncLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"FNSProfileMatchReference", carbon_FNSProfileMatchReference, ROMLIB_CARBON_PPC_FRAME, 0x42a, "FontSyncLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"FNSProfileGetIndReference", carbon_FNSProfileGetIndReference, ROMLIB_CARBON_PPC_FRAME, 0x427, "FontSyncLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"FNSProfileCountReferences", carbon_FNSProfileCountReferences, ROMLIB_CARBON_PPC_FRAME, 0x421, "FontSyncLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"FNSMatchDefaultsGet", carbon_FNSMatchDefaultsGet, ROMLIB_CARBON_PPC_FRAME, 0x41a, "FontSyncLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"FNSReferenceMatch", carbon_FNSReferenceMatch, ROMLIB_CARBON_PPC_FRAME, 0x429, "FontSyncLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"FNSReferenceMatchFonts", carbon_FNSReferenceMatchFonts, ROMLIB_CARBON_PPC_FRAME, 0x426, "FontSyncLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"FNSReferenceMatchFamilies", carbon_FNSReferenceMatchFamilies, ROMLIB_CARBON_PPC_FRAME, 0x432, "FontSyncLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"FNSReferenceCreate", carbon_FNSReferenceCreate, ROMLIB_CARBON_PPC_FRAME, 0x42b, "FontSyncLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"FNSReferenceCreateFromFamily", carbon_FNSReferenceCreateFromFamily, ROMLIB_CARBON_PPC_FRAME, 0x42d, "FontSyncLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"FNSReferenceDispose", carbon_FNSReferenceDispose, ROMLIB_CARBON_PPC_FRAME, 0x419, "FontSyncLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"FNSReferenceGetVersion", carbon_FNSReferenceGetVersion, ROMLIB_CARBON_PPC_FRAME, 0x434, "FontSyncLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"FNSReferenceGetFamilyInfo", carbon_FNSReferenceGetFamilyInfo, ROMLIB_CARBON_PPC_FRAME, 0x433, "FontSyncLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"FNSReferenceCountNames", carbon_FNSReferenceCountNames, ROMLIB_CARBON_PPC_FRAME, 0x425, "FontSyncLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"FNSReferenceGetIndName", carbon_FNSReferenceGetIndName, ROMLIB_CARBON_PPC_FRAME, 0x42c, "FontSyncLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"FNSReferenceUnflatten", carbon_FNSReferenceUnflatten, ROMLIB_CARBON_PPC_FRAME, 0x41d, "FontSyncLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"FNSReferenceFlatten", carbon_FNSReferenceFlatten, ROMLIB_CARBON_PPC_FRAME, 0x420, "FontSyncLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"FNSReferenceFlattenedSize", carbon_FNSReferenceFlattenedSize, ROMLIB_CARBON_PPC_FRAME, 0x435, "FontSyncLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"FNSReferenceFindName", carbon_FNSReferenceFindName, ROMLIB_CARBON_PPC_FRAME, 0x41c, "FontSyncLib",
+     ROMLIB_CARBON_PPC_ONLY},
     {"FMGetFontFromFontFamilyInstance", carbon_FMGetFontFromFontFamilyInstance, ROMLIB_CARBON_PPC_FRAME, 0x418,
      "FontManager", ROMLIB_CARBON_PPC_ONLY},
     {"FMGetFontTable", carbon_FMGetFontTable, ROMLIB_CARBON_PPC_FRAME, 0x414, "FontManager", ROMLIB_CARBON_PPC_ONLY},
@@ -3308,6 +4256,8 @@ static const ROMlib_carbon_export exports[] = {
      ROMLIB_CARBON_PPC_ONLY},
     {"SetSpeechRate", carbon_vector_SetSpeechRate, ROMLIB_CARBON_PPC_FRAME, 0x949, "SpeechLib", ROMLIB_CARBON_PPC_ONLY},
     {"GetSpeechRate", carbon_vector_GetSpeechRate, ROMLIB_CARBON_PPC_FRAME, 0x94d, "SpeechLib", ROMLIB_CARBON_PPC_ONLY},
+    {"SetSpeechPitch", carbon_vector_SetSpeechPitch, ROMLIB_CARBON_PPC_FRAME, 0x954, "SpeechLib", ROMLIB_CARBON_PPC_ONLY},
+    {"GetSpeechPitch", carbon_vector_GetSpeechPitch, ROMLIB_CARBON_PPC_FRAME, 0x95b, "SpeechLib", ROMLIB_CARBON_PPC_ONLY},
     {"SetSpeechInfo", carbon_vector_SetSpeechInfo, ROMLIB_CARBON_PPC_FRAME, 0x953, "SpeechLib", ROMLIB_CARBON_PPC_ONLY},
     {"GetSpeechInfo", carbon_vector_GetSpeechInfo, ROMLIB_CARBON_PPC_FRAME, 0x95c, "SpeechLib", ROMLIB_CARBON_PPC_ONLY},
     {"NSLAddServiceToServicesList", carbon_NSLAddServiceToServicesList, ROMLIB_CARBON_PPC_FRAME, 0x8c0, "NSLPPCLib",
@@ -3317,6 +4267,23 @@ static const ROMlib_carbon_export exports[] = {
     {"NSLFreeURL", carbon_NSLFreeURL, ROMLIB_CARBON_PPC_FRAME, 0x8c4, "NSLPPCLib", ROMLIB_CARBON_PPC_ONLY},
     {"NSLGetNameFromNeighborhood", carbon_NSLGetNameFromNeighborhood, ROMLIB_CARBON_PPC_FRAME, 0x8cb, "NSLPPCLib",
      ROMLIB_CARBON_PPC_ONLY},
+    {"NSLStandardRegisterURL", carbon_NSLStandardRegisterURL, ROMLIB_CARBON_PPC_FRAME, 0x8d4, "NSLPPCLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"NSLStandardDeregisterURL", carbon_NSLStandardDeregisterURL, ROMLIB_CARBON_PPC_FRAME, 0x8dc, "NSLPPCLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"NSLOpenNavigationAPI", carbon_NSLOpenNavigationAPI, ROMLIB_CARBON_PPC_FRAME, 0x8dd, "NSLPPCLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"NSLCloseNavigationAPI", carbon_NSLCloseNavigationAPI, ROMLIB_CARBON_PPC_FRAME, 0x8da, "NSLPPCLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"NSLPrepareRequest", carbon_NSLPrepareRequest, ROMLIB_CARBON_PPC_FRAME, 0x8c3, "NSLPPCLib", ROMLIB_CARBON_PPC_ONLY},
+    {"NSLDeleteRequest", carbon_NSLDeleteRequest, ROMLIB_CARBON_PPC_FRAME, 0x8ca, "NSLPPCLib", ROMLIB_CARBON_PPC_ONLY},
+    {"NSLStartNeighborhoodLookup", carbon_NSLStartNeighborhoodLookup, ROMLIB_CARBON_PPC_FRAME, 0x8cf, "NSLPPCLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"NSLStartServicesLookup", carbon_NSLStartServicesLookup, ROMLIB_CARBON_PPC_FRAME, 0x8c8, "NSLPPCLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"NSLContinueLookup", carbon_NSLContinueLookup, ROMLIB_CARBON_PPC_FRAME, 0x8d1, "NSLPPCLib", ROMLIB_CARBON_PPC_ONLY},
+    {"NSLCancelRequest", carbon_NSLCancelRequest, ROMLIB_CARBON_PPC_FRAME, 0x8c5, "NSLPPCLib", ROMLIB_CARBON_PPC_ONLY},
+    {"NSLErrorToString", carbon_NSLErrorToString, ROMLIB_CARBON_PPC_FRAME, 0x8e3, "NSLPPCLib", ROMLIB_CARBON_PPC_ONLY},
     {"NSLGetDefaultDialogOptions", carbon_NSLGetDefaultDialogOptions, ROMLIB_CARBON_PPC_FRAME, 0x8c7, "NSLPPCLib",
      ROMLIB_CARBON_PPC_ONLY},
     {"NSLNewThread", ROMlib_ppc_threads_service, ROMLIB_CARBON_PPC_THREAD, 0x8d8, "NSLPPCLib", ROMLIB_CARBON_PPC_ONLY},
@@ -3440,6 +4407,16 @@ static const ROMlib_carbon_export exports[] = {
      ROMLIB_CARBON_PPC_ONLY},
     {"GetFileTypesThatAppCanNativelyOpen", carbon_GetFileTypesThatAppCanNativelyOpen, ROMLIB_CARBON_PPC_FRAME, 0x9cc,
      "Translation", ROMLIB_CARBON_PPC_ONLY},
+    {"GetFileTranslationPaths", carbon_GetFileTranslationPaths, ROMLIB_CARBON_PPC_FRAME, 0x9c4, "Translation",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"ExtendFileTypeList", carbon_ExtendFileTypeList, ROMLIB_CARBON_PPC_FRAME, 0x9c6, "Translation",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"GetTranslationExtensionName", carbon_GetTranslationExtensionName, ROMLIB_CARBON_PPC_FRAME, 0x9c8, "Translation",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"TranslateScrap", carbon_TranslateScrap, ROMLIB_CARBON_PPC_FRAME, 0x9c9, "Translation", ROMLIB_CARBON_PPC_ONLY},
+    {"TranslateFile", carbon_TranslateFile, ROMLIB_CARBON_PPC_FRAME, 0x9ca, "Translation", ROMLIB_CARBON_PPC_ONLY},
+    {"GetDocumentKindString", carbon_GetDocumentKindString, ROMLIB_CARBON_PPC_FRAME, 0x9cb, "Translation",
+     ROMLIB_CARBON_PPC_ONLY},
     {"CanDocBeOpened", carbon_CanDocBeOpened, ROMLIB_CARBON_PPC_FRAME, 0x9c7, "Translation", ROMLIB_CARBON_PPC_ONLY},
     {"URLGetURLAccessVersion", carbon_URLGetURLAccessVersion, ROMLIB_CARBON_PPC_FRAME, 0x9ee, "URLAccessLib",
      ROMLIB_CARBON_PPC_ONLY},
@@ -4526,6 +5503,92 @@ static const ROMlib_carbon_export exports[] = {
      ROMLIB_CARBON_PPC_ONLY},
     {"GetNewCollection", carbon_GetNewCollection, ROMLIB_CARBON_PPC_FRAME, 0x346, "CollectionsLib",
      ROMLIB_CARBON_PPC_ONLY},
+    {"GetNewCollection", carbon_GetNewCollection, ROMLIB_CARBON_PPC_FRAME, 0x1034, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"AddCollectionItemHdl", carbon_AddCollectionItemHdl, ROMLIB_CARBON_PPC_FRAME, 0x11e4, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"ReplaceIndexedCollectionItemHdl", carbon_ReplaceIndexedCollectionItemHdl, ROMLIB_CARBON_PPC_FRAME, 0x1350, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"GetIndexedCollectionItemHdl", carbon_GetIndexedCollectionItemHdl, ROMLIB_CARBON_PPC_FRAME, 0x14d8, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"GetCollectionItemHdl", carbon_GetCollectionItemHdl, ROMLIB_CARBON_PPC_FRAME, 0x15b8, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"FlattenCollectionToHdl", carbon_FlattenCollectionToHdl, ROMLIB_CARBON_PPC_FRAME, 0x16a8, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"UnflattenCollectionFromHdl", carbon_UnflattenCollectionFromHdl, ROMLIB_CARBON_PPC_FRAME, 0x17b4, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"GetCollectionNotificationAddProc", carbon_GetCollectionNotificationAddProc, ROMLIB_CARBON_PPC_FRAME, 0x1934, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"SetCollectionNotificationAddProc", carbon_SetCollectionNotificationAddProc, ROMLIB_CARBON_PPC_FRAME, 0x1940, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"GetCollectionNotificationRemoveProc", carbon_GetCollectionNotificationRemoveProc, ROMLIB_CARBON_PPC_FRAME, 0x194c, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"SetCollectionNotificationRemoveProc", carbon_SetCollectionNotificationRemoveProc, ROMLIB_CARBON_PPC_FRAME, 0x1958, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"NewCollection", carbon_NewCollection, ROMLIB_CARBON_PPC_FRAME, 0x1a58, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"EmptyCollection", carbon_EmptyCollection, ROMLIB_CARBON_PPC_FRAME, 0x1aa0, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"DisposeCollection", carbon_DisposeCollection, ROMLIB_CARBON_PPC_FRAME, 0x1b00, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"CloneCollection", carbon_CloneCollection, ROMLIB_CARBON_PPC_FRAME, 0x1b84, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"CountCollectionOwners", carbon_CountCollectionOwners, ROMLIB_CARBON_PPC_FRAME, 0x1b98, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"CopyCollection", carbon_CopyCollection, ROMLIB_CARBON_PPC_FRAME, 0x1ba4, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"GetCollectionDefaultAttributes", carbon_GetCollectionDefaultAttributes, ROMLIB_CARBON_PPC_FRAME, 0x1dd8, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"SetCollectionDefaultAttributes", carbon_SetCollectionDefaultAttributes, ROMLIB_CARBON_PPC_FRAME, 0x1de4, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"CountCollectionItems", carbon_CountCollectionItems, ROMLIB_CARBON_PPC_FRAME, 0x1e04, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"AddCollectionItem", carbon_AddCollectionItem, ROMLIB_CARBON_PPC_FRAME, 0x1e10, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"GetCollectionItem", carbon_GetCollectionItem, ROMLIB_CARBON_PPC_FRAME, 0x1ecc, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"GetIndexedCollectionItem", carbon_GetIndexedCollectionItem, ROMLIB_CARBON_PPC_FRAME, 0x1f58, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"GetTaggedCollectionItem", carbon_GetTaggedCollectionItem, ROMLIB_CARBON_PPC_FRAME, 0x1fb8, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"RemoveCollectionItem", carbon_RemoveCollectionItem, ROMLIB_CARBON_PPC_FRAME, 0x2080, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"SetIndexedCollectionItemInfo", carbon_SetIndexedCollectionItemInfo, ROMLIB_CARBON_PPC_FRAME, 0x20fc, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"SetCollectionItemInfo", carbon_SetCollectionItemInfo, ROMLIB_CARBON_PPC_FRAME, 0x21dc, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"GetIndexedCollectionItemInfo", carbon_GetIndexedCollectionItemInfo, ROMLIB_CARBON_PPC_FRAME, 0x2270, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"GetCollectionItemInfo", carbon_GetCollectionItemInfo, ROMLIB_CARBON_PPC_FRAME, 0x2340, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"ReplaceIndexedCollectionItem", carbon_ReplaceIndexedCollectionItem, ROMLIB_CARBON_PPC_FRAME, 0x23f0, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"RemoveIndexedCollectionItem", carbon_RemoveIndexedCollectionItem, ROMLIB_CARBON_PPC_FRAME, 0x2478, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"CollectionTagExists", carbon_CollectionTagExists, ROMLIB_CARBON_PPC_FRAME, 0x24d8, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"CountCollectionTags", carbon_CountCollectionTags, ROMLIB_CARBON_PPC_FRAME, 0x250c, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"GetIndexedCollectionTag", carbon_GetIndexedCollectionTag, ROMLIB_CARBON_PPC_FRAME, 0x25a0, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"CountTaggedCollectionItems", carbon_CountTaggedCollectionItems, ROMLIB_CARBON_PPC_FRAME, 0x2628, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"GetTaggedCollectionItemInfo", carbon_GetTaggedCollectionItemInfo, ROMLIB_CARBON_PPC_FRAME, 0x26c4, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"PurgeCollection", carbon_PurgeCollection, ROMLIB_CARBON_PPC_FRAME, 0x27a8, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"PurgeCollectionTag", carbon_PurgeCollectionTag, ROMLIB_CARBON_PPC_FRAME, 0x2850, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"FlattenCollection", carbon_FlattenCollection, ROMLIB_CARBON_PPC_FRAME, 0x2974, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"FlattenPartialCollection", carbon_FlattenPartialCollection, ROMLIB_CARBON_PPC_FRAME, 0x2a24, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"UnflattenCollection", carbon_UnflattenCollection, ROMLIB_CARBON_PPC_FRAME, 0x2c54, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"GetCollectionExceptionProc", carbon_GetCollectionExceptionProc, ROMLIB_CARBON_PPC_FRAME, 0x2c80, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"SetCollectionExceptionProc", carbon_SetCollectionExceptionProc, ROMLIB_CARBON_PPC_FRAME, 0x2c8c, "Collections",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
     {"RetainCollection", carbon_RetainCollection, ROMLIB_CARBON_PPC_FRAME, 0x5555c, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"ReleaseCollection", carbon_ReleaseCollection, ROMLIB_CARBON_PPC_FRAME, 0x5559c, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"GetCollectionRetainCount", carbon_GetCollectionRetainCount, ROMLIB_CARBON_PPC_FRAME, 0x555d4, NULL,
@@ -5013,6 +6076,10 @@ static const ROMlib_carbon_export exports[] = {
     {"OffsetRect", carbon_OffsetRect, ROMLIB_CARBON_PPC_FRAME, 0x619, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
     {"Pt2Rect", carbon_Pt2Rect, ROMLIB_CARBON_PPC_FRAME, 0x72b, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
     {"PtInRect", carbon_PtInRect, ROMLIB_CARBON_PPC_FRAME, 0x6cc, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
+    {"QDIsPortBuffered", carbon_unbuffered_port_query, ROMLIB_CARBON_PPC_FRAME, 0x41d8, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"QDIsPortBufferDirty", carbon_unbuffered_port_query, ROMLIB_CARBON_PPC_FRAME, 0x41e0, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"QDFlushPortBuffer", carbon_QDFlushPortBuffer, ROMLIB_CARBON_PPC_FRAME, 0x41e8, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"QDSetDirtyRegion", carbon_QDSetDirtyRegion, ROMLIB_CARBON_PPC_FRAME, 0x41ec, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"QDGetDirtyRegion", ROMlib_carbon_get_dirty_region, ROMLIB_CARBON_PPC_FRAME, 0x41f4, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"QDGetPatternOrigin", ROMlib_QDGetPatternOrigin, PTR1(0), 0x19, "NQD", ROMLIB_CARBON_PPC_ONLY},
     {"QDGlobalToLocalPoint", carbon_QDGlobalToLocalPoint, ROMLIB_CARBON_PPC_FRAME, 0x4410, NULL,
@@ -5102,6 +6169,8 @@ static const ROMlib_carbon_export exports[] = {
     {"FixDiv", carbon_FixDiv, 4 | (UINT64_C(4) << 3) | (UINT64_C(4) << 6), 0xa9248, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"FracDiv", carbon_FracDiv, 4 | (UINT64_C(4) << 3) | (UINT64_C(4) << 6), 0xa914c, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"FixRatio", carbon_FixRatio, 4 | (UINT64_C(2) << 3) | (UINT64_C(2) << 6), 0xa9344, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"ExtendedToString", carbon_ExtendedToString, ROMLIB_CARBON_PPC_FRAME, 0x520, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
+    {"StringToExtended", carbon_StringToExtended, ROMLIB_CARBON_PPC_FRAME, 0x59b, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
     {"NumToString", carbon_NumToString, ROMLIB_CARBON_PPC_FRAME, 0xa6f24, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"StringToNum", carbon_StringToNum, ROMLIB_CARBON_PPC_FRAME, 0xa6e98, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"Fix2Frac", carbon_Fix2Frac, 4 | (UINT64_C(4) << 3), 0xa8d8c, NULL, ROMLIB_CARBON_PPC_ONLY},
@@ -5192,6 +6261,8 @@ static const ROMlib_carbon_export exports[] = {
      ROMLIB_CARBON_PPC_ONLY},
     {"ForEachIconDo", carbon_vector_ForEachIconDo, ROMLIB_CARBON_PPC_FRAME, 0x662, "InterfaceLib",
      ROMLIB_CARBON_PPC_ONLY},
+    {"PickColor", carbon_PickColor, ROMLIB_CARBON_PPC_FRAME, 0x33f, "ColorPickerLib", ROMLIB_CARBON_PPC_ONLY},
+    {"NPickColor", carbon_NPickColor, ROMLIB_CARBON_PPC_FRAME, 0x340, "ColorPickerLib", ROMLIB_CARBON_PPC_ONLY},
     {"GetColor", carbon_vector_GetColor, ROMLIB_CARBON_PPC_FRAME, 0x489, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
     {"GetGray", carbon_vector_GetGray, ROMLIB_CARBON_PPC_FRAME, 0x5ea, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
     {"GetIconCacheData", carbon_vector_GetIconCacheData, ROMLIB_CARBON_PPC_FRAME, 0x635, "InterfaceLib",
@@ -9476,6 +10547,9 @@ static const ROMlib_carbon_export exports[] = {
     {"CFDataSetLength", ROMlib_cfdata_set_length, 0 | (UINT64_C(4) << 3) | (UINT64_C(4) << 6), 0xf9,
      "CoreFoundationLib", ROMLIB_CARBON_PPC_ONLY},
     {"CFDateGetTypeID", ROMlib_cfvalue_date_type, 4, 0x137, "CoreFoundationLib", ROMLIB_CARBON_PPC_ONLY},
+    {"CFGetUserName", carbon_CFGetUserName, ROMLIB_CARBON_PPC_FRAME, 0x21f, "CoreFoundationLib", ROMLIB_CARBON_PPC_ONLY},
+    {"CFCopyHomeDirectoryURLForUser", carbon_CFCopyHomeDirectoryURLForUser, ROMLIB_CARBON_PPC_FRAME, 0x209,
+     "CoreFoundationLib", ROMLIB_CARBON_PPC_ONLY},
     {"CFEqual", ROMlib_cfvalue_equal, 4 | (UINT64_C(4) << 3) | (UINT64_C(4) << 6), 0xc7, "CoreFoundationLib",
      ROMLIB_CARBON_PPC_ONLY},
     {"CFHash", ROMlib_cfvalue_hash, 4 | (UINT64_C(4) << 3), 0x196, "CoreFoundationLib", ROMLIB_CARBON_PPC_ONLY},
@@ -10307,6 +11381,25 @@ static const ROMlib_carbon_export exports[] = {
     {"CopyCStringToPascal", ROMlib_carbon_copy_c_to_pascal, PTR2(0), 0x5314},
     {"c2pstrcpy", ROMlib_carbon_c2pstrcpy, PTR2(0), 0x5440},
     {"p2cstrcpy", ROMlib_carbon_p2cstrcpy, PTR2(0), 0x5470},
+    {"CompareAndSwapAligned", ROMlib_carbon_compare_and_swap,
+     1 | (UINT64_C(5) << 3) | (UINT64_C(4) << 6) | (UINT64_C(4) << 9), 0xd0, "AtomicV0Lib",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"TestAndSetWordAligned", ROMlib_carbon_test_and_set_word, PTR1(4), 0x170, "AtomicV0Lib",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"TestAndClearWordAligned", ROMlib_carbon_test_and_clear_word, PTR1(4), 0x1fc, "AtomicV0Lib",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"AddAtomicAligned", ROMlib_carbon_add_atomic, 4 | (UINT64_C(5) << 3) | (UINT64_C(4) << 6), 0x270, "AtomicV0Lib",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"IncrementAtomicAligned", ROMlib_carbon_increment_atomic, PTR1(4), 0x310, "AtomicV0Lib",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"DecrementAtomicAligned", ROMlib_carbon_decrement_atomic, PTR1(4), 0x388, "AtomicV0Lib",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"BitOrAtomicAligned", ROMlib_carbon_bit_or_atomic, 4 | (UINT64_C(5) << 3) | (UINT64_C(4) << 6), 0x400, "AtomicV0Lib",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"BitAndAtomicAligned", ROMlib_carbon_bit_and_atomic, 4 | (UINT64_C(5) << 3) | (UINT64_C(4) << 6), 0x478, "AtomicV0Lib",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"BitXorAtomicAligned", ROMlib_carbon_bit_xor_atomic, 4 | (UINT64_C(5) << 3) | (UINT64_C(4) << 6), 0x4f0, "AtomicV0Lib",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
     {"IncrementAtomic", ROMlib_carbon_increment_atomic, PTR1(4), 0xaf320},
     {"DecrementAtomic", ROMlib_carbon_decrement_atomic, PTR1(4), 0xaf348},
     {"TestAndSet", ROMlib_carbon_test_and_set, 1 | (UINT64_C(5) << 3) | (UINT64_C(4) << 6), 0xaf5f4},

@@ -358,6 +358,7 @@ extern pascal trap void C_HSV2RGB(HSVColor*, RGBColor*);
 extern pascal trap void C_RGB2HSV(RGBColor*, HSVColor*);
 extern pascal trap SmallFract C_Fix2SmallFract(Fixed);
 extern pascal trap Fixed C_SmallFract2Fix(SmallFract);
+extern int ROMlib_choose_rgb_color(const Byte* prompt, const RGBColor* input, RGBColor* output);
 extern pascal trap BOOLEAN C_GetColor(Point, Str255, RGBColor*, RGBColor*);
 
 extern pascal trap CTabHandle C_GetCTable(INTEGER);
