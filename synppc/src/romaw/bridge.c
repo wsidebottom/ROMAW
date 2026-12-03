@@ -2761,6 +2761,37 @@ static OSErr ppc_ppc_close_sync(uint32 address)
     return ppc_toolbox_sync(address, 9);
 }
 
+static int ppc_auto_position_window(ROMlib_carbon_ppc_frame* call)
+{
+    enum { window_dispatch_slot = 0x29, auto_position_selector = 9 };
+    const uint32 address = call->words[0];
+    WindowPtr window = address ? ROMlib_carbon_try_guest_memory(address, sizeof(WindowRecord), 0) : NULL;
+    const uint32* vector = ROMlib_carbon_try_guest_memory(0xea4, sizeof *vector, 0);
+    if (vector && CL(*vector) && CL(*vector) != (uint32)(uintptr_t)toolstuff[window_dispatch_slot].orig)
+        return ROMlib_carbon_call_toolbox_vector(0xea4, 0x57c8, auto_position_selector, call, &call->words[0]);
+
+    const unsigned placement = (uint8)call->words[1];
+    const bool center = (uint8)call->words[2] != 0;
+    const int style = (int8)call->words[3];
+    if (window && ROMlib_valid_window(window) && placement <= 2 && (style == 1 || style == 2)) {
+        const GDHandle main = MR(MainDevice);
+        const Rect content = PORT_RECT(window);
+        Rect area = GD_RECT(main);
+        WindowPtr parent = C_FrontWindow();
+        if (parent == window)
+            parent = WINDOW_NEXT_WINDOW(window);
+        if (placement == 2 && parent && WINDOW_CONT_REGION(parent))
+            area = HxX(WINDOW_CONT_REGION(parent), rgnBBox);
+        const int width = CW(content.right) - CW(content.left);
+        const int height = CW(content.bottom) - CW(content.top);
+        const int left = CW(area.left) + (center ? (CW(area.right) - CW(area.left) - width) / 2 : 16);
+        const int top = CW(area.top) + (center ? (CW(area.bottom) - CW(area.top) - height) / 3 : 16);
+        C_MoveWindow(window, left, top, FALSE);
+    }
+    call->words[0] = 0;
+    return 1;
+}
+
 static OSErr ppc_window_proxy_icon_absent(uint32 window, uint32* icon)
 {
     if (!ppc_valid_window(window))
@@ -4024,6 +4055,29 @@ PRIVATE int ppc_special_function(const char* library, const char* name, int ppc)
     return 0;
 }
 
+static int ppc_saved_control_hash(ROMlib_carbon_ppc_frame* call, const char* operation)
+{
+    // A control may have no process property table yet. Match an absent key
+    // and let ControlsLib continue with its system property table.
+    if (!call->words[0]) {
+        call->words[0] = 0x29a;
+        return 1;
+    }
+    ROMlib_carbon_reference reference;
+    return ROMlib_carbon_load_reference("ToolboxUtils", operation, &reference) &&
+           ROMlib_carbon_invoke_frame(reference.function, call);
+}
+
+static int ppc_saved_control_hash_get(ROMlib_carbon_ppc_frame* call)
+{
+    return ppc_saved_control_hash(call, "GetHashedItem");
+}
+
+static int ppc_saved_control_hash_remove(ROMlib_carbon_ppc_frame* call)
+{
+    return ppc_saved_control_hash(call, "RemoveHashedItem");
+}
+
 PRIVATE int ppc_resolve(void* opaque, const char* library, const char* name, unsigned symbol_class, int weak,
                         uint32* address)
 {
@@ -4048,6 +4102,19 @@ PRIVATE int ppc_resolve(void* opaque, const char* library, const char* name, uns
             return found > 0;
     }
     memset(&binding, 0, sizeof binding);
+    if (ctx->requester && !strcmp(ctx->requester->name, "ControlsLib") &&
+        !strcmp(library, "ToolboxUtils") && cfm_architecture(ctx) == kPowerPCArch) {
+        if (!strcmp(name, "GetHashedItem"))
+            binding.function = ppc_saved_control_hash_get;
+        else if (!strcmp(name, "RemoveHashedItem"))
+            binding.function = ppc_saved_control_hash_remove;
+        if (binding.function) {
+            uint32 original;
+            if (ppc_external_symbol(ctx, library, name, symbol_class, &original) <= 0)
+                return 0;
+            binding.magic = ROMLIB_CARBON_PPC_FRAME;
+        }
+    }
     if (!strcmp(library, "WindowsLib") && !strcmp(name, "TransitionWindow")) {
         int found = ppc_external_symbol(ctx, library, name, symbol_class, address);
         if (found)
@@ -4164,6 +4231,11 @@ PRIVATE int ppc_resolve(void* opaque, const char* library, const char* name, uns
                 return found > 0;
             carbon_classic_reference = found;
         }
+    }
+    if (!strcmp(library, "PrivateInterfaceLib") && !strcmp(name, "AutoPositionWindow") &&
+        cfm_architecture(ctx) == kPowerPCArch) {
+        binding.function = ppc_auto_position_window;
+        binding.magic = ROMLIB_CARBON_PPC_FRAME;
     }
     if (!strcmp(library, "PrivateInterfaceLib") || !strcmp(library, "InterfaceLib"))
         for (i = 0; i < NELEM(private_imports); ++i)
@@ -7314,11 +7386,17 @@ PRIVATE int ppc_dispatch_descriptor(ppc_context* ctx, uint32 target, uint32 info
     }
     flags = CW(record->routineFlags);
     record_info = CL(record->procInfo);
+    const uint32* appearance_dispatch = ppc_memory(ctx, 0x17d0, 4, FALSE);
+    const bool appearance_boolean = info == 0x6b8 && selector == 0x24 && record_info == 0x190 &&
+                                    appearance_dispatch && CL(*appearance_dispatch) == target;
+    /* AppearanceLib's IsThemeInColor wrapper requests a word-sized Boolean
+       result from its D0-dispatch table, whose native record returns a byte. */
     /* Prepared native records with kDontPassSelector describe the actual
      target signature, with the dispatch selector removed. Reject other
      layouts rather than silently calling the wrong routine or ABI. */
     if ((flags & ~(relative_entry | use_native_isa | omit_selector | default_routine)) || !(flags & omit_selector) ||
-        (record_info & 15) != kPascalStackBased || (record_info & 0x30) != (info & 0x30) ||
+        (record_info & 15) != kPascalStackBased ||
+        (!appearance_boolean && (record_info & 0x30) != (info & 0x30)) ||
         (record_info >> 6) != (info >> 8))
         goto invalid;
     entry = CL((uint32)PP_RAW(record->procDescriptor));
@@ -7348,7 +7426,8 @@ PRIVATE int ppc_dispatch_descriptor(ppc_context* ctx, uint32 target, uint32 info
     if (!ppc_invoke_callback_stack(ctx, vector, args, n, &answer, r))
         return -1;
     width = (info >> 4) & 3;
-    r->gpr[3] = width == 1 ? (int8)answer : width == 2 ? (int16)answer : width ? answer : 0;
+    r->gpr[3] = appearance_boolean ? ((uint8)answer != 0)
+                                  : width == 1 ? (int8)answer : width == 2 ? (int16)answer : width ? answer : 0;
     return 1;
 invalid:
     if (!ctx->error[0])
