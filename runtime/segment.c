@@ -562,7 +562,6 @@ P0(PUBLIC pascal trap, void, ExitToShell)
 {
     ALLOCABEGIN
 
-    WindowPeek t_w;
     int i;
 
     fprintf(stderr,
@@ -590,12 +589,8 @@ P0(PUBLIC pascal trap, void, ExitToShell)
 
     empty_timer_queues();
 
-    if (WWExist == EXIST_YES) {
-        /* remove global datastructures associated with each window
-           remaining in the application's window list */
-        for (t_w = MR(WindowList); t_w; t_w = WINDOW_NEXT_WINDOW(t_w))
-            pm_window_closed((WindowPtr)t_w);
-    }
+    /* The process is exiting. Palette deactivation can redraw windows and
+       call code owned by a PowerPC fragment that has already been unloaded. */
     HIDDEN_RAW_SET(WindowList_H, 0);
 
     CloseResFile(0);
