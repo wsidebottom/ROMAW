@@ -258,6 +258,7 @@ int ROMlib_carbon_native_ppc_callback(const char* name, int (*function)(ROMlib_c
 
 /* Validate a span for a Toolbox service that returns an error to the guest. */
 void* ROMlib_carbon_try_guest_memory(uint32_t address, size_t length, int write_access);
+int ROMlib_carbon_forget_control_properties(uint32_t address);
 const void* ROMlib_carbon_mp_context(void);
 void ROMlib_carbon_mp_memory_reset(const void* context);
 uint32_t ROMlib_carbon_mp_current_task(void);

@@ -9092,8 +9092,19 @@ PRIVATE OSErr ppc_find_connection_symbol(ppc_context* ctx, uint32 connection, co
                     binding.magic = entry->signature;
                 }
             }
-            if (binding.function && !ppc_install_import(ctx, binding, fragment->name, name, *type, value))
-                return fragSymbolNotFound;
+            if (binding.function) {
+                for (unsigned i = 0; i < ctx->n_imports; ++i) {
+                    const ppc_import* entry = &ctx->imports[i];
+                    if (entry->function == binding.function && entry->magic == binding.magic &&
+                        !strncmp(entry->name, "ControlsLib:", sizeof "ControlsLib:" - 1) &&
+                        !strcmp(entry->name + sizeof "ControlsLib:" - 1, name)) {
+                        *value = entry->vector;
+                        return noErr;
+                    }
+                }
+                if (!ppc_install_import(ctx, binding, fragment->name, name, *type, value))
+                    return fragSymbolNotFound;
+            }
         }
     }
     return noErr;

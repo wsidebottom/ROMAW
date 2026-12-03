@@ -16,6 +16,7 @@
 #include "cf_batch.h"
 #include "cfx_internal.h"
 #include "EventMgr.h"
+#include "internal.h"
 #include "rsys/ctl.h"
 
 #include <math.h>
@@ -811,6 +812,18 @@ static int install_window_drag_handlers(const ROMlib_carbon_reference* ref, uint
            cfp_private(ref, enabled ? 0xb5a78 : 0xb5aa8, receiver, enabled ? 3 : 2, NULL);
 }
 
+static int event_system_property(enum carbon_property_operation operation, bool control,
+                                 const uint32_t* args, unsigned count, uint32_t* status)
+{
+    ROMlib_carbon_ppc_frame entry = {0};
+    memcpy(entry.words, args, count * sizeof *args);
+    if (!ROMlib_carbon_system_property(operation, control, &entry))
+        return 0;
+    if (status)
+        *status = entry.words[0];
+    return 1;
+}
+
 static int window_drag(const ROMlib_carbon_reference* ref, enum control_drag_operation operation,
                        ROMlib_carbon_ppc_frame* call)
 {
@@ -823,7 +836,7 @@ static int window_drag(const ROMlib_carbon_reference* ref, enum control_drag_ope
         if (!output)
             return result_word(call, paramErr);
         const uint32_t query[] = {window, window_drag_property, 1, 0, property};
-        if (!cfp_private(ref, 0xb4530, query, NELEM(query), &status))
+        if (!event_system_property(property_get, false, query, NELEM(query), &status))
             return 0;
         if ((int32_t)status == window_property_not_found)
             status = noErr;
@@ -835,14 +848,14 @@ static int window_drag(const ROMlib_carbon_reference* ref, enum control_drag_ope
     const int enable = (uint8_t)call->words[1] != 0;
     if (!enable) {
         const uint32_t query[] = {window, window_drag_property, 1, 0, property};
-        if (!cfp_private(ref, 0xb4530, query, NELEM(query), &status))
+        if (!event_system_property(property_get, false, query, NELEM(query), &status))
             return 0;
         if (status || enabled != 1)
             return result_word(call, noErr);
     }
     enabled = enable;
     const uint32_t update[] = {window, window_drag_property, 1, property};
-    return cfp_private(ref, 0xb4500, update, NELEM(update), &status) &&
+    return event_system_property(property_set, false, update, NELEM(update), &status) &&
            ((enable && status) || install_window_drag_handlers(ref, window, enable)) && result_word(call, noErr);
 }
 
@@ -851,12 +864,12 @@ static int enable_control_drag(const ROMlib_carbon_reference* ref, uint32_t cont
 {
     _Alignas(8) Byte enabled = enable;
     const uint32_t set[] = {control, control_drag_property, 1, US_TO_SYN68K(&enabled)};
-    if (!cfp_private(ref, enable ? 0xb45d8 : 0xb45f0, set, enable ? NELEM(set) : 2, NULL))
+    if (!event_system_property(enable ? property_set : property_remove, true, set, enable ? NELEM(set) : 2, NULL))
         return 0;
     uint32_t owner, master, status;
     const uint32_t query[] = {control, control_drag_property, 1, 0, US_TO_SYN68K(&enabled)};
     if (!cfp_get(control, &master) || !master || !cfp_get(master + 4, &owner) ||
-        !cfp_private(ref, 0xb45c0, query, NELEM(query), &status))
+        !event_system_property(property_get, true, query, NELEM(query), &status))
         return 0;
     if (status)
         return result_word(call, noErr);
@@ -873,7 +886,7 @@ static int enable_control_drag(const ROMlib_carbon_reference* ref, uint32_t cont
         return result_word(call, noErr);
     enabled = 1;
     const uint32_t set_window[] = {owner, window_drag_property, 1, US_TO_SYN68K(&enabled)};
-    return cfp_private(ref, 0xb4500, set_window, NELEM(set_window), &status) &&
+    return event_system_property(property_set, false, set_window, NELEM(set_window), &status) &&
            (status || install_window_drag_handlers(ref, owner, 1)) && result_word(call, noErr);
 }
 
@@ -950,7 +963,7 @@ static int control_drag(const ROMlib_carbon_reference* ref, enum control_drag_op
     _Alignas(8) Byte marker = 0;
     uint32_t status;
     const uint32_t query[] = {control, control_drag_property, 1, 0, US_TO_SYN68K(&marker)};
-    if (!cfp_private(ref, 0xb45c0, query, NELEM(query), &status))
+    if (!event_system_property(property_get, true, query, NELEM(query), &status))
         return 0;
     if (enabled) {
         *enabled = status == 0;
@@ -2255,7 +2268,7 @@ static int read_modal_state(const ROMlib_carbon_reference* ref, uint32_t window,
         return 1;
     }
     const uint32_t args[] = {window, modal_state_property, sizeof encoded, 0, US_TO_SYN68K(&encoded)};
-    if (!cfp_private(ref, 0xb4530, args, 5, status))
+    if (!event_system_property(property_get, false, args, 5, status))
         return 0;
     *token = CL(encoded);
     return 1;
@@ -2289,7 +2302,7 @@ static int begin_modal(const ROMlib_carbon_reference* ref, uint32_t window, uint
     if (*status)
         return 1;
     const uint32_t property[] = {window, modal_state_property, sizeof encoded, US_TO_SYN68K(&encoded)};
-    if (!cfp_private(ref, 0xb4500, property, 4, status))
+    if (!event_system_property(property_set, false, property, 4, status))
         return 0;
     token = CL(encoded);
     return !*status || cfp_private(ref, 0xb4c08, &token, 1, NULL);
@@ -2387,7 +2400,7 @@ static int window_modality(const ROMlib_carbon_reference* ref, ROMlib_carbon_ppc
     if (!set) {
         if (!value)
             return result_word(call, paramErr);
-        if (!cfp_private(ref, 0xb4530, read, 5, &status))
+        if (!event_system_property(property_get, false, read, 5, &status))
             return 0;
         return cfp_write(value, status ? modality_none : CL(mode[0])) &&
                (!unavailable || cfp_write(unavailable, status ? 0 : CL(mode[1]))) && result_word(call, noErr);
@@ -2399,7 +2412,7 @@ static int window_modality(const ROMlib_carbon_reference* ref, ROMlib_carbon_ppc
     if (!flags)
         return 0;
     if (value != modality_system) {
-        if (!cfp_private(ref, 0xb4530, read, 5, &status))
+        if (!event_system_property(property_get, false, read, 5, &status))
             return 0;
         if (!status && CL(mode[0]) == modality_system)
             *flags &= 0x7f;
@@ -2411,7 +2424,7 @@ static int window_modality(const ROMlib_carbon_reference* ref, ROMlib_carbon_ppc
     mode[0] = CL(value);
     mode[1] = CL(unavailable);
     const uint32_t property[] = {window, modality_property, sizeof mode, address};
-    if (!cfp_private(ref, 0xb4500, property, 4, &status))
+    if (!event_system_property(property_set, false, property, 4, &status))
         return 0;
     if (!status && value == modality_system)
         *flags |= 0x80;

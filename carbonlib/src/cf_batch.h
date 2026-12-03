@@ -18,6 +18,7 @@
 #define ROMAW_CARBON_CF_BATCH_H
 
 #include "internal.h"
+#include "collection_manager.h"
 
 /* Native buffers consumed through guest pointers must fit a single 128-KiB
    host-alias slot. Align fixed small buffers to a power of two covering their
@@ -28,6 +29,9 @@ int cfp_reference(const char* name, uint32 offset, const uint32* arguments, unsi
 int cfp_call(const char* name, const uint32* arguments, unsigned count, uint32* result);
 int cfp_private(const ROMlib_carbon_reference* reference, uint32 offset, const uint32* arguments, unsigned count,
                 uint32* result);
+int cfp_collection(const ROMlib_carbon_reference* reference, uint32 offset,
+                   enum carbon_collection_operation operation, const uint32* arguments, unsigned count,
+                   uint32* result);
 uint32 cfp_read(uint32 address);
 void* cfp_handle_data(uint32 handle, uint32* extent, int write_access);
 int cfp_get(uint32 address, uint32* value);

@@ -16,6 +16,8 @@
 #ifndef ROMAW_CARBON_MENU_ACCESS_H
 #define ROMAW_CARBON_MENU_ACCESS_H
 
+#include "rsys/mman.h"
+
 #include "rsys/menu.h"
 #include "cf_batch.h"
 #include "collection_entries.h"
@@ -701,7 +703,17 @@ static int menu_registry(const ROMlib_carbon_reference* reference, uint32* colle
         return 0;
     if (*collection)
         return 1;
-    return cfp_private(reference, 0x56530, NULL, 0, collection) && cfp_write(slot, *collection);
+    ROMlib_carbon_ppc_frame create = {0};
+    int ok;
+    ZONE_SAVE_EXCURSION(ApplZone, { ok = carbon_NewCollection(&create); });
+    if (!ok)
+        return 0;
+    *collection = create.words[0];
+    if (cfp_write(slot, *collection))
+        return 1;
+    if (*collection)
+        carbon_DisposeCollection(&create);
+    return 0;
 }
 
 static int menu_read_record(uint32 collection, uint32 menu, uint32 tag, uint32* value, int32* status)
@@ -1022,7 +1034,7 @@ static int carbon_RegisterMenuDefinition(ROMlib_carbon_ppc_frame* call)
     }
     if (!definition) {
         const uint32_t purge[] = {registry, (uint32_t)id};
-        return cfp_private(&ref, 0xb6828, purge, NELEM(purge), NULL) && menu_result(call, noErr);
+        return cfp_collection(&ref, 0xb6828, collection_purge_tag, purge, NELEM(purge), NULL) && menu_result(call, noErr);
     }
     uint32_t kind, procedure, status;
     if (!cfp_get(definition, &kind) || !cfp_get(definition + 4, &procedure))
@@ -1103,7 +1115,7 @@ static int carbon_CopyMenuItems(ROMlib_carbon_ppc_frame* call)
     }
     uint32_t collection;
     const int cleaned =
-        cfp_get(fields + 0x46, &collection) && (!collection || cfp_private(&ref, 0xb6270, &collection, 1, NULL));
+        cfp_get(fields + 0x46, &collection) && (!collection || cfp_collection(&ref, 0xb6270, collection_dispose, &collection, 1, NULL));
     const int restored = !suspended || cfp_private(&ref, 0xb2850, resume, NELEM(resume), NULL);
     return ok && cleaned && restored && menu_result(call, status ? menu_invalid : noErr);
 }
@@ -1281,13 +1293,13 @@ static int update_submenu_count(const ROMlib_carbon_reference* ref, uint32_t men
         return 1;
     _Alignas(8) uint16_t count = 0;
     const uint32_t get[] = {registry, menu, TICK("scnt"), 0, US_TO_SYN68K(&count)};
-    if (!cfp_private(ref, 0xb6048, get, NELEM(get), &status))
+    if (!cfp_collection(ref, 0xb6048, collection_get, get, NELEM(get), &status))
         return 0;
     if (status)
         return 1;
     count = CW(CW(count) + change);
     const uint32_t save[] = {registry, menu, TICK("scnt"), sizeof count, US_TO_SYN68K(&count)};
-    return cfp_private(ref, 0xb6060, save, NELEM(save), NULL);
+    return cfp_collection(ref, 0xb6060, collection_add, save, NELEM(save), NULL);
 }
 
 static int remove_root_submenu(const ROMlib_carbon_reference* ref, uint16_t item, uint32_t child)

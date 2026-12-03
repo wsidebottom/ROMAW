@@ -32,6 +32,9 @@
 #include "rsys/wind.h"
 #include "rsys/cquick.h"
 #include "rsys/resource.h"
+#if defined(CYGWIN32) && defined(SDL) && defined(SYN68K)
+#include "carbonlib.h"
+#endif
 
 PUBLIC BOOLEAN ROMlib_cdef0_is_rectangular = FALSE;
 
@@ -286,6 +289,9 @@ static void dispose_single_control(ControlHandle c, boolean_t notify)
     if (notify)
         CTL_CALL_EXCURSION(c, { CTLCALL(c, dispCntl, 0); });
 
+#if defined(CYGWIN32) && defined(SDL) && defined(SYN68K)
+    ROMlib_carbon_forget_control_properties(US_TO_SYN68K(c));
+#endif
     unlink_control_from_window(CTL_OWNER(c), c, PP_RAW(CTL_NEXT_CONTROL_X(c)));
     for (auxhp = (HIDDEN_AuxCtlHandle*)&AuxCtlHead_H;
          HIDDEN_RAW((*auxhp)) && PP_RAW((STARH(STARH(auxhp)))->acOwner) != c;

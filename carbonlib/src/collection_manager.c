@@ -5,7 +5,7 @@
 
   Classes:   None.
 
-  Functions: ROMlib_carbon_collection.
+  Functions: ROMlib_carbon_collection, ROMlib_carbon_collection_compatible.
 
   Origin:    System 9.2.1 Collections PowerPC fragment and Universal Interfaces
              3.4.2 Collections.h. Records use the format read by the saved fragment.
@@ -99,6 +99,14 @@ static void* handle_data(uint32_t handle, size_t bytes, int write)
         return NULL;
     const uint32_t* master = ROMlib_carbon_guest_memory(handle, sizeof *master, 0);
     return master && *master ? ROMlib_carbon_guest_memory(CL(*master), bytes, write) : NULL;
+}
+
+int ROMlib_carbon_collection_compatible(uint32_t handle)
+{
+    const uint32_t* master = handle ? ROMlib_carbon_try_guest_memory(handle, sizeof *master, 0) : NULL;
+    const CollectionRecord* record =
+        master && *master ? ROMlib_carbon_try_guest_memory(CL(*master), sizeof *record, 0) : NULL;
+    return record && (CL(record->version) & COLLECTION_MAJOR_MASK) == COLLECTION_VERSION;
 }
 
 static CollectionRecord* collection_record(uint32_t handle)

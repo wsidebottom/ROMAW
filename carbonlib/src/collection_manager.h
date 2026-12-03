@@ -67,5 +67,6 @@ enum carbon_collection_operation {
 };
 
 int ROMlib_carbon_collection(enum carbon_collection_operation operation, ROMlib_carbon_ppc_frame* call);
+int ROMlib_carbon_collection_compatible(uint32_t handle);
 
 #endif

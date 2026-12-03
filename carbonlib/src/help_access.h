@@ -33,30 +33,38 @@ static int help_result(ROMlib_carbon_ppc_frame* call, uint32_t status)
 static int help_property(const ROMlib_carbon_reference* ref, enum help_owner owner, enum help_action action,
                          uint32_t object, uint16_t item, uint32_t tag, uint32_t size, uint32_t buffer, uint32_t* status)
 {
-    static const uint32_t workers[][4] = {
-        [help_control] = {0xb45c0, 0xb45d8, 0xb45f0, 0xb45a8},
-        [help_window] = {0xb4530, 0xb4500, 0xb4518, 0xb44e8},
-        [help_menu_title] = {0xb4608, 0xb4650, 0xb4668, 0xb4620},
-        [help_menu_item] = {0xb4608, 0xb4650, 0xb4668, 0xb4620},
+    static const enum carbon_property_operation operations[] = {
+        [help_read] = property_get, [help_write] = property_set,
+        [help_remove] = property_remove, [help_mark] = property_change,
     };
     _Alignas(4) uint32_t actual = 0;
-    uint32_t args[6];
-    unsigned count = 0;
-    args[count++] = object;
-    if (owner == help_menu_item || owner == help_menu_title)
-        args[count++] = item;
-    args[count++] = tag;
+    ROMlib_carbon_ppc_frame entry = {.words = {object}};
+    unsigned count = 1;
+    const bool menu = owner == help_menu_item || owner == help_menu_title;
+    if (menu)
+        entry.words[count++] = item;
+    entry.words[count++] = tag;
     if (action == help_mark) {
-        args[count++] = 1;
-        args[count++] = 0;
+        entry.words[count++] = 1;
+        entry.words[count] = 0;
     }
     else if (action != help_remove) {
-        args[count++] = size;
+        entry.words[count++] = size;
         if (action == help_read)
-            args[count++] = US_TO_SYN68K(&actual);
-        args[count++] = buffer;
+            entry.words[count++] = US_TO_SYN68K(&actual);
+        entry.words[count] = buffer;
     }
-    return cfp_private(ref, workers[owner][action], args, count, status);
+    if (menu) {
+        static const uint32_t workers[] = {
+            [help_read] = 0xb4608, [help_write] = 0xb4650,
+            [help_remove] = 0xb4668, [help_mark] = 0xb4620,
+        };
+        return cfp_private(ref, workers[action], entry.words,
+                           count + (action != help_remove), status);
+    }
+    const int ok = ROMlib_carbon_system_property(operations[action], owner == help_control, &entry);
+    *status = entry.words[0];
+    return ok;
 }
 
 static int help_callback(const ROMlib_carbon_reference* ref, enum help_owner owner, bool install,

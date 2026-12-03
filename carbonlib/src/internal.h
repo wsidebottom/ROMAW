@@ -59,6 +59,8 @@ int ROMlib_carbon_window_property(const char* name, uint32_t offset, enum carbon
                                   uint32_t argument, ROMlib_carbon_ppc_frame* call);
 int ROMlib_carbon_control_property(const char* name, uint32_t offset, enum carbon_property_operation operation,
                                    uint32_t system, ROMlib_carbon_ppc_frame* call);
+int ROMlib_carbon_system_property(enum carbon_property_operation operation, bool control,
+                                  ROMlib_carbon_ppc_frame* call);
 int ROMlib_carbon_clear_window_title(uint32_t window);
 int ROMlib_carbon_show_hide_sheet_window(ROMlib_carbon_ppc_frame* call, bool show);
 int ROMlib_carbon_create_window_from_collection(ROMlib_carbon_ppc_frame* call);

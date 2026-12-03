@@ -271,12 +271,12 @@ static int carbon_CreateWindowFromResource(ROMlib_carbon_ppc_frame* call)
     }
 
     uint32_t collection = 0;
-    int ok = cfp_private(&ref, 0xb6240, NULL, 0, &collection);
+    int ok = cfp_collection(&ref, 0xb6240, collection_new, NULL, 0, &collection);
     if (ok && collection) {
         const uint32_t load[] = {collection, resource}, create[] = {collection, output};
-        ok = cfp_private(&ref, 0xb6258, load, NELEM(load), &status) &&
+        ok = cfp_collection(&ref, 0xb6258, collection_unflatten_handle, load, NELEM(load), &status) &&
              (status || cfp_private(&ref, 0xb2ac0, create, NELEM(create), &status));
-        if (!cfp_private(&ref, 0xb6270, &collection, 1, NULL))
+        if (!cfp_collection(&ref, 0xb6270, collection_dispose, &collection, 1, NULL))
             ok = 0;
     }
     else

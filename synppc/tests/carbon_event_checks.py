@@ -981,6 +981,12 @@ def event_sections(probe):
         require("GetControlPropertySize", [0, creator, tag, result], -30599)
         require("GetWindowDefaultButton", [0, result], -50)
         check_word(scratch + 104, 0, "invalid button lookup clears output")
+        require("SetControlProperty", [control, creator, tag, 8, data])
+        probe.call("DisposeControl", [control])
+        probe.call("NewControl", [window, bounds, title, 0, 0, 0, 1, 0, 0])
+        p.nonzero("create a button after disposing a control with properties")
+        save_word(scratch + 100)
+        require("GetControlPropertySize", [control, creator, tag, result], -5604)
         probe.call("DisposeControl", [control])
         probe.call("DisposeWindow", [window])
 

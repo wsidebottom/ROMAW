@@ -8,7 +8,9 @@
   Functions: ROMlib_carbon_window_unicode_title,
              ROMlib_carbon_set_port_window_port, ROMlib_carbon_set_window_standard_state,
              ROMlib_carbon_set_window_user_state, ROMlib_carbon_window_from_port, ROMlib_carbon_window_hilited,
-             ROMlib_carbon_clear_window_title, ROMlib_carbon_control_property, ROMlib_carbon_window_port,
+             ROMlib_carbon_clear_window_title, ROMlib_carbon_control_property, ROMlib_carbon_forget_control_properties,
+             ROMlib_carbon_system_property,
+             ROMlib_carbon_window_port,
              ROMlib_carbon_window_port_bounds, ROMlib_carbon_window_owners, ROMlib_carbon_window_closed,
              ROMlib_carbon_windows_move_structure,
              ROMlib_carbon_windows_set_bounds, ROMlib_carbon_windows_get_content_color,
@@ -37,6 +39,7 @@
 #include "rsys/prefs.h"
 #include "OSUtil.h"
 #include "internal.h"
+#include "collection_manager.h"
 #include "rsys/ctl.h"
 #include "cf_batch.h"
 #include "cfx_internal.h"
@@ -3337,58 +3340,109 @@ int ROMlib_carbon_windows_compatibility(const char* name, uint32_t offset, ROMli
     return window_result(call, noErr);
 }
 
-static int new_property_collection(const ROMlib_carbon_reference* ref, uint32_t object, int control, uint32_t* item)
+static int carbon_valid_window(const ROMlib_carbon_reference* ref, uint32_t address, uint32_t* valid)
 {
-    if (!control)
-        return cfp_private(ref, 0x56530, NULL, 0, item);
+    WindowPtr window = address ? ROMlib_carbon_try_guest_memory(address, sizeof(WindowRecord), 0) : NULL;
+    if (window && ROMlib_valid_window(window)) {
+        *valid = 1;
+        return 1;
+    }
+    return cfp_private(ref, 0xb2c28, &address, 1, valid);
+}
 
-    /* Allocate the child in the control's zone and restore the original zone. */
-    uint32_t zone, control_zone;
-    if (!cfp_private(ref, 0xb53b8, NULL, 0, &zone) || !cfp_private(ref, 0xb5400, &object, 1, &control_zone) ||
-        !cfp_private(ref, 0xb5448, &control_zone, 1, NULL))
-        return 0;
-    const int allocated = cfp_private(ref, 0xb6240, NULL, 0, item);
-    return cfp_private(ref, 0xb5448, &zone, 1, NULL) && allocated;
+static int window_property_layout(const ROMlib_carbon_reference* ref, uint32_t offset);
+
+static int new_property_collection(uint32_t object, int control, uint32_t* item)
+{
+    THz zone = control ? HandleZone((Handle)SYN68K_TO_US(object)) : MR(ApplZone);
+    ROMlib_carbon_ppc_frame entry = {0};
+    int ok;
+    ZONE_SAVE_EXCURSION(RM(zone), { ok = ROMlib_carbon_collection(collection_new, &entry); });
+    *item = entry.words[0];
+    return ok;
 }
 
 static int object_collection(const ROMlib_carbon_reference* ref, uint32_t object, int control, int create,
                              uint32_t* collection)
 {
     const uint32_t root_slot = US_TO_SYN68K(ref->toc) + (control ? 0x6cd4 : 0x6d0c);
-    uint32_t root, status;
+    uint32_t root;
     *collection = 0;
     if (!cfp_get(root_slot, &root))
         return 0;
-    if (create && !root && (!cfp_private(ref, 0x56530, NULL, 0, &root) || !cfp_write(root_slot, root)))
-        return 0;
+    if (create && !root) {
+        if (!new_property_collection(0, 0, &root))
+            return 0;
+        if (!cfp_write(root_slot, root)) {
+            if (root) {
+                ROMlib_carbon_ppc_frame discard = {.words = {root}};
+                ROMlib_carbon_collection(collection_dispose, &discard);
+            }
+            return 0;
+        }
+    }
     if (!root)
         return 1;
 
     _Alignas(8) uint32_t stored = 0;
-    const uint32_t lookup[] = {root, object, 0, 0, US_TO_SYN68K(&stored)};
-    if (!cfp_private(ref, 0xb6048, lookup, 5, &status))
+    ROMlib_carbon_ppc_frame entry = {.words = {root, object, 0, 0, US_TO_SYN68K(&stored)}};
+    if (!ROMlib_carbon_collection(collection_get, &entry))
         return 0;
-    if ((int32_t)status != collection_missing_item) {
-        if (!status)
+    if ((int32_t)entry.words[0] != collection_missing_item) {
+        if (!entry.words[0])
             *collection = CL(stored);
         return 1;
     }
-    uint32_t item;
-    if (!new_property_collection(ref, object, control, &item))
+    uint32_t child;
+    if (!new_property_collection(object, control, &child))
         return 0;
-    if (!item)
+    if (!child)
         return 1;
-    const uint32_t defaults[] = {item, collection_persistent, 0};
-    stored = CL(item);
-    const uint32_t add[] = {root, object, 0, sizeof stored, US_TO_SYN68K(&stored)};
-    if (!cfp_private(ref, 0xb7908, defaults, 3, NULL) || !cfp_private(ref, 0xb6060, add, 5, &status))
-        return 0;
-    if (status) {
-        const uint32_t dispose[] = {item};
-        return cfp_private(ref, 0xb6270, dispose, 1, NULL);
+    entry = (ROMlib_carbon_ppc_frame){.words = {child, collection_persistent, 0}};
+    int ok = ROMlib_carbon_collection(collection_set_default_attrs, &entry);
+    if (ok) {
+        stored = CL(child);
+        entry = (ROMlib_carbon_ppc_frame){.words = {root, object, 0, sizeof stored, US_TO_SYN68K(&stored)}};
+        ok = ROMlib_carbon_collection(collection_add, &entry);
     }
-    *collection = item;
+    if (!ok || entry.words[0]) {
+        ROMlib_carbon_ppc_frame discard = {.words = {child}};
+        const int disposed = ROMlib_carbon_collection(collection_dispose, &discard);
+        return ok && disposed;
+    }
+    *collection = child;
     return 1;
+}
+
+int ROMlib_carbon_forget_control_properties(uint32_t address)
+{
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_probe_reference("CarbonLib", "GetControlSystemProperty", &ref) ||
+        !window_property_layout(&ref, 0x86f8))
+        return 1;
+
+    uint32_t root;
+    if (!cfp_get(US_TO_SYN68K(ref.toc) + 0x6cd4, &root))
+        return 0;
+    if (!root)
+        return 1;
+
+    /* Native CloseWindow can release a control outside a PPC service
+       frame. Enter the collection provider through its callback vector. */
+    _Alignas(8) uint32_t child = 0;
+    uint32_t status;
+    const uint32_t lookup[] = {root, address, 0, 0, US_TO_SYN68K(&child)};
+    if (!cfp_private(&ref, 0xb6048, lookup, NELEM(lookup), &status))
+        return 0;
+    if ((int32_t)status == collection_missing_item)
+        return 1;
+    if (status)
+        return 0;
+
+    const uint32_t remove[] = {root, address, 0};
+    const uint32_t dispose[] = {CL(child)};
+    return cfp_private(&ref, 0xb73b0, remove, NELEM(remove), &status) && !status &&
+           (!child || cfp_private(&ref, 0xb6270, dispose, NELEM(dispose), NULL));
 }
 
 static int object_property(const ROMlib_carbon_reference* ref, enum carbon_property_operation operation,
@@ -3409,53 +3463,51 @@ static int object_property(const ROMlib_carbon_reference* ref, enum carbon_prope
         *status = operation == property_set ? memFullErr : window_missing_property;
         return 1;
     }
-    const uint32_t item[] = {collection, creator, tag};
+    ROMlib_carbon_ppc_frame entry = {.words = {collection, creator, tag}};
     switch (operation) {
-    case property_set: {
-        const uint32_t add[] = {item[0], item[1], item[2], size, args[2]};
-        return cfp_private(ref, 0xb6060, add, 5, status);
-    }
+    case property_set:
+        entry.words[3] = size;
+        entry.words[4] = args[2];
+        if (!ROMlib_carbon_collection(collection_add, &entry))
+            return 0;
+        break;
     case property_remove:
-        if (!cfp_private(ref, 0xb73b0, item, 3, status))
+        if (!ROMlib_carbon_collection(collection_remove, &entry))
             return 0;
         break;
     case property_attributes: {
         _Alignas(8) uint32_t attributes = 0;
-        const uint32_t get[] = {item[0], item[1], item[2], 0, 0, US_TO_SYN68K(&attributes)};
-        if (!cfp_private(ref, 0xb62e8, get, 6, status) ||
-            (!*status && !cfp_write(args[1], (CL(attributes) & collection_persistent) != 0)))
+        entry.words[5] = US_TO_SYN68K(&attributes);
+        if (!ROMlib_carbon_collection(collection_info, &entry) ||
+            (!entry.words[0] && !cfp_write(args[1], (CL(attributes) & collection_persistent) != 0)))
             return 0;
         break;
     }
     case property_change: {
         const uint32_t set = args[1] & 1 ? collection_persistent : 0;
         const uint32_t clear = args[2] & 1 ? collection_persistent : 0;
-        uint32_t change[] = {item[0], item[1], item[2], set, set};
-        if (!cfp_private(ref, 0xb7920, change, 5, status))
+        entry.words[3] = set | clear;
+        entry.words[4] = set & ~clear;
+        if (!ROMlib_carbon_collection(collection_set_info, &entry))
             return 0;
-        if (!*status) {
-            change[3] = clear;
-            change[4] = 0;
-            if (!cfp_private(ref, 0xb7920, change, 5, status))
-                return 0;
-        }
         break;
     }
     case property_get:
     case property_size: {
         _Alignas(8) uint32_t actual = CL(operation == property_get ? size : 0);
-        const uint32_t get[] = {item[0], item[1], item[2], US_TO_SYN68K(&actual),
-                                operation == property_get && size ? args[3] : 0};
-        if (!cfp_private(ref, 0xb6048, get, 5, status))
+        entry.words[3] = US_TO_SYN68K(&actual);
+        entry.words[4] = operation == property_get && size ? args[3] : 0;
+        if (!ROMlib_carbon_collection(collection_get, &entry))
             return 0;
         const uint32_t output = operation == property_get ? args[2] : size;
-        if (!*status && output && !cfp_write(output, CL(actual)))
+        if (!entry.words[0] && output && !cfp_write(output, CL(actual)))
             return 0;
         break;
     }
     default:
         return 0;
     }
+    *status = entry.words[0];
     if (*status && (operation == property_get || operation == property_size || operation == property_remove ||
                     (int32_t)*status == collection_missing_item))
         *status = window_missing_property;
@@ -3486,7 +3538,7 @@ static int window_button(const ROMlib_carbon_reference* ref, enum carbon_propert
         return window_result(call, paramErr);
 
     uint32_t valid, status;
-    if (!cfp_private(ref, 0xb2c28, &window, 1, &valid))
+    if (!carbon_valid_window(ref, window, &valid))
         return 0;
     if (!valid)
         return window_result(call, paramErr);
@@ -3656,7 +3708,7 @@ static int window_title(const ROMlib_carbon_reference* ref, enum carbon_property
     if (get && !ROMlib_carbon_guest_memory(argument, 4, 1))
         return 0;
     uint32_t valid, status;
-    if (!cfp_private(ref, 0xb2c28, &window, 1, &valid))
+    if (!carbon_valid_window(ref, window, &valid))
         return 0;
     if (!valid)
         return (!get || alternate || cfp_write(argument, 0)) && window_result(call, window_invalid);
@@ -3791,7 +3843,7 @@ int ROMlib_carbon_resize_window(ROMlib_carbon_ppc_frame* call)
 
     *guard = 1;
     uint32_t valid;
-    int ok = cfp_private(&ref, 0xb2c28, &window, 1, &valid);
+    int ok = carbon_valid_window(&ref, window, &valid);
     if (!ok || !valid) {
         *guard = 0;
         return ok && window_result(call, false);
@@ -4093,7 +4145,7 @@ int ROMlib_carbon_reshape_custom_window(ROMlib_carbon_ppc_frame* call)
 
     const uint32_t window = call->words[0];
     uint32_t valid, visible;
-    if (!cfp_private(&ref, 0xb2c28, &window, 1, &valid))
+    if (!carbon_valid_window(&ref, window, &valid))
         return 0;
     if (!valid)
         return window_result(call, window_invalid);
@@ -4522,7 +4574,7 @@ int ROMlib_carbon_window_group(const char* name, uint32_t offset, ROMlib_carbon_
         return cfp_write(args[3], 0) &&
                window_group_scan(&ref, root, args[0] ? args[0] : root, args[2], args[1], args[1], 0, args[3], call);
     }
-    if (!cfp_private(&ref, 0xb2c28, args, 1, &value))
+    if (!carbon_valid_window(&ref, args[0], &value))
         return 0;
     if (!value)
         return window_result(call, offset == 0x342dc || offset == 0x3441c ? 0 : window_invalid);
@@ -4713,7 +4765,7 @@ int ROMlib_carbon_window_path_select(ROMlib_carbon_ppc_frame* call)
 
     const uint32_t window = call->words[0], menu = call->words[1], selection = call->words[2];
     uint32_t valid;
-    if (!cfp_private(&ref, 0xb2c28, &window, 1, &valid))
+    if (!carbon_valid_window(&ref, window, &valid))
         return 0;
     if (!valid)
         return window_result(call, window_invalid);
@@ -4886,7 +4938,7 @@ static int window_collection_read_basic(const ROMlib_carbon_reference* ref, uint
 {
     _Alignas(8) uint32_t length = 0;
     const uint32_t get[] = {collection, window_collection_tag, window_collection_bounds_id, US_TO_SYN68K(&length), 0};
-    if (!cfp_private(ref, 0xb6048, get, NELEM(get), status))
+    if (!cfp_collection(ref, 0xb6048, collection_get, get, NELEM(get), status))
         return 0;
     *size = CL(length);
     if (*status)
@@ -4898,7 +4950,7 @@ static int window_collection_read_basic(const ROMlib_carbon_reference* ref, uint
 
     memset(record, 0, sizeof *record);
     const uint32_t read[] = {collection, window_collection_tag, window_collection_bounds_id, 0, US_TO_SYN68K(record)};
-    return cfp_private(ref, 0xb6048, read, NELEM(read), status);
+    return cfp_collection(ref, 0xb6048, collection_get, read, NELEM(read), status);
 }
 
 int ROMlib_carbon_store_window_into_collection(ROMlib_carbon_ppc_frame* call)
@@ -4911,7 +4963,7 @@ int ROMlib_carbon_store_window_into_collection(ROMlib_carbon_ppc_frame* call)
 
     const uint32_t window = call->words[0], collection = call->words[1];
     uint32_t valid;
-    if (!cfp_private(&ref, 0xb2c28, &window, 1, &valid))
+    if (!carbon_valid_window(&ref, window, &valid))
         return 0;
     if (!valid)
         return window_result(call, window_invalid);
@@ -4946,7 +4998,7 @@ int ROMlib_carbon_store_window_into_collection(ROMlib_carbon_ppc_frame* call)
         basic.attributes = attributes;
         const uint32_t update[] = {collection, window_collection_tag, window_collection_bounds_id, sizeof basic,
                                    US_TO_SYN68K(&basic)};
-        if (!cfp_private(&ref, 0xb6060, update, NELEM(update), NULL))
+        if (!cfp_collection(&ref, 0xb6060, collection_add, update, NELEM(update), NULL))
             return 0;
     }
 
@@ -4970,7 +5022,7 @@ int ROMlib_carbon_store_window_into_collection(ROMlib_carbon_ppc_frame* call)
     const uint32_t characters[] = {title, 0, length, text};
     const uint32_t save[] = {collection, window_collection_tag, window_collection_title_id, bytes, text};
     const int saved = cfp_private(&ref, 0xb62a0, characters, NELEM(characters), NULL) &&
-                      cfp_private(&ref, 0xb6060, save, NELEM(save), NULL);
+                      cfp_collection(&ref, 0xb6060, collection_add, save, NELEM(save), NULL);
     const int disposed = cfp_private(&ref, 0xb21a8, &text, 1, NULL);
     return saved && disposed && window_result(call, noErr);
 }
@@ -4980,7 +5032,7 @@ static int window_collection_item_size(const ROMlib_carbon_reference* ref, uint3
 {
     _Alignas(8) uint32_t length = 0;
     const uint32_t query[] = {collection, window_collection_tag, item, US_TO_SYN68K(&length), 0};
-    if (!cfp_private(ref, 0xb6048, query, NELEM(query), status))
+    if (!cfp_collection(ref, 0xb6048, collection_get, query, NELEM(query), status))
         return 0;
     *size = CL(length);
     return 1;
@@ -5000,7 +5052,7 @@ static int window_collection_restore_title(const ROMlib_carbon_reference* ref, u
     const uint32_t read[] = {collection, window_collection_tag, item, 0, bytes};
     const uint32_t create[] = {0, bytes, size / sizeof(uint16_t)};
     uint32_t string = 0;
-    const int read_ok = cfp_private(ref, 0xb6048, read, NELEM(read), status);
+    const int read_ok = cfp_collection(ref, 0xb6048, collection_get, read, NELEM(read), status);
     const int created = read_ok && (*status || cfp_private(ref, 0xb6318, create, NELEM(create), &string));
     const int freed = cfp_private(ref, 0xb21a8, &bytes, 1, NULL);
     if (!created || !freed)
@@ -5088,7 +5140,7 @@ int ROMlib_carbon_create_window_from_collection(ROMlib_carbon_ppc_frame* call)
         if (!size || size > sizeof title)
             return window_result(call, window_collection_record_error);
         const uint32_t read_title[] = {collection, window_collection_tag, title_item, 0, title_address};
-        if (!cfp_private(&ref, 0xb6048, read_title, NELEM(read_title), &status))
+        if (!cfp_collection(&ref, 0xb6048, collection_get, read_title, NELEM(read_title), &status))
             return 0;
         if (status || title[0] >= size)
             return window_result(call, status ? status : window_collection_record_error);
@@ -5217,12 +5269,12 @@ int ROMlib_carbon_show_hide_sheet_window(ROMlib_carbon_ppc_frame* call, bool sho
     const uint32_t sheet = call->words[0];
     const uint32_t requested_parent = call->words[1];
     uint32_t valid;
-    if (!cfp_private(&ref, 0xb2c28, &sheet, 1, &valid))
+    if (!carbon_valid_window(&ref, sheet, &valid))
         return 0;
     if (!valid)
         return window_result(call, window_invalid);
     if (show) {
-        if (!cfp_private(&ref, 0xb2c28, &requested_parent, 1, &valid))
+        if (!carbon_valid_window(&ref, requested_parent, &valid))
             return 0;
         if (!valid)
             return window_result(call, window_invalid);
@@ -5301,7 +5353,7 @@ static int get_next_window(const ROMlib_carbon_reference* ref, ROMlib_carbon_ppc
 {
     const uint32_t window = call->words[0];
     uint32_t valid, next;
-    if (!cfp_private(ref, 0xb2c28, &window, 1, &valid))
+    if (!carbon_valid_window(ref, window, &valid))
         return 0;
     if (!valid)
         return window_result(call, 0);
@@ -5387,7 +5439,7 @@ static int set_focus_window(const ROMlib_carbon_reference* ref, ROMlib_carbon_pp
             return 0;
     }
     else {
-        if (!cfp_private(ref, 0xb2c28, &window, 1, &valid))
+        if (!carbon_valid_window(ref, window, &valid))
             return 0;
         if (!valid)
             return window_result(call, paramErr);
@@ -5415,7 +5467,7 @@ static int window_ideal_user_state(const ROMlib_carbon_reference* ref, int set, 
 {
     const uint32_t window = call->words[0], rectangle = call->words[1];
     uint32_t valid, delegate;
-    if (!cfp_private(ref, 0xb2c28, &window, 1, &valid))
+    if (!carbon_valid_window(ref, window, &valid))
         return 0;
     if (!valid)
         return window_result(call, window_invalid);
@@ -5454,7 +5506,7 @@ static int window_in_standard_state(const ROMlib_carbon_reference* ref, ROMlib_c
 {
     const uint32_t window = call->words[0], requested_size = call->words[1], output = call->words[2];
     uint32_t valid, delegate;
-    if (!cfp_private(ref, 0xb2c28, &window, 1, &valid))
+    if (!carbon_valid_window(ref, window, &valid))
         return 0;
     if (!valid)
         return window_result(call, 0);
@@ -5512,7 +5564,7 @@ static int window_structure_widths(const ROMlib_carbon_reference* ref, ROMlib_ca
 {
     const uint32_t args[] = {call->words[0], call->words[1]};
     uint32_t valid;
-    if (!cfp_private(ref, 0xb2c28, args, 1, &valid))
+    if (!carbon_valid_window(ref, args[0], &valid))
         return 0;
     if (!valid)
         return window_result(call, window_invalid);
@@ -5659,7 +5711,7 @@ static int move_window_structure(const ROMlib_carbon_reference* ref, ROMlib_carb
 {
     const uint32_t window = call->words[0];
     uint32_t valid, delegate;
-    if (!cfp_private(ref, 0xb2c28, &window, 1, &valid))
+    if (!carbon_valid_window(ref, window, &valid))
         return 0;
     if (!valid)
         return window_result(call, window_invalid);
@@ -5690,7 +5742,7 @@ int ROMlib_carbon_windows_move_structure(ROMlib_carbon_ppc_frame* call)
         return ROMlib_carbon_invoke_frame(ref.function, call);
     }
     uint32_t valid;
-    if (!cfp_private(&ref, 0xb2c28, call->words, 1, &valid))
+    if (!carbon_valid_window(&ref, call->words[0], &valid))
         return 0;
     return valid ? move_classic_structure(&ref, call) : window_result(call, window_invalid);
 }
@@ -5741,7 +5793,7 @@ int ROMlib_carbon_windows_set_bounds(ROMlib_carbon_ppc_frame* call)
     const uint16_t region = call->words[1];
     _Alignas(16) Rect previous = {0}, target = {0};
     uint32_t valid, status = noErr;
-    if (!cfp_private(&ref, 0xb2c28, &window, 1, &valid))
+    if (!carbon_valid_window(&ref, window, &valid))
         return 0;
     if (!valid)
         return window_result(call, window_invalid);
@@ -5765,7 +5817,7 @@ static int set_window_bounds(const ROMlib_carbon_reference* ref, ROMlib_carbon_p
     const uint32_t window = call->words[0], input = call->words[2];
     const uint16_t region = call->words[1];
     uint32_t valid;
-    if (!cfp_private(ref, 0xb2c28, &window, 1, &valid))
+    if (!carbon_valid_window(ref, window, &valid))
         return 0;
     if (!valid)
         return window_result(call, window_invalid);
@@ -5860,7 +5912,7 @@ static int window_zoom_ideal(const ROMlib_carbon_reference* ref, ROMlib_carbon_p
     const uint32_t window = call->words[0], size = call->words[2];
     const int16_t direction = call->words[1];
     uint32_t valid, delegate;
-    if (!cfp_private(ref, 0xb2c28, &window, 1, &valid))
+    if (!carbon_valid_window(ref, window, &valid))
         return 0;
     if (!valid)
         return window_result(call, window_invalid);
@@ -5972,7 +6024,7 @@ static int window_greatest_device(const ROMlib_carbon_reference* ref, ROMlib_car
 {
     const uint32_t window = call->words[0], device_output = call->words[2], bounds_output = call->words[3];
     uint32_t valid;
-    if (!cfp_private(ref, 0xb2c28, &window, 1, &valid))
+    if (!carbon_valid_window(ref, window, &valid))
         return 0;
     if (!valid)
         return window_result(call, window_invalid);
@@ -6058,7 +6110,7 @@ static int constrain_window_to_screen(const ROMlib_carbon_reference* ref, ROMlib
     const uint32_t window = call->words[0], options = call->words[2];
     const uint16_t region = call->words[1];
     uint32_t valid, status = noErr;
-    if (!cfp_private(ref, 0xb2c28, &window, 1, &valid))
+    if (!carbon_valid_window(ref, window, &valid))
         return 0;
     if (!valid)
         return window_result(call, window_invalid);
@@ -6148,7 +6200,7 @@ int ROMlib_carbon_window_activation(const char* name, uint32_t offset, ROMlib_ca
 
     const uint32_t* args = call->words;
     uint32_t valid;
-    if (!cfp_private(&ref, 0xb2c28, args, 1, &valid))
+    if (!carbon_valid_window(&ref, args[0], &valid))
         return 0;
     if (offset == 0x34b1c)
         return valid ? is_window_active(&ref, args[0], call) : window_result(call, 0);
@@ -6250,7 +6302,7 @@ static int change_window_attributes(const ROMlib_carbon_reference* ref, ROMlib_c
 {
     const uint32_t window = call->words[0], set = call->words[1], clear = call->words[2];
     uint32_t valid, status;
-    if (!cfp_private(ref, 0xb2c28, &window, 1, &valid))
+    if (!carbon_valid_window(ref, window, &valid))
         return 0;
     if (!valid)
         return window_result(call, window_invalid);
@@ -6292,7 +6344,7 @@ static int window_metadata(const ROMlib_carbon_reference* ref, enum carbon_prope
 {
     const uint32_t window = call->words[0], argument = call->words[1];
     uint32_t valid, status;
-    if (!cfp_private(ref, 0xb2c28, &window, 1, &valid))
+    if (!carbon_valid_window(ref, window, &valid))
         return 0;
     if (!valid)
         return window_result(call, operation == property_class_set ? paramErr : window_invalid);
@@ -6348,7 +6400,7 @@ int ROMlib_carbon_window_unicode_title(enum carbon_window_unicode_operation oper
 
     const uint32_t window = call->words[0];
     uint32_t valid;
-    if (!cfp_private(&ref, 0xb2c28, &window, 1, &valid))
+    if (!carbon_valid_window(&ref, window, &valid))
         return 0;
     if (!valid)
         return window_result(call, operation == window_unicode_has ? 0 : window_invalid);
@@ -6417,7 +6469,7 @@ static int window_sheet_parent(const ROMlib_carbon_reference* ref, ROMlib_carbon
 {
     const uint32_t window = call->words[0];
     uint32_t valid;
-    if (!cfp_private(ref, 0xb2c28, &window, 1, &valid))
+    if (!carbon_valid_window(ref, window, &valid))
         return 0;
     if (!valid)
         return window_result(call, window_invalid);
@@ -6432,7 +6484,7 @@ static int window_latent_visibility(const ROMlib_carbon_reference* ref, ROMlib_c
 {
     const uint32_t window = call->words[0];
     uint32_t valid, visible;
-    if (!cfp_private(ref, 0xb2c28, &window, 1, &valid))
+    if (!carbon_valid_window(ref, window, &valid))
         return 0;
     if (!valid)
         return window_result(call, false);
@@ -6508,7 +6560,7 @@ static int scroll_window_region(const ROMlib_carbon_reference* ref, uint32_t win
                                 int16_t dy, uint32_t options, uint32_t output, uint32_t* status)
 {
     uint32_t valid;
-    if (!cfp_private(ref, 0xb2c28, &window, 1, &valid))
+    if (!carbon_valid_window(ref, window, &valid))
         return 0;
     if (!valid) {
         *status = window_invalid;
@@ -6666,6 +6718,25 @@ static int find_window_of_class(const ROMlib_carbon_reference* ref, ROMlib_carbo
     return (!args[2] || cfp_write(args[2], window)) && window_result(call, status);
 }
 
+static int invoke_property_reference(const ROMlib_carbon_reference* reference,
+                                     enum carbon_property_operation operation, bool system,
+                                     ROMlib_carbon_ppc_frame* call)
+{
+    if (call->stack || !system)
+        return ROMlib_carbon_invoke_frame(reference->function, call);
+    /* Manager-to-manager property calls carry only the documented integer
+       arguments. They can use a callback stack if no caller stack was supplied. */
+    static const unsigned count[] = {
+        [property_get] = 5, [property_size] = 3, [property_set] = 4,
+        [property_remove] = 2, [property_attributes] = 3, [property_change] = 4,
+    };
+    if ((unsigned)operation >= NELEM(count))
+        return 0;
+    uint32_t result;
+    return ROMlib_carbon_invoke_callback(reference->function, call->words, count[operation], &result) &&
+           window_result(call, result);
+}
+
 static int dispatch_property(const char* name, uint32_t offset, enum carbon_property_operation operation,
                              uint32_t argument, int control, ROMlib_carbon_ppc_frame* call)
 {
@@ -6675,7 +6746,7 @@ static int dispatch_property(const char* name, uint32_t offset, enum carbon_prop
     if ((operation == property_title_get || operation == property_title_set) && window_property_layout(&ref, offset))
         return window_title(&ref, operation, argument, call, false);
     if (!(control ? window_property_layout(&ref, offset) : window_property_profile(&ref, offset, 0)))
-        return ROMlib_carbon_invoke_frame(ref.function, call);
+        return invoke_property_reference(&ref, operation, argument == 1, call);
     bool native_control = false;
     if (control) {
         ControlHandle handle = call->words[0] ?
@@ -6692,13 +6763,11 @@ static int dispatch_property(const char* name, uint32_t offset, enum carbon_prop
                 uint32_t valid = 0;
                 ROMlib_carbon_reference validator;
                 if (native_control && ROMlib_carbon_probe_reference("ControlsLib", "IsValidControlHandle", &validator)) {
-                    ROMlib_carbon_ppc_frame query = *call;
-                    if (!ROMlib_carbon_invoke_frame(validator.function, &query))
+                    if (!ROMlib_carbon_invoke_callback(validator.function, call->words, 1, &valid))
                         return 0;
-                    valid = query.words[0];
                 }
                 if (!native_control || valid)
-                    return ROMlib_carbon_invoke_frame(saved.function, call);
+                    return invoke_property_reference(&saved, operation, argument == 1, call);
             }
         }
     }
@@ -6725,8 +6794,12 @@ static int dispatch_property(const char* name, uint32_t offset, enum carbon_prop
     if (!argument && creator == window_system_creator)
         return window_result(call, window_reserved_property);
     uint32_t valid = native_control, status;
-    if (!valid && !cfp_private(&ref, control ? 0xb1b30 : 0xb2c28, args, 1, &valid))
-        return 0;
+    if (!valid) {
+        const int ok = control ? cfp_private(&ref, 0xb1b30, args, 1, &valid)
+                               : carbon_valid_window(&ref, args[0], &valid);
+        if (!ok)
+            return 0;
+    }
     if (!valid)
         return window_result(call, control ? control_invalid : window_invalid);
     const uint32_t* property = args + (argument ? 1 : 2);
@@ -6746,4 +6819,31 @@ int ROMlib_carbon_control_property(const char* name, uint32_t offset, enum carbo
                                    uint32_t system, ROMlib_carbon_ppc_frame* call)
 {
     return dispatch_property(name, offset, operation, system, 1, call);
+}
+
+
+int ROMlib_carbon_system_property(enum carbon_property_operation operation, bool control,
+                                  ROMlib_carbon_ppc_frame* call)
+{
+    static const struct {
+        const char* name;
+        uint32_t offset;
+    } controls[] = {
+        [property_get] = {"GetControlSystemProperty", 0x86f8},
+        [property_set] = {"SetControlSystemProperty", 0x8818},
+        [property_remove] = {"RemoveControlSystemProperty", 0x88a0},
+        [property_change] = {"ChangeControlSystemPropertyAttributes", 0x89a4},
+    }, windows[] = {
+        [property_get] = {"GetWindowSystemProperty", 0x9824},
+        [property_set] = {"SetWindowSystemProperty", 0x9984},
+        [property_remove] = {"RemoveWindowSystemProperty", 0x9a34},
+        [property_change] = {"ChangeWindowSystemPropertyAttributes", 0x9b70},
+    };
+    if ((unsigned)operation >= NELEM(controls) || !controls[operation].name)
+        return window_result(call, paramErr);
+    return control
+               ? ROMlib_carbon_control_property(controls[operation].name, controls[operation].offset,
+                                                operation, 1, call)
+               : ROMlib_carbon_window_property(windows[operation].name, windows[operation].offset,
+                                               operation, 1, call);
 }
