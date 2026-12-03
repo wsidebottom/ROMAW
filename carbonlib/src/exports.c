@@ -3554,6 +3554,8 @@ static const ROMlib_carbon_export exports[] = {
      ROMLIB_CARBON_PPC_ONLY},
     {"SetImageWellTransform", carbon_control_icon_transform, ROMLIB_CARBON_PPC_FRAME, 0x27e, "AppearanceLib",
      ROMLIB_CARBON_PPC_ONLY},
+    {"DumpControlHierarchy", carbon_DumpControlHierarchy, ROMLIB_CARBON_PPC_FRAME, 0x279, "AppearanceLib",
+     ROMLIB_CARBON_PPC_ONLY},
     {"CreateRootControl", carbon_romaw_CreateRootControl, ROMLIB_CARBON_PPC_FRAME, 0x25d, "AppearanceLib",
      ROMLIB_CARBON_PPC_ONLY},
     {"GetRootControl", carbon_romaw_GetRootControl, ROMLIB_CARBON_PPC_FRAME, 0x285, "AppearanceLib",

@@ -7,7 +7,7 @@
 
   Functions: Private Control Manager adapters for the export registry.
 
-  Origin:    CarbonLib 1.4, System 9.2.1 AppearanceLib, and Universal Interfaces
+  Origin:    CarbonLib 1.4, System 9.2.1 AppearanceLib and ControlsLib, and Universal Interfaces
              3.4.2 Controls.h and ControlDefinitions.h.
 
   Copyright and Legal notices: See COPYING.
@@ -16,7 +16,9 @@
 #ifndef ROMAW_CARBON_CONTROL_ACCESS_H
 #define ROMAW_CARBON_CONTROL_ACCESS_H
 
+#include "FileMgr.h"
 #include "ResourceMgr.h"
+#include <stdio.h>
 #include "cf_batch.h"
 #include "collection_entries.h"
 #include "rsys/ctl.h"
@@ -51,6 +53,132 @@ static int carbon_control_result(ROMlib_carbon_ppc_frame* call, int32_t value)
 {
     call->words[0] = (uint32_t)value;
     return 1;
+}
+
+static OSErr carbon_control_dump_line(INTEGER file, const char* text, unsigned depth)
+{
+    char indent[64];
+    memset(indent, '\t', sizeof indent);
+    while (depth) {
+        LONGINT count = MIN(depth, sizeof indent);
+        const LONGINT requested = count;
+        const OSErr status = FSWrite(file, &count, indent);
+        if (status || count != requested)
+            return status ? status : ioErr;
+        depth -= requested;
+    }
+    const LONGINT requested = strlen(text);
+    LONGINT count = requested;
+    const OSErr status = FSWrite(file, &count, (Ptr)text);
+    return status ? status : count == requested ? noErr : ioErr;
+}
+
+static OSErr carbon_control_dump_panes(INTEGER file, ControlHandle root)
+{
+    ControlHandle control = root;
+    unsigned depth = 0;
+    for (unsigned visited = 0; visited < UINT16_MAX; ++visited) {
+        uint32 features = 0;
+        if (!ROMlib_live_control_aux(control))
+            return paramErr;
+        ROMlib_get_control_features(control, &features);
+        if (!ROMlib_live_control_aux(control))
+            return paramErr;
+        const Rect bounds = CTL_RECT(control);
+        const char* enabled = CTL_HILITE(control) == INACTIVE ? ", Disabled" : ", Enabled";
+        const char* visible = CTL_VIS(control) ? ", Visible" : ", Hidden";
+        const char* embedder = CL(features) & 2 ? ", Embedder" : "";
+        char line[440];
+        if (control == root)
+            snprintf(line, sizeof line, "Root pane (%d,%d,%d,%d)%s%s%s\n",
+                     (int16_t)CW(bounds.top), (int16_t)CW(bounds.left), (int16_t)CW(bounds.bottom), (int16_t)CW(bounds.right), embedder, visible, enabled);
+        else {
+            Str255 name = {0};
+            Handle definition = CTL_DEFPROC(control);
+            if (definition) {
+                INTEGER unused_id;
+                ResType unused_type;
+                GetResInfo(definition, &unused_id, &unused_type, name);
+            }
+            snprintf(line, sizeof line, "Control pane (%.*s) (%d,%d,%d,%d)%s%s (0x%X)%s (0x%X)\n",
+                     (int)name[0], (const char*)name + 1, (int16_t)CW(bounds.top), (int16_t)CW(bounds.left), (int16_t)CW(bounds.bottom),
+                     (int16_t)CW(bounds.right), embedder, visible, (unsigned)CTL_VIS(control), enabled,
+                     (unsigned)CTL_HILITE(control));
+        }
+        OSErr status = carbon_control_dump_line(file, line, depth);
+        if (status)
+            return status;
+        const ROMlib_aux_control_data* hierarchy = ROMlib_control_hierarchy_storage(control);
+        if (!hierarchy)
+            return paramErr;
+        if (hierarchy->first_child) {
+            control = MR(hierarchy->first_child);
+            ++depth;
+            continue;
+        }
+        while (control != root && !hierarchy->next_sibling) {
+            if (!depth || !hierarchy->parent)
+                return paramErr;
+            control = MR(hierarchy->parent);
+            hierarchy = ROMlib_control_hierarchy_storage(control);
+            if (!hierarchy)
+                return paramErr;
+            --depth;
+        }
+        if (control == root)
+            return noErr;
+        control = MR(hierarchy->next_sibling);
+    }
+    return paramErr;
+}
+
+static int carbon_DumpControlHierarchy(ROMlib_carbon_ppc_frame* call)
+{
+    WindowPtr window = call->words[0] ? ROMlib_carbon_try_guest_memory(call->words[0], sizeof(WindowRecord), 0) : NULL;
+    const FSSpec* source = call->words[1] ? ROMlib_carbon_try_guest_memory(call->words[1], sizeof *source, 0) : NULL;
+    if (!source || !call->words[0])
+        return carbon_control_result(call, paramErr);
+    if (!ROMlib_valid_window(window)) {
+        uint32_t vector;
+        if (!cfp_get(0x17cc, &vector))
+            return 0;
+        if (vector && vector != (uint32_t)(uintptr_t)toolstuff[0x273].orig) {
+            uint32_t status;
+            if (!ROMlib_carbon_call_toolbox_vector(0x17cc, 0xfa8, -1, call, &status))
+                return 0;
+            return carbon_control_result(call, (int16_t)status);
+        }
+        ROMlib_carbon_reference original;
+        if (ROMlib_carbon_load_reference("AppearanceLib", "DumpControlHierarchy", &original))
+            return ROMlib_carbon_invoke_frame(original.function, call);
+        return carbon_control_result(call, paramErr);
+    }
+    FSSpec destination = *source;
+    FSpDelete(&destination);
+    OSErr status = FSpCreate(&destination, TICK("CWIE"), TICK("TEXT"), -1);
+    if (status)
+        return carbon_control_result(call, status);
+    INTEGER file;
+    status = FSpOpenDF(&destination, fsCurPerm, &file);
+    if (status)
+        return carbon_control_result(call, status);
+
+    file = CW(file);
+    char header[40];
+    snprintf(header, sizeof header, "Dumping info for window 0x%X\n", (unsigned)call->words[0]);
+    status = carbon_control_dump_line(file, header, 0);
+    if (!status) {
+        HIDDEN_ControlHandle root;
+        if (ROMlib_get_root_control(window, &root) == noErr) {
+            status = carbon_control_dump_line(file, "Window found. Dumping panes...\n", 0);
+            if (!status)
+                status = carbon_control_dump_panes(file, MR(HIDDEN_RAW(root)));
+        }
+        else
+            status = carbon_control_dump_line(file, "No pane information for given window found.\n", 0);
+    }
+    const OSErr closed = FSClose(file);
+    return carbon_control_result(call, status ? status : closed);
 }
 
 static int carbon_cycle_keyboard_focus(ROMlib_carbon_ppc_frame* call, bool reverse)
@@ -162,11 +290,14 @@ static int carbon_control_title(ROMlib_carbon_ppc_frame* call, bool copy)
     const uint32_t control = call->words[0], argument = call->words[1];
     if (copy && !argument)
         return carbon_control_result(call, paramErr);
-    uint32_t valid;
-    if (!cfp_private(&ref, 0xb1b30, &control, 1, &valid))
-        return 0;
-    if (!valid)
-        return carbon_control_result(call, -30599);
+    ControlHandle handle = control ? ROMlib_carbon_try_guest_memory(control, sizeof *handle, 0) : NULL;
+    if (!ROMlib_live_control_aux(handle)) {
+        uint32_t valid;
+        if (!cfp_private(&ref, 0xb1b30, &control, 1, &valid))
+            return 0;
+        if (!valid)
+            return carbon_control_result(call, -30599);
+    }
 
     enum { title_conversion_error = -4960 };
 
