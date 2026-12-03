@@ -43,6 +43,8 @@ extern int ROMlib_native_pascal_trap(const ptocblock_t* entry, uint32 proc_info,
                                     unsigned available, uint32* result);
 /* Use a full width encoding for argument lists computed at runtime. */
 extern intptr_t ROMlib_CToPascalCall64(void*, uint64, ...);
+extern intptr_t ROMlib_CToPascalTrapCall64(void*, uint64, int, ...);
+extern void ROMlib_call_68k_trap(syn68k_addr_t target, int original);
 
 extern unsigned short mostrecenttrap;
 

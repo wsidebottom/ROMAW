@@ -473,7 +473,8 @@ static ROMlib_native_memory_backend ppc_mm_backend(ppc_context* ctx)
 PRIVATE int ppc_resolve(void*, const char*, const char*, unsigned, int, uint32*);
 PRIVATE int ppc_cfm_service(ppc_context*, const char*, ROMlib_ppc_registers*);
 static int ppc_fragment_notify(ppc_context*, ppc_fragment*, uint32, uint32, unsigned);
-PRIVATE int ppc_mixed_service(ppc_context*, const char*, ROMlib_ppc_registers*, const ROMlib_carbon_ppc_frame*);
+PRIVATE int ppc_mixed_service(ppc_context*, const char*, ROMlib_ppc_registers*, const ROMlib_carbon_ppc_frame*,
+                              bool original_trap);
 PRIVATE int ppc_service(void*, uint32, ROMlib_ppc_registers*);
 static int ppc_initialize_desktop_appearance(ppc_context*);
 static int ppc_shutdown_service(ppc_context*, const char*, ROMlib_ppc_registers*);
@@ -5459,7 +5460,7 @@ PRIVATE int ppc_layer_dispatch(ppc_context* ctx, const char* import, ROMlib_ppc_
         registers.gpr[3] = vector;
         registers.gpr[4] = operations[i].proc_info;
         registers.gpr[5] = operations[i].selector;
-        if (ppc_mixed_service(ctx, "CallUniversalProc", &registers, &call_frame) != 1 || ctx->error[0])
+        if (ppc_mixed_service(ctx, "CallUniversalProc", &registers, &call_frame, false) != 1 || ctx->error[0])
             return -1;
         r->gpr[3] = registers.gpr[3];
         return 1;
@@ -5597,7 +5598,7 @@ PRIVATE int ppc_dispatch_service(void* opaque, uint32 id, ROMlib_ppc_registers* 
         handled = ppc_math_service(ctx, binding->name, r);
         if (handled)
             return handled > 0;
-        handled = ppc_mixed_service(ctx, strrchr(binding->name, ':') + 1, r, NULL);
+        handled = ppc_mixed_service(ctx, strrchr(binding->name, ':') + 1, r, NULL, false);
         if (handled)
             return handled > 0;
         handled =
@@ -8321,7 +8322,7 @@ static int ppc_drag_manager_dispatch(ppc_context* ctx, ROMlib_ppc_registers* r,
 }
 
 PRIVATE int ppc_mixed_service(ppc_context* ctx, const char* name, ROMlib_ppc_registers* r,
-                              const ROMlib_carbon_ppc_frame* argument_frame)
+                              const ROMlib_carbon_ppc_frame* argument_frame, bool original_trap)
 {
     uint32 info, sizes, args[11] = {0}, target, value;
     uint64 magic;
@@ -8398,7 +8399,7 @@ PRIVATE int ppc_mixed_service(ppc_context* ctx, const char* name, ROMlib_ppc_reg
                 cpu_state.regs[destinations[i]].ul.n = widths[i] == 1   ? (uint8)args[i]
                                                        : widths[i] == 2 ? (uint16)args[i]
                                                                         : args[i];
-            CALL_EMULATOR(target);
+            ROMlib_call_68k_trap(target, original_trap);
             reg = reg < 4 ? reg : reg < 8 ? reg + 4 : reg < 12 ? reg - 4 : reg;
             answer = cpu_state.regs[reg].ul.n;
             memcpy(cpu_state.regs, saved, sizeof saved);
@@ -8567,15 +8568,15 @@ PRIVATE int ppc_mixed_service(ppc_context* ctx, const char* name, ROMlib_ppc_reg
         EM_D0 = dispatched_selector;
     else if (convention == kD1DispatchedPascalStackBased)
         EM_D1 = dispatched_selector;
-    r->gpr[3] = ROMlib_CToPascalCall64(proc, magic, args[0], args[1], args[2], args[3], args[4], args[5], args[6],
-                                       args[7], args[8], args[9], args[10]);
+    r->gpr[3] = ROMlib_CToPascalTrapCall64(proc, magic, original_trap, args[0], args[1], args[2], args[3], args[4],
+                                           args[5], args[6], args[7], args[8], args[9], args[10]);
     EM_D0 = saved_d0;
     EM_D1 = saved_d1;
     return 1;
 }
 
 PRIVATE int ppc_carbon_pascal_call(ppc_context* ctx, uint32_t procedure, uint32_t info, uint32_t selector,
-                                   const ROMlib_carbon_ppc_frame* call_frame, uint32_t* result)
+                                   const ROMlib_carbon_ppc_frame* call_frame, uint32_t* result, bool original_trap)
 {
     unsigned convention = info & 15;
     int dispatched = convention == kD0DispatchedPascalStackBased || convention == kD1DispatchedPascalStackBased ||
@@ -8592,7 +8593,7 @@ PRIVATE int ppc_carbon_pascal_call(ppc_context* ctx, uint32_t procedure, uint32_
     registers.gpr[4] = info;
     if (dispatched)
         registers.gpr[5] = selector;
-    if (ppc_mixed_service(ctx, "CallUniversalProc", &registers, call_frame) != 1 || ctx->error[0])
+    if (ppc_mixed_service(ctx, "CallUniversalProc", &registers, call_frame, original_trap) != 1 || ctx->error[0])
         return ROMlib_carbon_report_failure("Carbon Pascal invocation failed");
     *result = registers.gpr[3];
     return 1;
@@ -8620,7 +8621,7 @@ static int ppc_shutdown_service(ppc_context* ctx, const char* name, ROMlib_ppc_r
         const ROMlib_ppc_registers* saved_caller = ctx->native_caller;
         ctx->native_caller = r;
         uint32 ignored;
-        const int ok = ppc_carbon_pascal_call(ctx, procedure, info, selector, &call, &ignored);
+        const int ok = ppc_carbon_pascal_call(ctx, procedure, info, selector, &call, &ignored, false);
         ctx->native_caller = saved_caller;
         if (ctx->exited)
             r->lr = ctx->halt;
@@ -8685,7 +8686,7 @@ static int ppc_shutdown_service(ppc_context* ctx, const char* name, ROMlib_ppc_r
             registers.gpr[3] = callback;
             registers.gpr[4] = 0x1002;
             registers.gpr[5] = stage;
-            if (ppc_mixed_service(ctx, "CallUniversalProc", &registers, NULL) != 1 || ctx->error[0])
+            if (ppc_mixed_service(ctx, "CallUniversalProc", &registers, NULL, false) != 1 || ctx->error[0])
                 return -1;
             /* Callback code may remove other entries. Rescan the live list. */
             link = &ctx->shutdown_callbacks;
@@ -8824,7 +8825,10 @@ PUBLIC int ROMlib_carbon_call_toolbox_vector(uint32_t address, uint32_t info, ui
         callback_argument(procedure) == &entry->ptoc &&
         ROMlib_native_pascal_trap(&entry->ptoc, info, call_frame->words, NELEM(call_frame->words), result))
         return 1;
-    return ppc_carbon_pascal_call(ctx, procedure, info, selector, call_frame, result);
+    const bool original_dispatch = (info & 15) != kPascalStackBased && procedure &&
+                                   procedure == (uint32)(uintptr_t)entry->orig &&
+                                   procedure != (uint32)(uintptr_t)toolstuff[0x9f].orig;
+    return ppc_carbon_pascal_call(ctx, procedure, info, selector, call_frame, result, original_dispatch);
 }
 
 PUBLIC int ROMlib_carbon_call_original_toolbox_trap(uint16_t trap_index, uint32_t info, uint32_t selector,
@@ -8836,7 +8840,7 @@ PUBLIC int ROMlib_carbon_call_original_toolbox_trap(uint16_t trap_index, uint32_
     if (trap_index >= NELEM(toolstuff) || !toolstuff[trap_index].orig)
         return ROMlib_carbon_report_failure("Invalid original Carbon Toolbox trap");
     return ppc_carbon_pascal_call(ctx, (uint32_t)(uintptr_t)toolstuff[trap_index].orig, info, selector, call_frame,
-                                  result);
+                                  result, false);
 }
 
 PUBLIC int ROMlib_carbon_call_register_vector(uint32_t address, uint32_t info, uint32_t trap_word, unsigned trap_slot,
@@ -8864,8 +8868,11 @@ PUBLIC int ROMlib_carbon_call_register_vector(uint32_t address, uint32_t info, u
     }
     else
         memcpy(arguments, call_frame->words, 6 * sizeof(uint32_t));
-    if (ppc_mixed_service(ctx, trap_word ? "CallOSTrapUniversalProc" : "CallUniversalProc", &registers, NULL) != 1 ||
-        ctx->error[0])
+    const void* original = trap_word ? osstuff[trap_word & 0xff].orig : toolstuff[(address - 0xe00) / 4].orig;
+    const bool original_trap = registers.gpr[3] && registers.gpr[3] == (uint32)(uintptr_t)original &&
+                               registers.gpr[3] != (uint32)(uintptr_t)toolstuff[0x9f].orig;
+    if (ppc_mixed_service(ctx, trap_word ? "CallOSTrapUniversalProc" : "CallUniversalProc", &registers, NULL,
+                          original_trap) != 1 || ctx->error[0])
         return ROMlib_carbon_report_failure("Carbon register trap invocation failed");
     *result = registers.gpr[3];
     return 1;
@@ -8879,7 +8886,7 @@ PUBLIC int ROMlib_carbon_invoke_pascal(uint32_t procedure, uint32_t info, const 
         return 0;
     if ((info & 15) != kPascalStackBased)
         return ROMlib_carbon_report_failure("Invalid Pascal UPP convention");
-    return ppc_carbon_pascal_call(ctx, procedure, info, 0, call_frame, result);
+    return ppc_carbon_pascal_call(ctx, procedure, info, 0, call_frame, result, false);
 }
 
 PUBLIC int ROMlib_carbon_invoke_mixed_upp(uint32_t procedure, uint32_t info, const ROMlib_carbon_ppc_frame* call_frame,
@@ -8895,7 +8902,7 @@ PUBLIC int ROMlib_carbon_invoke_mixed_upp(uint32_t procedure, uint32_t info, con
     ROMlib_ppc_registers registers = *ctx->native_caller;
     registers.gpr[3] = procedure;
     registers.gpr[4] = info;
-    if (ppc_mixed_service(ctx, "CallUniversalProc", &registers, call_frame) != 1 || ctx->error[0])
+    if (ppc_mixed_service(ctx, "CallUniversalProc", &registers, call_frame, false) != 1 || ctx->error[0])
         return ROMlib_carbon_report_failure("Carbon Mixed Mode callback invocation failed");
     *result = registers.gpr[3];
     return 1;

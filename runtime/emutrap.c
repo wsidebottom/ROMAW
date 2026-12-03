@@ -5,7 +5,8 @@
 
   Classes:   None.
 
-  Functions: CToPascalCall, PascalToCCall, ROMlib_CToPascalCall64, ROMlib_native_pascal_trap
+  Functions: CToPascalCall, PascalToCCall, ROMlib_CToPascalCall64, ROMlib_CToPascalTrapCall64,
+             ROMlib_call_68k_trap, ROMlib_native_pascal_trap
 
   Origin:    Existing repository source in executor/src/runtime; original attribution and provenance comments are
              preserved below.
@@ -269,7 +270,25 @@ int ROMlib_native_pascal_trap(const ptocblock_t* entry, uint32 proc_info, const 
     return 1;
 }
 
-PRIVATE intptr_t CToPascalCall_m68k(void* wheretogo, unsigned long long magic, va_list ap)
+/* The caller has checked that the live vector still names this installed C
+ * callback. Preserve the 68K return address and resume any guest tail call. */
+void ROMlib_call_68k_trap(syn68k_addr_t target, int original)
+{
+    callback_handler_t handler = NULL;
+    if (original && FETCH_INTERRUPT_STATUS() != INTERRUPT_STATUS_CHANGED)
+        handler = callback_function(target);
+    if (!handler) {
+        CALL_EMULATOR(target);
+        return;
+    }
+
+    PUSHADDR(MAGIC_EXIT_EMULATOR_ADDRESS);
+    const syn68k_addr_t next = handler(target, callback_argument(target));
+    if (next != MAGIC_EXIT_EMULATOR_ADDRESS)
+        interpret_code(hash_lookup_code_and_create_if_needed(next));
+}
+
+PRIVATE intptr_t CToPascalCall_m68k(void* wheretogo, unsigned long long magic, bool original, va_list ap)
 {
     intptr_t retval;
     ULONGINT ul;
@@ -318,7 +337,7 @@ PRIVATE intptr_t CToPascalCall_m68k(void* wheretogo, unsigned long long magic, v
         magic >>= 3;
     }
 
-    CALL_EMULATOR((syn68k_addr_t)US_TO_SYN68K(wheretogo));
+    ROMlib_call_68k_trap(US_TO_SYN68K(wheretogo), original);
 
     switch (retvaltype) {
     case 0:
@@ -346,7 +365,7 @@ PRIVATE intptr_t CToPascalCall_m68k(void* wheretogo, unsigned long long magic, v
     return retval;
 }
 
-PRIVATE intptr_t CToPascalCall_v(void* wheretogo, uint64 magic, va_list ap)
+PRIVATE intptr_t CToPascalCall_v(void* wheretogo, uint64 magic, bool original, va_list ap)
 {
 #if defined(CYGWIN32) && defined(SDL) && defined(SYN68K)
     intptr_t retval;
@@ -354,14 +373,23 @@ PRIVATE intptr_t CToPascalCall_v(void* wheretogo, uint64 magic, va_list ap)
     if (ROMlib_ppc_callback(wheretogo, magic, ap, &retval))
         return retval;
 #endif
-    return CToPascalCall_m68k(wheretogo, magic, ap);
+    return CToPascalCall_m68k(wheretogo, magic, original, ap);
 }
 
 PUBLIC intptr_t ROMlib_CToPascalCall64(void* wheretogo, uint64 magic, ...)
 {
     va_list ap;
     va_start(ap, magic);
-    intptr_t retval = CToPascalCall_v(wheretogo, magic, ap);
+    intptr_t retval = CToPascalCall_v(wheretogo, magic, false, ap);
+    va_end(ap);
+    return retval;
+}
+
+intptr_t ROMlib_CToPascalTrapCall64(void* wheretogo, uint64 magic, int original, ...)
+{
+    va_list ap;
+    va_start(ap, original);
+    intptr_t retval = CToPascalCall_v(wheretogo, magic, original, ap);
     va_end(ap);
     return retval;
 }
@@ -382,7 +410,7 @@ PUBLIC intptr_t CToPascalCall(void* wheretogo, unsigned long magic_in, ...)
         break;
     }
     va_start(ap, magic_in);
-    intptr_t retval = CToPascalCall_v(wheretogo, magic, ap);
+    intptr_t retval = CToPascalCall_v(wheretogo, magic, false, ap);
     va_end(ap);
     return retval;
 }
