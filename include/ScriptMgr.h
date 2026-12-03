@@ -156,7 +156,7 @@ typedef struct PACKED {
 } NumFormatStringRec;
 
 typedef union {
-    CHAR a[2];
+    char a[2];
     INTEGER b;
 } WideChar;
 
@@ -172,7 +172,7 @@ typedef struct PACKED {
     WideCharArr peMinus;
     WideCharArr peMinusPlus;
     WideCharArr altNumTable;
-    CHAR reserved[20];
+    char reserved[20];
 } NumberParts;
 
 typedef extended80 Extended80;

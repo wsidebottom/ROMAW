@@ -352,9 +352,9 @@ void check_structs(void)
     check(DateCacheRec, 512);
     check(LongDateRec, 28);
     check(NumFormatStringRec, 255);
-    check(WideChar, 4);
-    check(WideCharArr, 42);
-    check(NumberParts, 334);
+    check(WideChar, 2);
+    check(WideCharArr, 22);
+    check(NumberParts, 172);
     check(Extended80, 10);
     check(ToggleResults, 2);
     check(LongDateField, 1);
