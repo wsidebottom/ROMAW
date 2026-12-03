@@ -27,6 +27,7 @@
 #include "EventMgr.h"
 #include "NotifyMgr.h"
 #include "AppleEvents.h"
+#include "rsys/apple_events.h"
 #include "MemoryMgr.h"
 #include "ProcessMgr.h"
 #include "OSEvent.h"
@@ -207,7 +208,7 @@ static syn68k_addr_t gregs_browser_bookmark_window(syn68k_addr_t pc, void* unuse
 typedef struct ae_suspended_event {
     struct ae_suspended_event* next;
     AppleEvent event, reply;
-    bool dispatching, client_owned_reply;
+    bool dispatching, client_owned_reply, queue_reply;
 } ae_suspended_event;
 
 typedef struct {
@@ -273,26 +274,61 @@ static OSErr find_event_handler(AEEventClass event_class, AEEventID event_id, ui
     return status;
 }
 
+static OSErr post_self_apple_event(AppleEvent* event, AEEventClass event_class, AEEventID event_id, AESendMode mode);
+
+static OSErr post_apple_event_reply(AppleEvent* reply, OSErr status)
+{
+    if (status) {
+        int32 error_number = CL((int32)status);
+        const OSErr error = AEPutKeyPtr(reply, TICK("errn"), TICK("long"), (Ptr)&error_number, sizeof error_number);
+        if (error)
+            return error;
+    }
+    return post_self_apple_event(reply, CLC(kCoreEventClass), CLC(kAEAnswer), kAENoReply);
+}
+
+static OSErr create_apple_event_reply(AppleEvent* event, AEDesc* target, AppleEvent* reply)
+{
+    int16 return_id = CWC(-1);
+    int32 transaction_id = 0;
+    Size size;
+    const OSErr return_status = AEGetAttributePtr(event, keyReturnIDAttr, TICK("shor"), NULL, (Ptr)&return_id,
+                                                  sizeof return_id, &size);
+    if (return_status && return_status != errAEDescNotFound)
+        return return_status;
+    const OSErr transaction_status =
+        AEGetAttributePtr(event, keyTransactionIDAttr, TICK("long"), NULL, (Ptr)&transaction_id,
+                          sizeof transaction_id, &size);
+    if (transaction_status && transaction_status != errAEDescNotFound)
+        return transaction_status;
+    return AECreateAppleEvent(kCoreEventClass, kAEAnswer, target, CW(return_id), CL(transaction_id), reply);
+}
+
 static OSErr invoke_event_handler(AppleEvent* event, AppleEvent* reply, ProcPtr handler, int32 refcon, bool dispose,
-                                  bool client_owned_reply, ae_reply_timer* timer)
+                                  bool client_owned_reply, bool queue_reply, ae_reply_timer* timer)
 {
     ae_dispatch_scope* previous = active_dispatch;
     ae_dispatch_scope scope = {.event = event, .reply = reply, .timer = timer};
     active_dispatch = &scope;
-    const OSErr status = CToPascalCall(handler, CTOP_EventHandlerTemplate, event, reply, refcon);
+    OSErr status = CToPascalCall(handler, CTOP_EventHandlerTemplate, event, reply, refcon);
     active_dispatch = previous;
     if (scope.suspended) {
         scope.suspended->event = *event;
         scope.suspended->reply = *reply;
         scope.suspended->dispatching = false;
         scope.suspended->client_owned_reply = client_owned_reply;
+        scope.suspended->queue_reply = queue_reply;
         if (client_owned_reply)
             return errAETimeout;
     }
-    else if (dispose) {
-        if (!client_owned_reply)
-            AEDisposeDesc(reply);
-        AEDisposeDesc(event);
+    else {
+        if (queue_reply)
+            status = post_apple_event_reply(reply, status);
+        if (dispose) {
+            if (!client_owned_reply)
+                AEDisposeDesc(reply);
+            AEDisposeDesc(event);
+        }
     }
     return status;
 }
@@ -387,31 +423,38 @@ P1(PUBLIC pascal trap, OSErr, AEProcessAppleEvent, EventRecord*, evtrec)
     }
 #endif
 
-    err = find_event_handler(event_class, event_id, 0, &hdlr, &refcon);
-    if (err != noErr) {
+    int32 interaction = 0;
+    const OSErr interaction_status = AEGetAttributePtr(evt, keyInteractLevelAttr, TICK("long"), NULL,
+                                                      (Ptr)&interaction, sizeof interaction, &dummy_size);
+    const bool queue_reply = !interaction_status && (CL(interaction) & _kAEReplyMask) == kAEQueueReply;
+    const OSErr handler_status = find_event_handler(event_class, event_id, 0, &hdlr, &refcon);
+    if (handler_status && !queue_reply) {
+        AEDisposeDesc(evt);
+        AE_RETURN_ERROR(handler_status);
+    }
+
+    _Alignas(16) AppleEvent reply = {CLC(typeNull), {0}};
+    AEDesc target = {CLC(typeNull), {0}};
+    ProcessSerialNumber psn;
+    err = GetCurrentProcess(&psn);
+    if (!err)
+        err = AECreateDesc(typeProcessSerialNumber, (Ptr)&psn, sizeof psn, &target);
+    if (!err) {
+        err = create_apple_event_reply(evt, &target, &reply);
+        AEDisposeDesc(&target);
+    }
+    if (err) {
         AEDisposeDesc(evt);
         AE_RETURN_ERROR(err);
     }
-    refcon = CL(refcon);
 
-    {
-        AppleEvent* reply = alloca(sizeof *reply);
-        AEDesc* target = alloca(sizeof *target);
-        ProcessSerialNumber psn;
-
-        err = GetCurrentProcess(&psn);
-        if (!err)
-            err = AECreateDesc(typeProcessSerialNumber, (Ptr)&psn, sizeof psn, target);
-        if (!err) {
-            err = AECreateAppleEvent(kCoreEventClass, kAEAnswer, target, -1, -1, reply);
-            AEDisposeDesc(target);
-        }
-        if (err) {
-            AEDisposeDesc(evt);
-            AE_RETURN_ERROR(err);
-        }
-        retval = invoke_event_handler(evt, reply, HIDDEN_NATIVE(hdlr), refcon, true, false, NULL);
+    if (handler_status) {
+        retval = post_apple_event_reply(&reply, handler_status);
+        AEDisposeDesc(&reply);
+        AEDisposeDesc(evt);
     }
+    else
+        retval = invoke_event_handler(evt, &reply, HIDDEN_NATIVE(hdlr), CL(refcon), true, false, queue_reply, NULL);
     AE_RETURN_ERROR(retval);
 }
 
@@ -466,7 +509,7 @@ static OSErr dispatch_self_reply(AppleEvent* event, AppleEvent* reply, AEDesc* t
     if (!status)
         status = AEPutAttributePtr(&delivered, keyInteractLevelAttr, TICK("long"), (Ptr)&interaction, sizeof interaction);
     if (!status)
-        status = AECreateAppleEvent(kCoreEventClass, kAEAnswer, target, -1, -1, reply);
+        status = create_apple_event_reply(event, target, reply);
     if (status) {
         AEDisposeDesc(&delivered);
         return status;
@@ -474,7 +517,7 @@ static OSErr dispatch_self_reply(AppleEvent* event, AppleEvent* reply, AEDesc* t
 
     ae_reply_timer timer = {.started = (uint32)TickCount(),
                             .duration = timeout == -2 ? UINT32_MAX : timeout == -1 ? 3600 : (uint32)timeout};
-    status = invoke_event_handler(&delivered, reply, HIDDEN_NATIVE(handler), CL(refcon), true, true, &timer);
+    status = invoke_event_handler(&delivered, reply, HIDDEN_NATIVE(handler), CL(refcon), true, true, false, &timer);
     if (status == errAETimeout)
         return status;
     if (timer.duration != UINT32_MAX && (uint32)TickCount() - timer.started >= timer.duration) {
@@ -535,7 +578,7 @@ P7(PUBLIC pascal trap, OSErr, AESend, AppleEvent*, evt, AppleEvent*, reply, AESe
         if (same_process_p) {
             /* we are sending the AppleEvent to ourselves */
 
-            if ((send_mode & _kAEReplyMask) == kAEWaitReply || (send_mode & _kAEReplyMask) == kAEQueueReply) {
+            if ((send_mode & _kAEReplyMask) == kAEWaitReply) {
                 err = AECreateDesc(typeProcessSerialNumber, (Ptr)current_psn, sizeof *current_psn, target);
                 if (!err) {
                     err = dispatch_self_reply(evt, reply, target, event_class, event_id, send_mode, timeout);
@@ -544,6 +587,12 @@ P7(PUBLIC pascal trap, OSErr, AESend, AppleEvent*, evt, AppleEvent*, reply, AESe
                 AE_RETURN_ERROR(err);
             }
 
+            if ((send_mode & _kAEReplyMask) == kAEQueueReply && reply) {
+                if (reply == evt)
+                    AE_RETURN_ERROR(paramErr);
+                DESC_TYPE_X(reply) = CLC(typeNull);
+                FIELD_ASSIGN_RAW(DESC_DATA_X(reply), 0);
+            }
             AE_RETURN_ERROR(post_self_apple_event(evt, event_class, event_id, send_mode));
         }
         else {
@@ -626,13 +675,19 @@ P4(PUBLIC pascal trap, OSErr, AEResumeTheCurrentEvent, AppleEvent*, evt, AppleEv
         manual_event = NULL;
     _Alignas(16) AppleEvent event = state->event, response = state->reply;
     const bool client_owned_reply = state->client_owned_reply;
+    const bool queue_reply = state->queue_reply;
     free(state);
     if (dispatcher && !status)
-        status = invoke_event_handler(&event, &response, dispatcher, refcon, dispose, client_owned_reply, NULL);
-    else if (dispose) {
-        if (!client_owned_reply)
-            AEDisposeDesc(&response);
-        AEDisposeDesc(&event);
+        status = invoke_event_handler(&event, &response, dispatcher, refcon, dispose, client_owned_reply,
+                                      queue_reply, NULL);
+    else {
+        if (queue_reply)
+            status = post_apple_event_reply(&response, status);
+        if (dispose) {
+            if (!client_owned_reply)
+                AEDisposeDesc(&response);
+            AEDisposeDesc(&event);
+        }
     }
     AE_RETURN_ERROR(status);
 }
@@ -665,20 +720,19 @@ P1(PUBLIC pascal trap, OSErr, AESetTheCurrentEvent, AppleEvent*, evt)
     AE_RETURN_ERROR(noErr);
 }
 
-/* array spew */
+/* Descriptor array access */
 
 P7(PUBLIC pascal trap, OSErr, AEGetArray, AEDescList*, list, AEArrayType, array_type, AEArrayDataPointer, array_ptr,
    Size, max_size, DescType*, return_item_type, Size*, return_item_size, int32*, return_item_count)
 {
-    warning_unimplemented(NULL_STRING);
-    AE_RETURN_ERROR(noErr);
+    AE_RETURN_ERROR(ROMlib_AEGetArrayNative(list, array_type, array_ptr, max_size, return_item_type,
+                                           return_item_size, return_item_count));
 }
 
 P6(PUBLIC pascal trap, OSErr, AEPutArray, AEDescList*, list, AEArrayType, type, AEArrayDataPointer, array_data,
    DescType, item_type, Size, item_size, int32, item_count)
 {
-    warning_unimplemented(NULL_STRING);
-    AE_RETURN_ERROR(noErr);
+    AE_RETURN_ERROR(ROMlib_AEPutArrayNative(list, type, array_data, item_type, item_size, item_count));
 }
 
 /* user interaction settings */
@@ -767,6 +821,9 @@ P5(PUBLIC pascal trap, OSErr, AECoercePtr, DescType, data_type, Ptr, data, Size,
     Boolean is_desc_hdlr_p;
     OSErr err;
 
+    if (!desc_out || data_size < 0 || (data_size && !data))
+        AE_RETURN_ERROR(paramErr);
+
     if (data_type == typeAlias && result_type == typeFSS) {
         AEDesc source = {0};
         err = C_AECreateDesc(data_type, data, data_size, &source);
@@ -777,16 +834,20 @@ P5(PUBLIC pascal trap, OSErr, AECoercePtr, DescType, data_type, Ptr, data, Size,
         AE_RETURN_ERROR(err);
     }
 
-    if (result_type == typeWildCard || result_type == data_type) {
-        AECreateDesc(data_type, data, data_size, desc_out);
-        AE_RETURN_ERROR(noErr);
-    }
+    if (result_type == typeWildCard || result_type == data_type)
+        AE_RETURN_ERROR(AECreateDesc(data_type, data, data_size, desc_out));
 
     err = AEGetCoercionHandler(data_type, result_type, &coercion_hdlr, &refcon, &is_desc_hdlr_p, FALSE);
     if (err != noErr) {
         err = AEGetCoercionHandler(data_type, result_type, &coercion_hdlr, &refcon, &is_desc_hdlr_p, TRUE);
-        if (err != noErr)
-            AE_RETURN_ERROR(errAECoercionFail);
+        if (err != noErr) {
+            err = ROMlib_AECoerceBuiltin(data_type, data, data_size, result_type, desc_out);
+            if (err) {
+                DESC_TYPE_X(desc_out) = CLC(typeNull);
+                FIELD_ASSIGN_RAW(DESC_DATA_X(desc_out), 0);
+            }
+            AE_RETURN_ERROR(err);
+        }
     }
 
     /* swap things to a normal state */
@@ -939,6 +1000,8 @@ P3(PUBLIC pascal trap, OSErr, AECoerceDesc, AEDesc*, desc, DescType, result_type
     DescType desc_type;
     OSErr err;
 
+    if (!desc || !desc_out)
+        AE_RETURN_ERROR(paramErr);
     desc_type = DESC_TYPE(desc);
 
     if (desc_type == TICK("aevt") && result_type == TICK("appa")) {
@@ -946,10 +1009,8 @@ P3(PUBLIC pascal trap, OSErr, AECoerceDesc, AEDesc*, desc, DescType, result_type
         AE_RETURN_ERROR(err);
     }
 
-    if (result_type == typeWildCard || result_type == desc_type) {
-        AEDuplicateDesc(desc, desc_out);
-        AE_RETURN_ERROR(noErr);
-    }
+    if (result_type == typeWildCard || result_type == desc_type)
+        AE_RETURN_ERROR(AEDuplicateDesc(desc, desc_out));
 
     err = AEGetCoercionHandler(desc_type, result_type, &coercion_hdlr, &refcon, &is_desc_hdlr_p, FALSE);
     if (err != noErr) {
@@ -964,6 +1025,19 @@ P3(PUBLIC pascal trap, OSErr, AECoerceDesc, AEDesc*, desc, DescType, result_type
                 if (err == noErr)
                     AE_RETURN_ERROR(noErr);
             }
+            const Handle data_handle = DESC_DATA(desc);
+            const Size size = data_handle ? GetHandleSize(data_handle) : 0;
+            if (size < 0)
+                goto fail;
+            if (data_handle) {
+                LOCK_HANDLE_EXCURSION_1(data_handle, {
+                    err = ROMlib_AECoerceBuiltin(desc_type, STARH(data_handle), size, result_type, desc_out);
+                });
+            }
+            else
+                err = ROMlib_AECoerceBuiltin(desc_type, NULL, 0, result_type, desc_out);
+            if (err != errAECoercionFail)
+                AE_RETURN_ERROR(err);
             goto fail;
         }
     }

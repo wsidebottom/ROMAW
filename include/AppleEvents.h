@@ -235,6 +235,7 @@ extern boolean_t application_accepts_open_app_aevt_p;
 
 #define errAECoercionFail (-1700)
 #define errAEDescNotFound (-1701)
+#define errAECorruptData (-1702)
 #define errAEWrongDataType (-1703)
 #define errAENotAEDesc (-1704)
 
@@ -262,6 +263,8 @@ extern boolean_t application_accepts_open_app_aevt_p;
 #define typeWildCard (T('*', '*', '*', '*'))
 #define typeAlias (T('a', 'l', 'i', 's'))
 
+#define keyReturnIDAttr (T('r', 't', 'i', 'd'))
+#define keyTransactionIDAttr (T('t', 'r', 'a', 'n'))
 #define keyAddressAttr (T('a', 'd', 'd', 'r'))
 #define keyEventClassAttr (T('e', 'v', 'c', 'l'))
 #define keyEventIDAttr (T('e', 'v', 'i', 'd'))

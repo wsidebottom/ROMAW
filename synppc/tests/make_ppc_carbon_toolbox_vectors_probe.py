@@ -3562,7 +3562,7 @@ def dictionary_field_operations(probe):
 def apple_event_operations(probe):
     p = probe.p
     ptr, slot = probe.ptr, probe.slot
-    text = probe.raw(b"data")
+    text = probe.far_raw(b"data")
     event_class, event_id = 0x54455354, 0x4652414D  # TEST/FRAM
     text_type, wildcard, key = 0x54455854, 0x2A2A2A2A, 0x74657874  # TEXT/****/text
 
@@ -3572,8 +3572,16 @@ def apple_event_operations(probe):
 
     descriptor, listing, target, event = (ptr(offset) for offset in (0x1E80, 0x1E88, 0x1E90, 0x1E98))
     output, length, dtype, keyword = (ptr(offset) for offset in (0x1EA0, 0x1EA8, 0x1EAC, 0x1EB0))
+    scalar = probe.far_raw(struct.pack(">h", -12))
+    call("AECoercePtr", [0x73686F72, scalar, 2, 0x6C6F6E67, target])
+    call("AEGetDescData", [target, output, 4])
+    p.emit(0x807E1EA0)
+    p.expect(-12, "Apple Event integer coercion preserves the sign")
+    call("AECoerceDesc", [target, 0x6D61676E, descriptor], -1700)
+    call("AEDisposeDesc", [target])
+
     call("AECreateDesc", [text_type, text, 4, descriptor])
-    _, flat = probe.raw(bytes(64))
+    _, flat = probe.raw(bytes(44))
     flattened, decoded, actual = ptr(flat), ptr(flat + 32), ptr(flat + 40)
     for side in (1, 0):
         probe.call("AESizeOfFlattenedDesc", [descriptor], side)
@@ -3640,7 +3648,7 @@ def apple_event_operations(probe):
     p.expect(text_type, "AEGetNthPtr writes the type in guest byte order")
     p.emit(0x807E1EA8)
     p.expect(4, "AEGetNthPtr writes the eighth argument")
-    tail = probe.raw(b"last")
+    tail = probe.far_raw(b"last")
     call("AEPutPtr", [listing, 0, text_type, tail, 4])
     call("AEDeleteItem", [listing, 1])
     call("AECountItems", [listing, length])
@@ -3651,7 +3659,23 @@ def apple_event_operations(probe):
     p.expect(0x6C617374, "AEDeleteItem preserves the following descriptor")
     call("AEDeleteItem", [listing, 2], -1719)
 
-    psn = probe.raw(struct.pack(">II", 0, 2))  # kCurrentProcess
+    addressed = probe.far_raw(struct.pack(">II", 0x10203040, 2))
+    call("AECreateDesc", [0x70736E20, addressed, 8, target])
+    call("AECreateAppleEvent", [event_class, event_id, target, 23, 0x12345678, event])
+    call("AEGetAttributeDesc", [event, 0x72746964, wildcard, decoded])
+    call("AEGetDescData", [decoded, output, 2])
+    p.emit(0xA07E1EA0)
+    p.expect(23, "the event retains its explicit return ID")
+    call("AEDisposeDesc", [decoded])
+    call("AEGetAttributeDesc", [event, 0x7472616E, wildcard, decoded])
+    call("AEGetDescData", [decoded, output, 4])
+    p.emit(0x807E1EA0)
+    p.expect(0x12345678, "the event retains its transaction ID after a nonzero target PSN")
+    call("AEDisposeDesc", [decoded])
+    call("AEDisposeDesc", [event])
+    call("AEDisposeDesc", [target])
+
+    psn = probe.far_raw(struct.pack(">II", 0, 2))  # kCurrentProcess
     call("AECreateDesc", [0x70736E20, psn, 8, target])
     call("AECreateAppleEvent", [event_class, event_id, target, -1, 0, event])
     call("AEPutParamDesc", [event, key, descriptor])
@@ -3712,15 +3736,13 @@ def apple_event_operations(probe):
     p.emit(0x807E1EC8)
     p.expect(0x1234ABCD, "AEGetEventHandler returns the registered reference value")
 
-    for reply_mode in (2, 3):
-        call("AESend", [event, saved_reply, reply_mode, 0, -1, 0, 0])
-        p.emit(0x807E1EE8)
-        p.expect(0, "the handler can reset its active reply timer")
-        call("AEResetTimer", [saved_reply], -1709)
-        call("AEDisposeDesc", [saved_reply])
+    call("AESend", [event, saved_reply, 3, 0, -1, 0, 0])
+    p.emit(0x807E1EE8)
+    p.expect(0, "the handler can reset its active reply timer")
+    call("AEResetTimer", [saved_reply], -1709)
+    call("AEDisposeDesc", [saved_reply])
 
-    def post_and_dispatch(mode):
-        call("AESend", [event, 0, mode | 1, 0, -1, 0, 0])  # kAENoReply to self
+    def dispatch_next_apple_event(expected):
         # Earlier Appearance checks can leave preference-change broadcasts in
         # the same queue as the launch event and the synthetic self-send.
         p.emit(0x38000001, 0x901E1EE0, 0x901E1EE4)
@@ -3737,7 +3759,23 @@ def apple_event_operations(probe):
         p.code[queue_empty] = 0x41820000 | (len(p.code) - queue_empty) * 4
         p.code[dispatched] = 0x40820000 | (len(p.code) - dispatched) * 4
         p.emit(0x807E1EE0)
-        p.expect(0x1234ABCD, "AEProcessAppleEvent dispatches the event posted by AESend")
+        p.expect(expected, "AEProcessAppleEvent dispatches the event posted by AESend")
+
+    def post_and_dispatch(mode):
+        call("AESend", [event, 0, mode | 1, 0, -1, 0, 0])  # kAENoReply to self
+        dispatch_next_apple_event(0x1234ABCD)
+
+    answer_class, answer_id = 0x61657674, 0x616E7372  # aevt/ansr
+    call("AEInstallEventHandler", [answer_class, answer_id, slot(0x1EC0), 0x87654321, 0])
+    p.emit(0x38000001, 0x901E1EE0)
+    call("AESend", [event, saved_reply, 2, 0, -1, 0, 0])
+    p.emit(0x807E1EE0)
+    p.expect(1, "queue-reply mode does not dispatch inline")
+    p.emit(0x807E0000 | (saved + 8))
+    p.expect(0x6E756C6C, "queue-reply mode leaves the synchronous output null")
+    dispatch_next_apple_event(0x1234ABCD)
+    dispatch_next_apple_event(0x87654321)
+    call("AERemoveEventHandler", [answer_class, answer_id, slot(0x1EC0), 0])
 
     for mode, status in ((0x10, -1713), (0x20, 0), (0, 0)):
         post_and_dispatch(mode)

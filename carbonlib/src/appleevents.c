@@ -8,6 +8,7 @@
   Functions: ROMlib_carbon_AECheckIsRecord, ROMlib_carbon_AEFlattenDesc, ROMlib_carbon_AESizeOfFlattenedDesc,
              ROMlib_carbon_AEUnflattenDesc, ROMlib_carbon_ae_stream, ROMlib_carbon_ae_build,
              ROMlib_carbon_AEPrintDescToHandle, ROMlib_carbon_AEGetArray, ROMlib_carbon_AEPutArray,
+             ROMlib_AEGetArrayNative, ROMlib_AEPutArrayNative,
              ROMlib_carbon_get_desc_data, ROMlib_carbon_get_desc_data_size,
              ROMlib_carbon_replace_desc_data, ROMlib_carbon_CreateCompDescriptor, ROMlib_carbon_CreateLogicalDescriptor,
              ROMlib_carbon_DCMCreateFieldInfoRecord, ROMlib_carbon_DCMGetFieldTagAndType,
@@ -1220,14 +1221,11 @@ static int printer_event(struct descriptor_printer* output, const Byte* data, si
                        target_size, depth + 1))
         return 0;
     if (attributes) {
-        /* The classic Attribute Manager locates its first inline key with this
-           field, including when the address descriptor contains a process ID. */
-        const size_t attribute_header = offsetof(ae_header_t, target) + sizeof(inline_key_desc_t);
-        if (param_start > length || length < attribute_header + 8)
+        const size_t start = target_start + target_size + 8;
+        if (start > length || param_start > length + 2)
             return 0;
-        const uint64 start = (uint64)attribute_header + 8 + descriptor_word(data + attribute_header - 4);
-        if (start > param_start ||
-            !printer_items(output, data + start, param_start - start, attributes, "&", TRUE, depth))
+        const size_t end = MIN(param_start, length);
+        if (start > end || !printer_items(output, data + start, end - start, attributes, "&", TRUE, depth))
             return 0;
     }
     return printer_literal(output, "}");
@@ -1411,24 +1409,24 @@ static int apple_event_array_fallback(const char* name, ROMlib_carbon_ppc_frame*
     return descriptor_result(call, errAEWrongDataType);
 }
 
-int ROMlib_carbon_AEGetArray(ROMlib_carbon_ppc_frame* call)
+static OSErr get_apple_event_array(const uint32* words, Boolean* foreign)
 {
-    uint32 count_address;
-    if (!ROMlib_carbon_frame_word(call, 6, &count_address))
-        return 0;
-    const uint32* words = call->words;
+    const uint32 count_address = words[6];
+    *foreign = FALSE;
     const AEArrayType representation = words[1];
     const int32 capacity = words[3];
     const AEDescList* list = words[0] ? ROMlib_carbon_try_guest_memory(words[0], sizeof *list, 0) : NULL;
     if (!list || capacity < 0 || representation > kAEKeyDescArray)
-        return descriptor_result(call, paramErr);
+        return paramErr;
     if (DESC_TYPE(list) != typeAEList && DESC_TYPE(list) != typeAERecord)
-        return descriptor_result(call, errAEWrongDataType);
+        return errAEWrongDataType;
     struct apple_event_array array;
-    if (!apple_event_array_view(list, &array))
-        return apple_event_array_fallback("AEGetArray", call);
+    if (!apple_event_array_view(list, &array)) {
+        *foreign = TRUE;
+        return errAEWrongDataType;
+    }
     if (representation == kAEKeyDescArray && !array.keyed)
-        return descriptor_result(call, errAEWrongDataType);
+        return errAEWrongDataType;
     const Boolean raw = representation <= kAEPackedArray;
     const Boolean uniform_type = representation <= kAEHandleArray;
     struct apple_event_array scan = array;
@@ -1436,14 +1434,14 @@ int ROMlib_carbon_AEGetArray(ROMlib_carbon_ppc_frame* call)
     for (uint32 i = 0; i < array.count; ++i) {
         struct apple_event_array_item item;
         if (!apple_event_array_next(&scan, &item))
-            return descriptor_result(call, errAEWrongDataType);
+            return errAEWrongDataType;
         if (!i)
             first = item;
         if ((uniform_type && item.type != first.type) || (raw && item.size != first.size))
-            return descriptor_result(call, errAEWrongDataType);
+            return errAEWrongDataType;
     }
     if (scan.remaining)
-        return descriptor_result(call, errAEWrongDataType);
+        return errAEWrongDataType;
     const size_t stride = apple_event_array_stride(representation, first.size);
     const uint32 count = stride && (size_t)capacity / stride < array.count ? (size_t)capacity / stride : array.count;
     const size_t extent = count * stride;
@@ -1453,7 +1451,7 @@ int ROMlib_carbon_AEGetArray(ROMlib_carbon_ppc_frame* call)
     Byte* data = extent && words[2] ? ROMlib_carbon_try_guest_memory(words[2], extent, 1) : NULL;
     if ((uniform_type && words[4] && !type_out) || (raw && words[5] && !size_out) || (count_address && !count_out) ||
         (extent && !data))
-        return descriptor_result(call, paramErr);
+        return paramErr;
 
     const Handle source = DESC_DATA(list);
     const SignedByte state = HGetState(source);
@@ -1500,14 +1498,35 @@ int ROMlib_carbon_AEGetArray(ROMlib_carbon_ppc_frame* call)
         }
     }
     if (status)
-        return descriptor_result(call, status);
+        return status;
     if (type_out)
         apple_event_array_word(type_out, array.count ? first.type : typeNull);
     if (size_out)
         apple_event_array_word(size_out, first.size);
     if (count_out)
         apple_event_array_word(count_out, count);
-    return descriptor_result(call, noErr);
+    return noErr;
+}
+
+int ROMlib_carbon_AEGetArray(ROMlib_carbon_ppc_frame* call)
+{
+    uint32 words[7];
+    for (unsigned index = 0; index < NELEM(words); ++index)
+        if (!ROMlib_carbon_frame_word(call, index, &words[index]))
+            return 0;
+    Boolean foreign;
+    const OSErr status = get_apple_event_array(words, &foreign);
+    return foreign ? apple_event_array_fallback("AEGetArray", call) : descriptor_result(call, status);
+}
+
+OSErr ROMlib_AEGetArrayNative(AEDescList* list, AEArrayType representation, AEArrayDataPointer data, Size capacity,
+                              DescType* type_out, Size* size_out, int32* count_out)
+{
+    const uint32 args[] = {
+        US_TO_SYN68K_CHECK0(list), representation, US_TO_SYN68K_CHECK0(data), (uint32)capacity,
+        US_TO_SYN68K_CHECK0(type_out), US_TO_SYN68K_CHECK0(size_out), US_TO_SYN68K_CHECK0(count_out)};
+    Boolean foreign;
+    return get_apple_event_array(args, &foreign);
 }
 
 static OSErr apple_event_put_item(const Byte* input, AEArrayType representation, DescType type, uint32 size,
@@ -1542,47 +1561,49 @@ static OSErr apple_event_put_item(const Byte* input, AEArrayType representation,
     return noErr;
 }
 
-int ROMlib_carbon_AEPutArray(ROMlib_carbon_ppc_frame* call)
+static OSErr put_apple_event_array(const uint32* words, Boolean* foreign)
 {
-    const uint32* words = call->words;
+    *foreign = FALSE;
     AEDescList* list = words[0] ? ROMlib_carbon_try_guest_memory(words[0], sizeof *list, 1) : NULL;
     const AEArrayType representation = words[1];
     const int32 count = words[5];
     const int32 size = words[4];
     if (!list || count < 0 || representation > kAEKeyDescArray || (representation <= kAEPackedArray && size < 0))
-        return descriptor_result(call, paramErr);
+        return paramErr;
     if (DESC_TYPE(list) != typeAEList && DESC_TYPE(list) != typeAERecord)
-        return descriptor_result(call, errAEWrongDataType);
+        return errAEWrongDataType;
     struct apple_event_array existing;
-    if (!apple_event_array_view(list, &existing))
-        return apple_event_array_fallback("AEPutArray", call);
+    if (!apple_event_array_view(list, &existing)) {
+        *foreign = TRUE;
+        return errAEWrongDataType;
+    }
     if (representation == kAEKeyDescArray && !existing.keyed)
-        return descriptor_result(call, errAEWrongDataType);
+        return errAEWrongDataType;
 
     const size_t stride = apple_event_array_stride(representation, size);
     const uint64 extent = (uint64)stride * count;
     if (extent > INT32_MAX)
-        return descriptor_result(call, paramErr);
+        return paramErr;
     const Byte* data = extent && words[2] ? ROMlib_carbon_try_guest_memory(words[2], extent, 0) : NULL;
     if (extent && !data)
-        return descriptor_result(call, paramErr);
+        return paramErr;
     const size_t header = existing.keyed ? sizeof(inline_key_desc_t) : sizeof(inline_desc_t);
     uint64 total = sizeof(list_header_t) + (uint64)count * header;
     if (total > INT32_MAX)
-        return descriptor_result(call, memFullErr);
+        return memFullErr;
     for (int32 i = 0; i < count; ++i) {
         struct apple_event_array_item item;
         const OSErr status =
             apple_event_put_item(data ? data + i * stride : NULL, representation, words[3], size, &item);
         if (status)
-            return descriptor_result(call, status);
+            return status;
         total += item.size;
         if (total > INT32_MAX)
-            return descriptor_result(call, memFullErr);
+            return memFullErr;
     }
     const Handle replacement = NewHandleClear(total);
     if (!replacement)
-        return descriptor_result(call, memFullErr);
+        return memFullErr;
     Byte* cursor = (Byte*)STARH(replacement);
     apple_event_array_word(cursor + offsetof(list_header_t, param_offset), sizeof(list_header_t));
     apple_event_array_word(cursor + offsetof(list_header_t, attribute_count), DESC_TYPE(list));
@@ -1594,7 +1615,7 @@ int ROMlib_carbon_AEPutArray(ROMlib_carbon_ppc_frame* call)
             apple_event_put_item(data ? data + i * stride : NULL, representation, words[3], size, &item);
         if (status) {
             DisposHandle(replacement);
-            return descriptor_result(call, status);
+            return status;
         }
         if (existing.keyed)
             apple_event_array_word(cursor, item.keyword);
@@ -1606,7 +1627,23 @@ int ROMlib_carbon_AEPutArray(ROMlib_carbon_ppc_frame* call)
     }
     DisposHandle(DESC_DATA(list));
     FIELD_ASSIGN_RAW(DESC_DATA_X(list), RM(replacement));
-    return descriptor_result(call, noErr);
+    return noErr;
+}
+
+int ROMlib_carbon_AEPutArray(ROMlib_carbon_ppc_frame* call)
+{
+    Boolean foreign;
+    const OSErr status = put_apple_event_array(call->words, &foreign);
+    return foreign ? apple_event_array_fallback("AEPutArray", call) : descriptor_result(call, status);
+}
+
+OSErr ROMlib_AEPutArrayNative(AEDescList* list, AEArrayType representation, AEArrayDataPointer data,
+                              DescType type, Size size, int32 count)
+{
+    const uint32 args[] = {US_TO_SYN68K_CHECK0(list), representation, US_TO_SYN68K_CHECK0(data), type,
+                           (uint32)size, (uint32)count};
+    Boolean foreign;
+    return put_apple_event_array(args, &foreign);
 }
 
 /* Dictionary Manager field information is an AERecord. These services share

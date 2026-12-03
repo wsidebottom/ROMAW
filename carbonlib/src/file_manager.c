@@ -17,6 +17,8 @@
 ===================================================================+*/
 
 #include "file_manager.h"
+#include "cf_batch.h"
+#include "rsys/emustubs.h"
 #include "rsys/hfs.h"
 #include <string.h>
 
@@ -28,6 +30,12 @@ _Static_assert(sizeof(FIDParam) == 58 && offsetof(FIDParam, ioFileID) == 54, "HF
 
 int ROMlib_carbon_file_trap(uint16_t trap_word, int selector, uint32_t address, uint32_t* result)
 {
+    const uint32_t vector_address = 0x400 + 4 * (trap_word & 0xff);
+    uint32_t vector;
+    if (cfp_get(vector_address, &vector) &&
+        ROMlib_native_file_dispatch(trap_word, selector, address, vector, result))
+        return 1;
+
     ROMlib_carbon_ppc_frame arguments = {0};
     unsigned trap_slot = 0;
     uint32_t proc_info = 0x133822; /* D1 is the trap word, A0 is the parameter block. */
@@ -37,7 +45,7 @@ int ROMlib_carbon_file_trap(uint16_t trap_word, int selector, uint32_t address, 
         proc_info = 0x2671822; /* Add the HFSDispatch selector in D0. */
     }
     arguments.words[trap_slot] = address;
-    return ROMlib_carbon_call_register_vector(0x400 + 4 * (trap_word & 0xff), proc_info, trap_word, trap_slot,
+    return ROMlib_carbon_call_register_vector(vector_address, proc_info, trap_word, trap_slot,
                                               &arguments, result);
 }
 
@@ -47,29 +55,80 @@ static int result_error(ROMlib_carbon_ppc_frame* call_frame, int16_t error)
     return 1;
 }
 
-int ROMlib_carbon_PBWaitIOComplete(ROMlib_carbon_ppc_frame* call_frame)
+static int read_file_result(uint32_t address, int16_t* result)
 {
-    const uint32_t address = call_frame->words[0];
-    if (!address)
-        return result_error(call_frame, paramErr);
-
-    const size_t result_offset = offsetof(ioParam, ioResult);
-    if (address > UINT32_MAX - result_offset)
-        return result_error(call_frame, paramErr);
-    const void* field = ROMlib_carbon_guest_memory(address + result_offset, sizeof(INTEGER), 0);
+    const size_t offset = offsetof(ioParam, ioResult);
+    const void* field = ROMlib_carbon_guest_memory(address + offset, sizeof(INTEGER), 0);
     if (!field)
         return 0;
     INTEGER encoded;
     memcpy(&encoded, field, sizeof encoded);
-    const int16_t result = CW(encoded);
-    if (result != 1 || !call_frame->words[1])
+    *result = CW(encoded);
+    return 1;
+}
+
+static int file_uptime(const ROMlib_carbon_reference* ref, uint32_t time[2])
+{
+    const uint32_t address = US_TO_SYN68K(time);
+    return cfp_private(ref, 0xb5970, &address, 1, NULL);
+}
+
+static uint64_t file_absolute_time(const uint32_t time[2])
+{
+    return ((uint64_t)CL(time[0]) << 32) | CL(time[1]);
+}
+
+int ROMlib_carbon_PBWaitIOComplete(ROMlib_carbon_ppc_frame* call_frame)
+{
+    const uint32_t address = call_frame->words[0], duration = call_frame->words[1];
+    if (!address || address > UINT32_MAX - offsetof(ioParam, ioResult))
+        return result_error(call_frame, paramErr);
+    int16_t result;
+    if (!read_file_result(address, &result))
+        return 0;
+    if (result != 1 || !duration)
         return result_error(call_frame, result);
 
-    /* A patched driver can leave operations pending. Let CarbonLib perform
-       the timed wait and service any cooperative guest driver hooks. */
-    ROMlib_carbon_reference original;
-    return ROMlib_carbon_reference_function("CarbonLib", "PBWaitIOComplete", &original) &&
-           ROMlib_carbon_invoke_frame(original.function, call_frame);
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_reference_function("CarbonLib", "PBWaitIOComplete", &ref))
+        return 0;
+    if (ref.code_offset != 0xa9e24 || ref.code_size != 0xb8fb4 || !ref.toc || ref.toc_offset != 0x2f78 ||
+        ref.toc_size != 0x10f0c)
+        return ROMlib_carbon_invoke_frame(ref.function, call_frame);
+    if (!cfp_toc(&ref, (uint32_t)-0x2b30))
+        return result_error(call_frame, result);
+
+    _Alignas(8) uint32_t now[2] = {0}, deadline[2] = {0};
+    if (!file_uptime(&ref, now))
+        return 0;
+    const uint32_t limit = US_TO_SYN68K(deadline);
+    const uint32_t add[] = {limit, duration, CL(now[0]), CL(now[1])};
+    if (!cfp_private(&ref, 0xb5988, add, NELEM(add), NULL))
+        return 0;
+
+    const uint32_t sleep_trap = 0xaa7f, unimplemented_trap = 0xa89f;
+    uint32_t sleep, unimplemented;
+    if (!cfp_private(&ref, 0xb59a0, &sleep_trap, 1, &sleep) ||
+        !cfp_private(&ref, 0xb59a0, &unimplemented_trap, 1, &unimplemented))
+        return 0;
+    const uint64_t end = file_absolute_time(deadline);
+    while (read_file_result(address, &result)) {
+        if (result != 1)
+            return result_error(call_frame, result);
+        if (!file_uptime(&ref, now))
+            return 0;
+        if (file_absolute_time(now) >= end)
+            return read_file_result(address, &result) && result_error(call_frame, result);
+        if (sleep != unimplemented) {
+            uint32_t procedure;
+            if (!cfp_get(0x17fc, &procedure))
+                return 0;
+            const uint32_t args[] = {procedure, 0x3be, (uint32_t)-32, limit};
+            if (!cfp_private(&ref, 0xb5670, args, NELEM(args), NULL))
+                return 0;
+        }
+    }
+    return 0;
 }
 
 static int check_name(uint32_t address);

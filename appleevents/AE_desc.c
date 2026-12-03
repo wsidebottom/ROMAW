@@ -31,236 +31,166 @@
 #define RECORD_CLASS_P(desc) (DESC_TYPE_X(desc) == CLC(typeAERecord) || DESC_TYPE_X(desc) == CLC(typeAppleEvent))
 #define APPLE_EVENT_CLASS_P(desc) (DESC_TYPE_X(desc) == CLC(typeAppleEvent))
 
-static OSErr get_subdesc_info(Handle aggr_desc_h, subdesc_info_t* info, boolean_t attribute_p)
+/* Apple events and lists share the count fields, but only an event has
+   a target descriptor and separate attribute and parameter sections. */
+static OSErr get_subdesc_info(Handle handle, subdesc_info_t* info, boolean_t attributes)
 {
-    if (ATTRIBUTE_COUNT(aggr_desc_h) == typeAEList || ATTRIBUTE_COUNT(aggr_desc_h) == typeAERecord) {
-        if (attribute_p)
-            AE_RETURN_ERROR(errAEWrongDataType);
+    if (!handle || !STARH(handle))
+        return errAECorruptData;
+    const Size extent = GetHandleSize(handle);
+    if (extent < (Size)sizeof(list_header_t))
+        return errAECorruptData;
 
-        info->key_p = (ATTRIBUTE_COUNT(aggr_desc_h) == typeAERecord);
+    const uint32 marker = ATTRIBUTE_COUNT(handle);
+    const boolean_t list = marker == typeAEList || marker == typeAERecord;
+    if (attributes && list)
+        return errAEWrongDataType;
 
-        info->count = PARAM_COUNT(aggr_desc_h);
-        info->count_p = &PARAM_COUNT_X(aggr_desc_h);
-
-        info->base_offset = 0x18;
-    }
-    else {
-        info->key_p = TRUE;
-
-        if (attribute_p) {
-            inline_key_desc_t* inline_target_desc;
-            char* aggr_desc_p;
-
-            info->count = ATTRIBUTE_COUNT(aggr_desc_h);
-            info->count_p = &ATTRIBUTE_COUNT_X(aggr_desc_h);
-
-            aggr_desc_p = (char*)STARH(aggr_desc_h);
-
-            inline_target_desc = (inline_key_desc_t*)(aggr_desc_p + offsetof(ae_header_t, target));
-
-            info->base_offset = (offsetof(ae_header_t, target)
-                                 /* type, key, size */
-                                 + 12 +
-                                 CL(inline_target_desc->size)
-                                 /* two unknown longs */
-                                 + 8);
-        }
-        else {
-            info->count = PARAM_COUNT(aggr_desc_h);
-            info->count_p = &PARAM_COUNT_X(aggr_desc_h);
-            info->base_offset = PARAM_OFFSET(aggr_desc_h);
+    uint32 base = sizeof(list_header_t), limit = extent;
+    uint32 count = PARAM_COUNT(handle);
+    if (!list) {
+        if (extent < (Size)sizeof(ae_header_t))
+            return errAECorruptData;
+        const ae_header_t* event = (const ae_header_t*)STARH(handle);
+        const uint32 target_length = CL(event->target.size);
+        const uint32 parameter_base = CL(event->param_offset);
+        if (target_length > (uint32)extent - sizeof *event ||
+            parameter_base > INT32_MAX || parameter_base > (uint32)extent + 2 ||
+            (count && parameter_base > (uint32)extent))
+            return errAECorruptData;
+        const uint32 attribute_base = sizeof *event + target_length + 8;
+        if (attribute_base > (uint32)extent || parameter_base < attribute_base)
+            return errAECorruptData;
+        base = attributes ? attribute_base : parameter_base;
+        if (attributes) {
+            count = marker;
+            limit = MIN((uint32)extent, parameter_base);
         }
     }
 
-    if (info->key_p)
-        info->inline_desc_header_size = 12;
-    else
-        info->inline_desc_header_size = 8;
-
-    AE_RETURN_ERROR(noErr);
+    info->key_p = marker != typeAEList;
+    info->inline_desc_header_size = info->key_p ? sizeof(inline_key_desc_t) : sizeof(inline_desc_t);
+    if (base > limit && (attributes || list || count))
+        return errAECorruptData;
+    if (count && count > (limit - base) / info->inline_desc_header_size)
+        return errAECorruptData;
+    info->count = count;
+    info->count_p = attributes ? &ATTRIBUTE_COUNT_X(handle) : &PARAM_COUNT_X(handle);
+    info->base_offset = base;
+    info->end_offset = limit;
+    return noErr;
 }
 
-static void desc_offset(Handle aggr_desc_h, int index, subdesc_info_t* info, int* offset_return)
+static OSErr subdesc_extent(const char* bytes, const subdesc_info_t* info, int offset, int* size)
 {
-    int count;
-    char* t;
-
-    t = (char*)STARH(aggr_desc_h) + info->base_offset;
-    for (count = 1; count < index && count <= info->count; count++) {
-        inline_desc_t* desc;
-
-        if (info->key_p)
-            desc = (inline_desc_t*)(t + 4);
-        else
-            desc = (inline_desc_t*)t;
-
-        t += (CL(desc->size)
-              /* inline key desc header size */
-              + info->inline_desc_header_size);
-    }
-
-    *offset_return = t - (char*)STARH(aggr_desc_h);
+    const int header = info->inline_desc_header_size;
+    if (offset > info->end_offset || info->end_offset - offset < header)
+        return errAECorruptData;
+    const inline_desc_t* entry = (const inline_desc_t*)(bytes + offset + (info->key_p ? 4 : 0));
+    const uint32 length = CL(entry->size);
+    if (length > (uint32)(info->end_offset - offset - header))
+        return errAECorruptData;
+    *size = header + (int)length;
+    return noErr;
 }
 
-/* return a pointer to the storage for the subdesc at index `index' in
-   either the attribute or paramter section, depending on
-   `attribute_p'.
-
-   if `create_p' is true, then we set the storage size to
-   `*size_return' before returning the pointer' */
-
-OSErr aggr_desc_get_addr(Handle aggr_desc_h, int index, boolean_t attribute_p, char** addr_return, int* size_return,
-                         boolean_t create_p, boolean_t delete_p)
+OSErr aggr_desc_get_addr(Handle handle, int index, boolean_t attributes, char** addr_return, int* size_return,
+                         boolean_t create, boolean_t remove)
 {
     subdesc_info_t info;
-    int offset;
-    char* aggr_desc_p;
-
-    inline_desc_t* inline_desc;
-
-    aggr_desc_p = (char*)STARH(aggr_desc_h);
-
-    if (attribute_p && (ATTRIBUTE_COUNT(aggr_desc_h) == typeAEList || ATTRIBUTE_COUNT(aggr_desc_h) == typeAERecord))
-        AE_RETURN_ERROR(errAEWrongDataType);
-
-    get_subdesc_info(aggr_desc_h, &info, attribute_p);
-
-    if (!index)
+    OSErr status = get_subdesc_info(handle, &info, attributes);
+    if (status)
+        AE_RETURN_ERROR(status);
+    if (!index && create)
         index = info.count + 1;
-
-    if (index < 1 || (!create_p && index > info.count) || (create_p && index > info.count + 1)) {
+    if (index < 1 || index > info.count + create)
         AE_RETURN_ERROR(errAEIllegalIndex);
+
+    char* bytes = (char*)STARH(handle);
+    int offset = info.base_offset;
+    for (int item = 1; item < index; ++item) {
+        int size;
+        status = subdesc_extent(bytes, &info, offset, &size);
+        if (status)
+            AE_RETURN_ERROR(status);
+        offset += size;
     }
 
-    if (!attribute_p && ATTRIBUTE_COUNT(aggr_desc_h) != typeAEList && ATTRIBUTE_COUNT(aggr_desc_h) != typeAERecord &&
-        index == 1 && !info.count) {
-        int aggr_desc_size;
+    int old_size = 0;
+    if (index <= info.count) {
+        status = subdesc_extent(bytes, &info, offset, &old_size);
+        if (status)
+            AE_RETURN_ERROR(status);
+    }
+    const int header = info.inline_desc_header_size;
+    if (!create && !remove) {
+        *addr_return = bytes + offset;
+        *size_return = old_size - header;
+        AE_RETURN_ERROR(noErr);
+    }
+    if (!remove && (!size_return || *size_return < 0 || *size_return > INT32_MAX - header))
+        AE_RETURN_ERROR(paramErr);
 
-        aggr_desc_size = GetHandleSize(aggr_desc_h);
-        SetHandleSize(aggr_desc_h, aggr_desc_size + 2);
+    const Size old_extent = GetHandleSize(handle);
+    const int padding = offset > old_extent ? offset - old_extent : 0;
+    const int new_size = remove ? 0 : header + *size_return;
+    const int64_t new_extent = (int64_t)old_extent + padding + new_size - old_size;
+    if (new_extent > INT32_MAX)
+        AE_RETURN_ERROR(memFullErr);
+    const int trailing = old_extent + padding - offset - old_size;
+    const int count_offset = (char*)info.count_p - bytes;
 
-        {
-            int16* t;
-
-            aggr_desc_p = (char*)STARH(aggr_desc_h);
-            t = (int16*)(aggr_desc_p + aggr_desc_size);
-            /* ';;' */
-            t[0] = CWC(0x3b3b);
-        }
+    if (new_extent > old_extent) {
+        SetHandleSize(handle, (Size)new_extent);
+        if (MemErr != CWC(noErr))
+            AE_RETURN_ERROR(CW(MemErr));
+        bytes = (char*)STARH(handle);
+    }
+    if (padding == 2) {
+        const uint16 terminator = CWC(0x3b3b);
+        memcpy(bytes + old_extent, &terminator, sizeof terminator);
+    }
+    if (trailing)
+        memmove(bytes + offset + new_size, bytes + offset + old_size, trailing);
+    if (new_extent < old_extent) {
+        SetHandleSize(handle, (Size)new_extent);
+        if (MemErr != CWC(noErr))
+            AE_RETURN_ERROR(CW(MemErr));
+        bytes = (char*)STARH(handle);
     }
 
-    /* compute the offset of the desc we are interested in */
-    desc_offset(aggr_desc_h, index, &info, &offset);
-
-    if (info.key_p)
-        inline_desc = (inline_desc_t*)(aggr_desc_p + offset + 4);
-    else
-        inline_desc = (inline_desc_t*)(aggr_desc_p + offset);
-
-    if (create_p || delete_p) {
-        int diff, aggr_desc_size;
-        int old_size, new_size;
-
-        aggr_desc_size = GetHandleSize(aggr_desc_h);
-
-        if (index == info.count + 1)
-            old_size = 0;
-        else
-            old_size = CL(inline_desc->size) + info.inline_desc_header_size;
-
-        if (delete_p)
-            new_size = 0;
-        else
-            /* #### */
-            new_size = *size_return + info.inline_desc_header_size;
-
-        /* resize it */
-        if (old_size < new_size) {
-            /* grow */
-            diff = new_size - old_size;
-
-            SetHandleSize(aggr_desc_h, aggr_desc_size + diff);
-            if (MemErr != CWC(noErr))
-                AE_RETURN_ERROR(CW(MemErr));
-            aggr_desc_p = (char*)STARH(aggr_desc_h);
-            if (aggr_desc_size < offset + old_size)
-                abort();
-            memmove(aggr_desc_p + offset + new_size, aggr_desc_p + offset + old_size,
-                    aggr_desc_size - offset - old_size);
-        }
-        else if (old_size > new_size) {
-            diff = old_size - new_size;
-
-            if (aggr_desc_size < offset + old_size)
-                abort();
-            memmove(aggr_desc_p + offset + new_size, aggr_desc_p + offset + old_size,
-                    aggr_desc_size - offset - old_size);
-            SetHandleSize(aggr_desc_h, aggr_desc_size - diff);
-            if (MemErr != CWC(noErr))
-                AE_RETURN_ERROR(CW(MemErr));
-            aggr_desc_p = (char*)STARH(aggr_desc_h);
-        }
-        memset(aggr_desc_p + offset, '\000', new_size);
-
-        /* recompute the subdesc_info since the `aggr_desc_h' handle may
-         have been relocated, which could invalidate `info.count_p' */
-        get_subdesc_info(aggr_desc_h, &info, attribute_p);
-
-        if (info.key_p)
-            inline_desc = (inline_desc_t*)(aggr_desc_p + offset + 4);
-        else
-            inline_desc = (inline_desc_t*)(aggr_desc_p + offset);
-
-        if (attribute_p) {
-            PARAM_OFFSET_X(aggr_desc_h) = CL(PARAM_OFFSET(aggr_desc_h) - old_size + new_size);
-        }
-
-        if (!delete_p) {
-            if (index == info.count + 1) {
-                info.count++;
-                *(info.count_p) = CL(info.count);
-            }
-
-            inline_desc->size = CL(*size_return);
-        }
-        else {
-            info.count--;
-            *(info.count_p) = CL(info.count);
-        }
+    if (attributes)
+        PARAM_OFFSET_X(handle) = CL(PARAM_OFFSET(handle) - old_size + new_size);
+    const uint32 count = CL(info.count + (index > info.count) - remove);
+    memcpy(bytes + count_offset, &count, sizeof count);
+    if (!remove) {
+        memset(bytes + offset, 0, new_size);
+        inline_desc_t* entry = (inline_desc_t*)(bytes + offset + (info.key_p ? 4 : 0));
+        entry->size = CL(*size_return);
+        *addr_return = bytes + offset;
     }
-
-    if (!delete_p) {
-        *addr_return = (aggr_desc_p + offset);
-        *size_return = CL(inline_desc->size);
-    }
-
     AE_RETURN_ERROR(noErr);
 }
 
-static boolean_t find_key_index(Handle aggr_desc_h, int32 keyword, boolean_t attribute_p, int* index_return)
+static boolean_t find_key_index(Handle handle, int32 keyword, boolean_t attributes, int* index_return)
 {
     subdesc_info_t info;
-    int count;
-    char* t;
-
-    get_subdesc_info(aggr_desc_h, &info, attribute_p);
-
-    t = (char*)STARH(aggr_desc_h) + info.base_offset;
-    for (count = 1; count <= info.count; count++) {
-        inline_key_desc_t* inline_key_desc;
-
-        inline_key_desc = (inline_key_desc_t*)t;
-
-        if (CL(inline_key_desc->key) == keyword) {
-            *index_return = count;
+    *index_return = -1;
+    if (get_subdesc_info(handle, &info, attributes) || !info.key_p)
+        return FALSE;
+    const char* bytes = (const char*)STARH(handle);
+    int offset = info.base_offset;
+    for (int index = 1; index <= info.count; ++index) {
+        int size;
+        if (subdesc_extent(bytes, &info, offset, &size))
+            return FALSE;
+        const inline_key_desc_t* entry = (const inline_key_desc_t*)(bytes + offset);
+        if (CL(entry->key) == keyword) {
+            *index_return = index;
             return TRUE;
         }
-
-        t += (CL(inline_key_desc->size)
-              /* inline key desc header size */
-              + 12);
+        offset += size;
     }
-
     *index_return = info.count + 1;
     return FALSE;
 }
@@ -445,20 +375,48 @@ static boolean_t aggr_delete_key_desc(Handle aggr_handle, int32 keyword, boolean
         return TRUE;
 }
 
-static void ae_desc_to_ptr(descriptor_t* desc, Ptr data, uint32 max_size, int32* size_out)
+static OSErr coerce_owned_descriptor(AEDesc* source, DescType type, AEDesc* output)
 {
-    uint32 copy_size, desc_size;
-    Handle desc_data;
+    const OSErr status = AECoerceDesc(source, type, output);
+    if (status || DESC_DATA(source) != DESC_DATA(output))
+        AEDisposeDesc(source);
+    return status;
+}
 
-    desc_data = DESC_DATA(desc);
-    desc_size = GetHandleSize(desc_data);
-
-    copy_size = MIN(desc_size, max_size);
-
-    if (data && copy_size)
-        memcpy(data, STARH(desc_data), copy_size);
+static OSErr read_owned_descriptor(AEDesc* source, DescType type, DescType* type_out, Ptr data,
+                                   Size maximum, Size* size_out)
+{
+    AEDesc converted = {CLC(typeNull), {0}};
+    const OSErr status = coerce_owned_descriptor(source, type, &converted);
+    if (status)
+        return status;
+    const Handle handle = DESC_DATA(&converted);
+    const Size size = handle ? GetHandleSize(handle) : 0;
+    if (size < 0) {
+        AEDisposeDesc(&converted);
+        return errAECorruptData;
+    }
+    const Size copied = MIN(size, maximum);
+    if (data && copied)
+        memmove(data, STARH(handle), copied);
+    if (type_out)
+        *type_out = DESC_TYPE_X(&converted);
     if (size_out)
-        *size_out = CL(copy_size);
+        *size_out = CL(copied);
+    return AEDisposeDesc(&converted);
+}
+
+static OSErr size_owned_descriptor(AEDesc* source, DescType* type_out, Size* size_out)
+{
+    const Handle handle = DESC_DATA(source);
+    const Size size = handle ? GetHandleSize(handle) : 0;
+    if (size < 0) {
+        AEDisposeDesc(source);
+        return errAECorruptData;
+    }
+    *type_out = DESC_TYPE_X(source);
+    *size_out = CL(size);
+    return AEDisposeDesc(source);
 }
 
 /* apple events descriptor stuff */
@@ -466,56 +424,65 @@ static void ae_desc_to_ptr(descriptor_t* desc, Ptr data, uint32 max_size, int32*
 P6(PUBLIC pascal trap, OSErr, AECreateAppleEvent, AEEventClass, event_class, AEEventID, event_id, AEAddressDesc*,
    target, int16, return_id, int32, transaction_id, AppleEvent*, evt_out)
 {
-    Handle target_data;
-    DescType target_type;
-    int target_size, event_size;
-    ae_header_t* event_data;
+    if (!target || !evt_out)
+        AE_RETURN_ERROR(paramErr);
+    const Handle target_data = DESC_DATA(target);
+    const DescType target_type = DESC_TYPE(target);
+    const Size target_size = target_data ? GetHandleSize(target_data) : 0;
+    if (target_size < 0 || target_size > INT32_MAX - (Size)sizeof(ae_header_t) - 12)
+        AE_RETURN_ERROR(paramErr);
 
-    target_data = DESC_DATA(target);
-    target_type = DESC_TYPE(target);
-    target_size = GetHandleSize(target_data);
+    const Size size = sizeof(ae_header_t) + target_size + 10;
+    Handle storage = NULL;
+    if (target_data) {
+        LOCK_HANDLE_EXCURSION_1(target_data, { storage = NewHandleClear(size); });
+    }
+    else
+        storage = NewHandleClear(size);
+    if (!storage)
+        AE_RETURN_ERROR(memFullErr);
 
-    event_size = sizeof *event_data + target_size + 10;
-    event_data = alloca(event_size);
-    memset(event_data, '\000', event_size);
-
-    event_data->param_offset = CL(event_size + 2);
-
+    ae_header_t* event_data = (ae_header_t*)STARH(storage);
+    event_data->param_offset = CL(size + 2);
     event_data->event_class = CL(event_class);
     event_data->event_id = CL(event_id);
-
     event_data->target.size = CL(target_size);
     event_data->target.type = CL(target_type);
-    memcpy(&event_data->target.data[0], STARH(target_data), target_size);
+    if (target_size)
+        memcpy(event_data->target.data, STARH(target_data), target_size);
 
-    {
-        int32* t;
+    /* Retain the classic on-handle markers and the two-byte gap before parameters. */
+    const uint32 marker[] = {TICKX("aevt"), CLC(0x00010001)};
+    const uint16 terminator = CWC(0x3b3b);
+    char* cursor = event_data->target.data + target_size;
+    memcpy(cursor, marker, sizeof marker);
+    memcpy(cursor + sizeof marker, &terminator, sizeof terminator);
 
-        t = (int32*)((char*)event_data + sizeof *event_data + target_size);
-
-        t[0] = TICKX("aevt");
-        t[1] = CLC(0x00010001);
+    AppleEvent event = {CLC(typeAppleEvent), {0}};
+    FIELD_ASSIGN_RAW(DESC_DATA_X(&event), RM(storage));
+    OSErr status = noErr;
+    if (return_id != -1) {
+        uint16 encoded = CW(return_id);
+        status = AEPutAttributePtr(&event, keyReturnIDAttr, TICK("shor"), (Ptr)&encoded, sizeof encoded);
     }
-
-    {
-        int16* t;
-
-        t = (int16*)((char*)event_data + sizeof *event_data + target_size + 8);
-
-        /* ';;' */
-        t[0] = CWC(0x3b3b);
+    if (!status && transaction_id) {
+        uint32 encoded = CL(transaction_id);
+        status = AEPutAttributePtr(&event, keyTransactionIDAttr, TICK("long"), (Ptr)&encoded, sizeof encoded);
     }
-
-    AE_RETURN_ERROR(AECreateDesc(typeAppleEvent, (Ptr)event_data, event_size, evt_out));
+    if (status)
+        DisposHandle(storage);
+    else
+        *evt_out = event;
+    AE_RETURN_ERROR(status);
 }
 
 /* generic descriptor functions */
 
 P4(PUBLIC pascal trap, OSErr, AECreateDesc, DescType, type, Ptr, data, Size, data_size, AEDesc*, desc_out)
 {
-    Handle h;
-
-    h = NewHandle(data_size);
+    if (!desc_out || data_size < 0)
+        AE_RETURN_ERROR(paramErr);
+    Handle h = NewHandle(data_size);
     if (h == NULL)
         AE_RETURN_ERROR(memFullErr);
 
@@ -535,17 +502,25 @@ P4(PUBLIC pascal trap, OSErr, AECreateDesc, DescType, type, Ptr, data, Size, dat
 
 P1(PUBLIC pascal trap, OSErr, AEDisposeDesc, AEDesc*, desc)
 {
-    DisposHandle(DESC_DATA(desc));
+    if (!desc)
+        AE_RETURN_ERROR(paramErr);
+    Handle handle = DESC_DATA(desc);
+    if (handle)
+        DisposHandle(handle);
 
     AE_RETURN_ERROR(noErr);
 }
 
 P2(PUBLIC pascal trap, OSErr, AEDuplicateDesc, AEDesc*, src, AEDesc*, dst)
 {
+    if (!src || !dst)
+        AE_RETURN_ERROR(paramErr);
+    if (src == dst)
+        AE_RETURN_ERROR(noErr);
+    const Handle src_data = DESC_DATA(src);
+    if (!src_data)
+        AE_RETURN_ERROR(AECreateDesc(DESC_TYPE(src), NULL, 0, dst));
     OSErr err;
-    Handle src_data;
-
-    src_data = DESC_DATA(src);
 
     LOCK_HANDLE_EXCURSION_1(src_data,
                             { err = AECreateDesc(DESC_TYPE(src), STARH(src_data), GetHandleSize(src_data), dst); });
@@ -592,38 +567,27 @@ P2(PUBLIC pascal trap, OSErr, AECountItems, AEDescList*, list, int32*, count_out
 P5(PUBLIC pascal trap, OSErr, AEGetNthDesc, AEDescList*, list, int32, index, DescType, desired_type, AEKeyword*,
    keyword_out, AEDesc*, desc_out)
 {
-    descriptor_t* desc = alloca(sizeof *desc);
-
+    if (!list || !desc_out)
+        AE_RETURN_ERROR(paramErr);
     if (!LIST_CLASS_P(list))
         AE_RETURN_ERROR(errAEWrongDataType);
-
-    if (!aggr_get_nth_desc(DESC_DATA(list), index, keyword_out, desc))
+    AEDesc descriptor;
+    if (!aggr_get_nth_desc(DESC_DATA(list), index, keyword_out, &descriptor))
         AE_RETURN_ERROR(errAEDescNotFound);
-
-    AE_RETURN_ERROR(AECoerceDesc(desc, desired_type, desc_out));
+    AE_RETURN_ERROR(coerce_owned_descriptor(&descriptor, desired_type, desc_out));
 }
 
 P8(PUBLIC pascal trap, OSErr, AEGetNthPtr, AEDescList*, list, int32, index, DescType, desired_type, AEKeyword*,
    keyword_out, DescType*, type_out, Ptr, data, int32, max_size, Size*, size_out)
 {
-    descriptor_t* desc = alloca(sizeof *desc);
-    descriptor_t* coerced_desc = alloca(sizeof *coerced_desc);
-    OSErr err;
-
+    if (!list || max_size < 0)
+        AE_RETURN_ERROR(paramErr);
     if (!LIST_CLASS_P(list))
         AE_RETURN_ERROR(errAEWrongDataType);
-
-    if (!aggr_get_nth_desc(DESC_DATA(list), index, keyword_out, desc))
+    AEDesc descriptor;
+    if (!aggr_get_nth_desc(DESC_DATA(list), index, keyword_out, &descriptor))
         AE_RETURN_ERROR(errAEDescNotFound);
-
-    err = AECoerceDesc(desc, desired_type, coerced_desc);
-    if (err != noErr)
-        AE_RETURN_ERROR(err);
-
-    if (type_out)
-        *type_out = DESC_TYPE_X(coerced_desc);
-    ae_desc_to_ptr(coerced_desc, data, max_size, size_out);
-    AE_RETURN_ERROR(AEDisposeDesc(coerced_desc));
+    AE_RETURN_ERROR(read_owned_descriptor(&descriptor, desired_type, type_out, data, max_size, size_out));
 }
 
 P3(PUBLIC pascal trap, OSErr, AEPutDesc, AEDescList*, list, int32, index, AEDesc*, desc)
@@ -651,6 +615,7 @@ P5(PUBLIC pascal trap, OSErr, AEPutPtr, AEDescList*, list, int32, index, DescTyp
         AE_RETURN_ERROR(err);
 
     aggr_put_nth_desc(DESC_DATA(list), index, &retval, desc);
+    AEDisposeDesc(desc);
 
     AE_RETURN_ERROR(retval);
 }
@@ -665,18 +630,14 @@ P2(PUBLIC pascal trap, OSErr, AEDeleteItem, AEDescList*, list, int32, index)
 
 P4(PUBLIC pascal trap, OSErr, AESizeOfNthItem, AEDescList*, list, int32, index, DescType*, type_out, Size*, size_out)
 {
-    descriptor_t* desc = alloca(sizeof *desc);
-
+    if (!list || !type_out || !size_out)
+        AE_RETURN_ERROR(paramErr);
     if (!LIST_CLASS_P(list))
         AE_RETURN_ERROR(errAEWrongDataType);
-
-    if (!aggr_get_nth_desc(DESC_DATA(list), index, NULL, desc))
+    AEDesc descriptor;
+    if (!aggr_get_nth_desc(DESC_DATA(list), index, NULL, &descriptor))
         AE_RETURN_ERROR(errAEIllegalIndex);
-
-    *type_out = DESC_TYPE_X(desc);
-    *size_out = CL(GetHandleSize((Handle)DESC_DATA(desc)));
-
-    AE_RETURN_ERROR(noErr);
+    AE_RETURN_ERROR(size_owned_descriptor(&descriptor, type_out, size_out));
 }
 
 /* descriptor functions for key pair records */
@@ -684,16 +645,14 @@ P4(PUBLIC pascal trap, OSErr, AESizeOfNthItem, AEDescList*, list, int32, index, 
 P4(PUBLIC pascal trap, OSErr, AEGetKeyDesc, AERecord*, record, AEKeyword, keyword, DescType, desired_type, AEDesc*,
    desc_out)
 {
-    descriptor_t* desc;
-
+    if (!record || !desc_out)
+        AE_RETURN_ERROR(paramErr);
     if (!RECORD_CLASS_P(record))
         AE_RETURN_ERROR(errAEWrongDataType);
-
-    desc = aggr_get_key_desc(DESC_DATA(record), keyword, FALSE, alloca(sizeof *desc));
-    if (desc == NULL)
+    AEDesc descriptor;
+    if (!aggr_get_key_desc(DESC_DATA(record), keyword, FALSE, &descriptor))
         AE_RETURN_ERROR(errAEDescNotFound);
-
-    AE_RETURN_ERROR(AECoerceDesc(desc, desired_type, desc_out));
+    AE_RETURN_ERROR(coerce_owned_descriptor(&descriptor, desired_type, desc_out));
 }
 
 P3(PUBLIC pascal trap, OSErr, AEPutKeyDesc, AERecord*, record, AEKeyword, keyword, AEDesc*, desc)
@@ -710,23 +669,14 @@ P3(PUBLIC pascal trap, OSErr, AEPutKeyDesc, AERecord*, record, AEKeyword, keywor
 P7(PUBLIC pascal trap, OSErr, AEGetKeyPtr, AERecord*, record, AEKeyword, keyword, DescType, desired_type, DescType*,
    type_out, Ptr, data, Size, max_size, Size*, size_out)
 {
-    descriptor_t* desc = alloca(sizeof *desc);
-    descriptor_t* coerced_desc = alloca(sizeof *coerced_desc);
-    OSErr err;
-
+    if (!record || max_size < 0)
+        AE_RETURN_ERROR(paramErr);
     if (!RECORD_CLASS_P(record))
         AE_RETURN_ERROR(errAEWrongDataType);
-
-    if (!aggr_get_key_desc(DESC_DATA(record), keyword, FALSE, desc))
+    AEDesc descriptor;
+    if (!aggr_get_key_desc(DESC_DATA(record), keyword, FALSE, &descriptor))
         AE_RETURN_ERROR(errAEDescNotFound);
-
-    err = AECoerceDesc(desc, desired_type, coerced_desc);
-    if (err != noErr)
-        AE_RETURN_ERROR(err);
-
-    *type_out = DESC_TYPE_X(coerced_desc);
-    ae_desc_to_ptr(coerced_desc, data, max_size, size_out);
-    AE_RETURN_ERROR(AEDisposeDesc(coerced_desc));
+    AE_RETURN_ERROR(read_owned_descriptor(&descriptor, desired_type, type_out, data, max_size, size_out));
 }
 
 P5(PUBLIC pascal trap, OSErr, AEPutKeyPtr, AERecord*, record, AEKeyword, keyword, DescType, type, Ptr, data, Size,
@@ -747,6 +697,7 @@ P5(PUBLIC pascal trap, OSErr, AEPutKeyPtr, AERecord*, record, AEKeyword, keyword
         retval = noErr;
     else
         retval = memFullErr;
+    AEDisposeDesc(desc);
 
     AE_RETURN_ERROR(retval);
 }
@@ -765,18 +716,14 @@ P2(PUBLIC pascal trap, OSErr, AEDeleteKeyDesc, AERecord*, record, AEKeyword, key
 P4(PUBLIC pascal trap, OSErr, AESizeOfKeyDesc, AERecord*, record, AEKeyword, keyword, DescType*, type_out, Size*,
    size_out)
 {
-    descriptor_t* desc = alloca(sizeof *desc);
-
+    if (!record || !type_out || !size_out)
+        AE_RETURN_ERROR(paramErr);
     if (!RECORD_CLASS_P(record))
         AE_RETURN_ERROR(errAEWrongDataType);
-
-    if (!aggr_get_key_desc(DESC_DATA(record), keyword, FALSE, desc))
+    AEDesc descriptor;
+    if (!aggr_get_key_desc(DESC_DATA(record), keyword, FALSE, &descriptor))
         AE_RETURN_ERROR(errAEDescNotFound);
-
-    *type_out = DESC_TYPE_X(desc);
-    *size_out = CL(GetHandleSize((Handle)DESC_DATA(desc)));
-
-    AE_RETURN_ERROR(noErr);
+    AE_RETURN_ERROR(size_owned_descriptor(&descriptor, type_out, size_out));
 }
 
 /* descriptor functions for apple events */
@@ -818,42 +765,27 @@ P3(PUBLIC pascal trap, OSErr, AEPutAttributeDesc, AppleEvent*, evt, AEKeyword, k
 P4(PUBLIC pascal trap, OSErr, AEGetAttributeDesc, AppleEvent*, evt, AEKeyword, keyword, DescType, desired_type, AEDesc*,
    desc_out)
 {
-    descriptor_t* desc;
-
+    if (!evt || !desc_out)
+        AE_RETURN_ERROR(paramErr);
     if (!APPLE_EVENT_CLASS_P(evt))
         AE_RETURN_ERROR(errAEWrongDataType);
-
-    desc = aggr_get_key_desc(DESC_DATA(evt), keyword, TRUE, alloca(sizeof *desc));
-    if (desc == NULL)
+    AEDesc descriptor;
+    if (!aggr_get_key_desc(DESC_DATA(evt), keyword, TRUE, &descriptor))
         AE_RETURN_ERROR(errAEDescNotFound);
-
-    OSErr error = AECoerceDesc(desc, desired_type, desc_out);
-    AEDisposeDesc(desc);
-    AE_RETURN_ERROR(error);
+    AE_RETURN_ERROR(coerce_owned_descriptor(&descriptor, desired_type, desc_out));
 }
 
 P7(PUBLIC pascal trap, OSErr, AEGetAttributePtr, AppleEvent*, evt, AEKeyword, keyword, DescType, desired_type,
    DescType*, type_out, Ptr, data, Size, max_size, Size*, size_out)
 {
-    descriptor_t* desc;
-    descriptor_t* coerced_desc = alloca(sizeof *coerced_desc);
-    OSErr err;
-
+    if (!evt || max_size < 0)
+        AE_RETURN_ERROR(paramErr);
     if (!APPLE_EVENT_CLASS_P(evt))
         AE_RETURN_ERROR(errAEWrongDataType);
-
-    desc = aggr_get_key_desc(DESC_DATA(evt), keyword, TRUE, alloca(sizeof *desc));
-    if (desc == NULL)
+    AEDesc descriptor;
+    if (!aggr_get_key_desc(DESC_DATA(evt), keyword, TRUE, &descriptor))
         AE_RETURN_ERROR(errAEDescNotFound);
-
-    err = AECoerceDesc(desc, desired_type, coerced_desc);
-    AEDisposeDesc(desc);
-    if (err != noErr)
-        AE_RETURN_ERROR(err);
-
-    *type_out = DESC_TYPE_X(coerced_desc);
-    ae_desc_to_ptr(coerced_desc, data, max_size, size_out);
-    AE_RETURN_ERROR(AEDisposeDesc(coerced_desc));
+    AE_RETURN_ERROR(read_owned_descriptor(&descriptor, desired_type, type_out, data, max_size, size_out));
 }
 
 P2(PUBLIC pascal trap, OSErr, AEDeleteAttribute, AppleEvent*, evt, AEKeyword, keyword)
@@ -870,19 +802,14 @@ P2(PUBLIC pascal trap, OSErr, AEDeleteAttribute, AppleEvent*, evt, AEKeyword, ke
 P4(PUBLIC pascal trap, OSErr, AESizeOfAttribute, AppleEvent*, evt, AEKeyword, keyword, DescType*, type_out, Size*,
    size_out)
 {
-    descriptor_t* desc;
-
+    if (!evt || !type_out || !size_out)
+        AE_RETURN_ERROR(paramErr);
     if (!APPLE_EVENT_CLASS_P(evt))
         AE_RETURN_ERROR(errAEWrongDataType);
-
-    desc = aggr_get_key_desc(DESC_DATA(evt), keyword, TRUE, alloca(sizeof *desc));
-    if (desc == NULL)
+    AEDesc descriptor;
+    if (!aggr_get_key_desc(DESC_DATA(evt), keyword, TRUE, &descriptor))
         AE_RETURN_ERROR(errAEDescNotFound);
-
-    *type_out = DESC_TYPE_X(desc);
-    *size_out = CL(GetHandleSize((Handle)DESC_DATA(desc)));
-
-    AE_RETURN_ERROR(noErr);
+    AE_RETURN_ERROR(size_owned_descriptor(&descriptor, type_out, size_out));
 }
 
 /* parameter functions; these simply call the associated `record'

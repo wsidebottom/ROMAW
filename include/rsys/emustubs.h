@@ -132,6 +132,7 @@ extern syn68k_addr_t _RmvTime(syn68k_addr_t ignoreme, void** ignoreme2);
 extern syn68k_addr_t _PrimeTime(syn68k_addr_t ignoreme, void** ignoreme2);
 extern syn68k_addr_t _NMInstall(syn68k_addr_t ignoreme, void** ignoreme2);
 extern syn68k_addr_t _NMRemove(syn68k_addr_t ignoreme, void** ignoreme2);
+int ROMlib_native_file_dispatch(uint16 trap_word, int selector, uint32 address, uint32 vector, uint32* result);
 extern syn68k_addr_t _HFSDispatch(syn68k_addr_t ignoreme, void** ignoreme2);
 extern syn68k_addr_t _MaxBlock(syn68k_addr_t ignoreme, void** ignoreme2);
 extern syn68k_addr_t _PurgeSpace(syn68k_addr_t ignoreme, void** ignoreme2);

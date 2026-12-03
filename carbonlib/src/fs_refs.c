@@ -1964,17 +1964,39 @@ int ROMlib_carbon_exchange_files(ROMlib_carbon_ppc_frame* call, bool objects)
     return 1;
 }
 
-int ROMlib_carbon_find_folder_extended(ROMlib_carbon_ppc_frame* call)
+static int normalize_folder_volume(const ROMlib_carbon_reference* ref, int16_t volume, int16_t* result,
+                                   uint32_t* status)
 {
-    ROMlib_carbon_reference ref;
-    if (!ROMlib_carbon_reference_function("CarbonLib", "FindFolderExtended", &ref))
-        return 0;
-    if (ref.code_offset != 0x65c64 || ref.code_size != 0xb8fb4 || !ref.toc || ref.toc_offset != 0x2f78 ||
-        ref.toc_size != 0x10f0c)
-        return ROMlib_carbon_invoke_frame(ref.function, call);
+    *status = noErr;
+    switch (volume) {
+    case -32767: {
+        _Alignas(8) uint32_t version = 0;
+        const uint32_t gestalt[] = {TICK("sysv"), US_TO_SYN68K(&version)};
+        uint32_t error;
+        if (!cfp_private(ref, 0xb1158, gestalt, NELEM(gestalt), &error))
+            return 0;
+        *result = !error && (int32_t)CL(version) > 0x8ff ? volume : kOnSystemDisk;
+        return 1;
+    }
+    case -32766:
+    case -32765:
+    case -32763:
+    case -32762:
+        *result = kOnSystemDisk;
+        return 1;
+    case -32764:
+        *status = fnfErr;
+        return 1;
+    default:
+        *result = volume;
+        return 1;
+    }
+}
 
-    const uint32_t flag = cfp_toc(&ref, (uint32_t)-0x5e4);
-    const uint32_t slot = cfp_toc(&ref, (uint32_t)-0x5e0);
+static int find_extended_folder(const ROMlib_carbon_reference* ref, const uint32_t words[7], uint32_t* result)
+{
+    const uint32_t flag = cfp_toc(ref, (uint32_t)-0x5e4);
+    const uint32_t slot = cfp_toc(ref, (uint32_t)-0x5e0);
     Byte* initialized = flag ? ROMlib_carbon_try_guest_memory(flag, 1, 1) : NULL;
     if (!initialized || !slot)
         return 0;
@@ -1984,30 +2006,60 @@ int ROMlib_carbon_find_folder_extended(ROMlib_carbon_ppc_frame* call)
             return 0;
     }
     else {
-        const uint32_t names = cfp_toc(&ref, (uint32_t)-0x12c);
+        const uint32_t names = cfp_toc(ref, (uint32_t)-0x12c);
         const uint32_t lookup[] = {names, names + 0x1a};
-        if (!names || !cfp_private(&ref, 0x55c5c, lookup, NELEM(lookup), &delegate) || !cfp_write(slot, delegate))
+        if (!names || !cfp_private(ref, 0x55c5c, lookup, NELEM(lookup), &delegate) || !cfp_write(slot, delegate))
             return 0;
         *initialized = 1;
     }
-    if (!delegate)
-        return fs_result(call, -4);
-
-    _Alignas(8) uint16_t volume = 0;
-    const uint32_t normalize[] = {(int32_t)(int16_t)call->words[0], US_TO_SYN68K(&volume)};
-    uint32_t status;
-    if (!cfp_private(&ref, 0x65b04, normalize, NELEM(normalize), &status))
-        return 0;
-    if (status) {
-        call->words[0] = status;
+    if (!delegate) {
+        *result = (uint32_t)-4;
         return 1;
     }
 
+    int16_t volume;
+    if (!normalize_folder_volume(ref, (int16_t)words[0], &volume, result))
+        return 0;
+    if (*result)
+        return 1;
     uint32_t arguments[7];
-    memcpy(arguments, call->words, sizeof arguments);
-    arguments[0] = (int32_t)(int16_t)CW(volume);
+    memcpy(arguments, words, sizeof arguments);
+    arguments[0] = (int32_t)volume;
     arguments[2] = (uint8_t)arguments[2];
-    return cfp_callback(delegate, arguments, NELEM(arguments), &call->words[0]);
+    return cfp_callback(delegate, arguments, NELEM(arguments), result);
+}
+
+int ROMlib_carbon_find_folder_extended(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_reference_function("CarbonLib", "FindFolderExtended", &ref))
+        return 0;
+    if (ref.code_offset != 0x65c64 || ref.code_size != 0xb8fb4 || !ref.toc || ref.toc_offset != 0x2f78 ||
+        ref.toc_size != 0x10f0c)
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+    return find_extended_folder(&ref, call->words, &call->words[0]);
+}
+
+static int find_extended_folder_ref(ROMlib_carbon_ppc_frame* call, uint32_t result)
+{
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_reference_function("CarbonLib", "FSFindFolderExtended", &ref))
+        return 0;
+    if (ref.code_offset != 0x65d24 || ref.code_size != 0xb8fb4 || !ref.toc || ref.toc_offset != 0x2f78 ||
+        ref.toc_size != 0x10f0c)
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    _Alignas(128) carbon_catalog_pb block = {.result = CL(result)};
+    const uint32_t block_address = US_TO_SYN68K(&block);
+    const uint32_t args[] = {call->words[0], call->words[1], call->words[2], call->words[3], call->words[4],
+                             block_address + offsetof(carbon_catalog_pb, ioVRefNum),
+                             block_address + offsetof(carbon_catalog_pb, directory)};
+    uint32_t status;
+    if (!find_extended_folder(&ref, args, &status))
+        return 0;
+    if (status)
+        return fs_result(call, status);
+    return cfp_import(&ref, 0xb5ca0, "InterfaceLib", "PBMakeFSRefSync", &block_address, 1, call->words);
 }
 
 int ROMlib_carbon_fs_ref(ROMlib_carbon_ppc_frame* call, enum carbon_fs_operation operation)
@@ -2042,14 +2094,12 @@ int ROMlib_carbon_fs_ref(ROMlib_carbon_ppc_frame* call, enum carbon_fs_operation
     }
     if (operation == carbon_fs_find_folder || operation == carbon_fs_find_folder_extended) {
         const int extended = operation == carbon_fs_find_folder_extended;
-        if (extended && (words[3] || words[4])) {
-            ROMlib_carbon_reference original;
-            return ROMlib_carbon_reference_function("CarbonLib", "FSFindFolderExtended", &original) &&
-                   ROMlib_carbon_invoke_frame(original.function, call);
-        }
-        carbon_file_ref* result = fs_memory(words[extended ? 5 : 3], sizeof *result, 1);
+        const uint32_t result_address = words[extended ? 5 : 3];
+        carbon_file_ref* result = fs_memory(result_address, sizeof *result, 1);
         if (!result)
             return fs_result(call, paramErr);
+        if (extended && (words[3] || words[4]))
+            return find_extended_folder_ref(call, result_address);
         _Alignas(4) int16_t volume;
         _Alignas(4) int32_t directory;
         const OSErr error = FindFolder((int16_t)words[0], words[1], (uint8_t)words[2], &volume, &directory);

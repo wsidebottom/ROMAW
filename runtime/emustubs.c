@@ -5,7 +5,7 @@
 
   Classes:   None.
 
-  Functions: ROMlib_GetTrapAddress_helper, ROMlib_osdispatch_available, ROMlib_reset_bad_trap_addresses,
+  Functions: ROMlib_GetTrapAddress_helper, ROMlib_native_file_dispatch, ROMlib_osdispatch_available, ROMlib_reset_bad_trap_addresses,
              ROMlib_tsm_dispatch_available, STUB
 
   Origin:    Existing repository source in executor/src/runtime; original attribution and provenance comments are
@@ -2598,43 +2598,35 @@ fsprocp_t hfstab[] = {
 #define ASYNCBIT (1 << 10)
 #define HFSBIT (1 << 9)
 
-STUB(HFSDispatch)
+static OSErr hfs_dispatch(uint16 selector, uint16 trap_word, uint32 address)
 {
-    fsprocp_t vp;
-
-    unsigned selector = EM_D0 & 0xFFFF;
+    const Boolean asynchronous = (trap_word & ASYNCBIT) != 0;
     if (selector == 0x3f || selector == 0x40) {
-        ParmBlkPtr pb = ROMlib_mactcp_memory(EM_A0, sizeof(ioParam), TRUE);
-        EM_D0 = pb ? ROMlib_afp_mount_info(pb, selector == 0x3f) : paramErr;
-        RTS();
+        ParmBlkPtr pb = ROMlib_mactcp_memory(address, sizeof(ioParam), TRUE);
+        return pb ? ROMlib_afp_mount_info(pb, selector == 0x3f) : paramErr;
     }
     if (selector == 0x60 || selector == 0x61) {
-        HParmBlkPtr pb = ROMlib_mactcp_memory(EM_A0, ROMlib_afp_foreign_size, TRUE);
-        EM_D0 = pb ? ROMlib_afp_foreign_privileges_trap(pb, !!(EM_D1 & ASYNCBIT), selector == 0x61) : paramErr;
-        RTS();
+        HParmBlkPtr pb = ROMlib_mactcp_memory(address, ROMlib_afp_foreign_size, TRUE);
+        return pb ? ROMlib_afp_foreign_privileges_trap(pb, asynchronous, selector == 0x61) : paramErr;
     }
     if (selector == 0x41) {
-        ParmBlkPtr pb = ROMlib_mactcp_memory(EM_A0, sizeof(ioParam), TRUE);
-        EM_D0 = pb ? ROMlib_afp_volume_mount(pb, !!(EM_D1 & ASYNCBIT)) : paramErr;
-        RTS();
+        ParmBlkPtr pb = ROMlib_mactcp_memory(address, sizeof(ioParam), TRUE);
+        return pb ? ROMlib_afp_volume_mount(pb, asynchronous) : paramErr;
     }
 
-    if ((EM_D0 & 0xFFFF) >= NELEM(hfstab)) {
-        warning_unexpected("d0 = 0x%lx", (unsigned long)EM_D0);
-        EM_D0 = paramErr;
+    fsprocp_t routine = NULL;
+    if (selector < NELEM(hfstab))
+        routine = selector == 0x1a && !(trap_word & HFSBIT) ? (fsprocp_t)PBOpen : hfstab[selector];
+    if (!routine) {
+        warning_unexpected("d0 = 0x%x", selector);
+        return paramErr;
     }
-    else {
-        if (((EM_D0 & 0xFFFF) == 0x1A) && (EM_D1 & 0x200) == 0)
-            vp = (fsprocp_t)PBOpen;
-        else
-            vp = hfstab[(EM_D0 & 0xFFFF)];
-        if (vp)
-            EM_D0 = (*vp)(SYN68K_TO_US_CHECK0(EM_A0), !!(EM_D1 & ASYNCBIT));
-        else {
-            warning_unexpected("d0 = 0x%lx", (unsigned long)EM_D0);
-            EM_D0 = paramErr;
-        }
-    }
+    return routine(SYN68K_TO_US_CHECK0(address), asynchronous);
+}
+
+STUB(HFSDispatch)
+{
+    EM_D0 = hfs_dispatch((uint16)EM_D0, (uint16)EM_D1, EM_A0);
     RTS();
 }
 
@@ -2686,6 +2678,41 @@ STUB(HFSRoutines)
     vp = (fsprocp_t)((EM_D1 & HFSBIT) ? ignoreme2[1] : ignoreme2[0]);
     EM_D0 = (*vp)(SYN68K_TO_US_CHECK0(EM_A0), !!(EM_D1 & ASYNCBIT));
     RTS();
+}
+
+int ROMlib_native_file_dispatch(uint16 trap_word, int selector, uint32 address, uint32 vector, uint32* result)
+{
+    const unsigned index = trap_word & 0xff;
+    if (!vector || vector != (uint32)(uintptr_t)osstuff[index].orig)
+        return 0;
+
+    fsprocp_t routine = NULL;
+    if (selector < 0) {
+        if (osstuff[index].func != (void*)_HFSRoutines)
+            return 0;
+        void** routines = callback_argument(vector);
+        if (!routines)
+            return 0;
+        routine = (fsprocp_t)routines[(trap_word & HFSBIT) != 0];
+        if (!routine)
+            return 0;
+    }
+    else if (index != 0x60 || osstuff[index].func != (void*)_HFSDispatch)
+        return 0;
+
+    /* Preserve the register boundary of the original Mixed Mode invocation,
+       including callbacks into a 68K file completion routine. */
+    M68kReg saved[16];
+    memcpy(saved, cpu_state.regs, sizeof saved);
+    EM_D1 = (EM_D1 & 0xffff0000) | trap_word;
+    EM_A0 = address;
+    if (selector >= 0)
+        EM_D0 = (EM_D0 & 0xffff0000) | (uint16)selector;
+    const OSErr status = routine ? routine(SYN68K_TO_US_CHECK0(address), (trap_word & ASYNCBIT) != 0)
+                                 : hfs_dispatch((uint16)selector, trap_word, address);
+    memcpy(cpu_state.regs, saved, sizeof saved);
+    *result = (int16)status;
+    return 1;
 }
 
 #define GETTRAPNEWBIT (1 << 9)

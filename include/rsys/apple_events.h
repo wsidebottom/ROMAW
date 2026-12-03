@@ -96,9 +96,17 @@ typedef struct PACKED ae_header {
 typedef struct subdesc_info {
     int count;
     int base_offset;
+    int end_offset;
     uint32* count_p;
     boolean_t key_p;
     int inline_desc_header_size;
 } subdesc_info_t;
+
+OSErr ROMlib_AECoerceBuiltin(DescType from, const void* data, Size size, DescType to, AEDesc* output);
+
+OSErr ROMlib_AEGetArrayNative(AEDescList* list, AEArrayType representation, AEArrayDataPointer data, Size capacity,
+                              DescType* type_out, Size* size_out, int32* count_out);
+OSErr ROMlib_AEPutArrayNative(AEDescList* list, AEArrayType representation, AEArrayDataPointer data,
+                              DescType type, Size size, int32 count);
 
 #endif /* !defined (__rsys_apple_events_h__) */
