@@ -126,6 +126,12 @@ typedef struct PACKED { /* from MPW: ToolEqu.a */
     PACKED_MEMBER(ProcPtr, WIDTHHook);
     PACKED_MEMBER(ProcPtr, HITTESTHook);
     LONGINT flags;
+    uint32_t reserved;
+    uint32_t nwidth_hook;
+    uint32_t text_width_hook;
+    uint32_t pre_update_hook;
+    uint32_t post_update_hook;
+    uint32_t owner_handle;
 } tehidden;
 
 typedef tehidden* tehiddenp;
@@ -140,6 +146,8 @@ MAKE_HIDDEN(tehiddenh);
 #define TEHIDDENH(teh) (STARH((HIDDEN_tehiddenh*)&STARH(teh)->recalBack))
 #define TEHIDDENHX(teh) HIDDEN_RAW(*(HIDDEN_tehiddenh*)&STARH(teh)->recalBack)
 
+extern int16 ROMlib_StyleTextWidthInLine(TEPtr tep, int16 start, int16 count, int16 line, int16 limit);
+extern boolean_t ROMlib_te_end_of_line(TEPtr tep, unsigned char character);
 extern void ROMlib_recompute_caret(TEHandle te);
 
 #endif /* __TESAVE__ */

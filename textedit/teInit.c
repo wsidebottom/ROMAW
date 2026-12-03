@@ -99,6 +99,7 @@ P2(PUBLIC pascal trap, TEHandle, TENew, Rect*, dst, Rect*, view)
     tehlinestarts[0] = 0;
     tehlinestarts[1] = 0; /* this one is only for mix & match w/mac */
 
+    STARH(hidden)->owner_handle = CL(US_TO_SYN68K(teh));
     temptehiddenh = RM(hidden);
     /* don't merge with line above */
     HIDDEN_RAW_SET(*(HIDDEN_tehiddenh*)&STARH(teh)->recalBack, temptehiddenh);

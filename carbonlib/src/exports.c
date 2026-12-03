@@ -1978,6 +1978,39 @@ CARBON_TEXT_EDIT(TEFeatureFlag, 2, 0x0ef4, 0x3aae, 0x0e)
 
 #undef CARBON_TEXT_EDIT
 
+static int carbon_TECustomHook(ROMlib_carbon_ppc_frame* call)
+{
+    const int16_t selector = call->words[0];
+    size_t slot;
+    switch (selector) {
+    case 0: slot = offsetof(tehidden, EOLHook); break;
+    case 1: slot = offsetof(tehidden, DRAWHook); break;
+    case 2: slot = offsetof(tehidden, WIDTHHook); break;
+    case 3: slot = offsetof(tehidden, HITTESTHook); break;
+    case 6: slot = offsetof(tehidden, nwidth_hook); break;
+    case 7: slot = offsetof(tehidden, text_width_hook); break;
+    default: slot = SIZE_MAX; break;
+    }
+
+    const uint32_t owner = call->words[2];
+    uint32_t record, handle, data, callback;
+    if (slot != SIZE_MAX && owner && call->words[1] &&
+        cfp_get(owner, &record) && record && ROMlib_carbon_try_guest_memory(record, sizeof(TERec) - sizeof(((TERec*)0)->lineStarts), 0) &&
+        cfp_get(record + offsetof(TERec, recalBack), &handle) && handle && cfp_get(handle, &data) && data &&
+        cfp_get(call->words[1], &callback)) {
+        const tehidden* state = ROMlib_carbon_try_guest_memory(data, sizeof *state, 0);
+        if (state && CL(state->owner_handle) == owner && !(CL(state->flags) & 0x80)) {
+            uint32_t previous;
+            return cfp_get(data + slot, &previous) && cfp_write(call->words[1], previous) &&
+                   cfp_write(data + slot, callback);
+        }
+    }
+
+    ROMlib_carbon_reference original;
+    return ROMlib_carbon_load_reference("InterfaceLib", "TECustomHook", &original) &&
+           ROMlib_carbon_invoke_frame(original.function, call);
+}
+
 static int carbon_TESetClickLoop(ROMlib_carbon_ppc_frame* call)
 {
     uint32_t record;
@@ -7546,6 +7579,7 @@ static const ROMlib_carbon_export exports[] = {
     {"TEDelete", carbon_vector_TEDelete, ROMLIB_CARBON_PPC_FRAME, 0x7c3, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
     {"TEGetOffset", carbon_vector_TEGetOffset, ROMLIB_CARBON_PPC_FRAME, 0x56e, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
     {"TESetClickLoop", carbon_TESetClickLoop, ROMLIB_CARBON_PPC_FRAME, 0x797, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
+    {"TECustomHook", carbon_TECustomHook, ROMLIB_CARBON_PPC_FRAME, 0x77c, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
     {"TEGetText", carbon_vector_TEGetText, ROMLIB_CARBON_PPC_FRAME, 0x743, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
     {"TEInsert", carbon_vector_TEInsert, ROMLIB_CARBON_PPC_FRAME, 0x47f, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
     {"TENew", carbon_vector_TENew, ROMLIB_CARBON_PPC_FRAME, 0x525, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},

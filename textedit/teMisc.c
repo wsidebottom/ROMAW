@@ -38,7 +38,7 @@
 #include "rsys/hook.h"
 #include "rsys/text.h"
 
-int16 nextbreak(TEHandle teh, int16 off, int16 len, int16 max_width);
+int16 nextbreak(TEHandle teh, int16 off, int16 len, int16 max_width, int16 line);
 
 #if ERROR_SUPPORTED_P(ERROR_TEXT_EDIT_SLAM)
 void ROMlib_sledgehammer_te(TEHandle te)
@@ -133,7 +133,7 @@ void ROMlib_sledgehammer_te(TEHandle te)
         int16 current_line_start, next_break;
 
         current_line_start = LINE_START(line_starts, current_lineno);
-        next_break = nextbreak(te, current_line_start, length, width);
+        next_break = nextbreak(te, current_line_start, length, width, current_lineno);
         gui_assert(next_break == LINE_START(line_starts, current_lineno + 1));
     }
 }
@@ -171,7 +171,7 @@ A1(PUBLIC, INTEGER, ROMlib_wordb, char*, p) /* INTERNAL */
 
 #define MYWORDB(p) (U(p) <= 0x20)
 
-int16 nextbreak(TEHandle teh, int16 off, int16 len, int16 max_width)
+int16 nextbreak(TEHandle teh, int16 off, int16 len, int16 max_width, int16 line)
 {
     char *sp, *ep;
     char *minsp, *maxsp;
@@ -193,15 +193,15 @@ int16 nextbreak(TEHandle teh, int16 off, int16 len, int16 max_width)
         warning_unexpected("off > len");
     minsp = sp;
     if (Hx(teh, crOnly) < 0) {
-        while (sp != ep && *sp++ != '\r')
+        while (sp != ep && !ROMlib_te_end_of_line(STARH(teh), *sp++))
             ;
         retval = sp - Text; /* includes newline */
     }
     else {
         if (TE_STYLIZED_P(teh)) {
             curpos = off;
-            while (width <= max_width && curpos != len && Text[curpos] != '\r')
-                width += ROMlib_StyleTextWidth(STARH(teh), curpos++, 1);
+            while (width <= max_width && curpos != len && !ROMlib_te_end_of_line(STARH(teh), Text[curpos]))
+                width += ROMlib_StyleTextWidthInLine(STARH(teh), curpos++, 1, line, len);
             sp = Text + curpos;
         }
         else {
@@ -211,7 +211,7 @@ int16 nextbreak(TEHandle teh, int16 off, int16 len, int16 max_width)
             PORT_TX_SIZE_X(thePort) = TE_TX_SIZE_X(teh);
             PORT_TX_FACE(thePort) = TE_TX_FACE(teh);
             PORT_TX_FONT_X(thePort) = TE_TX_FONT_X(teh);
-            while (width <= max_width && sp != ep && *sp != '\r')
+            while (width <= max_width && sp != ep && !ROMlib_te_end_of_line(STARH(teh), *sp))
                 width += CharWidth(*sp++);
             TERESTORE();
         }
@@ -451,7 +451,7 @@ void ROMlib_caltext(TEHandle te, int16 sel, int16 n_added, int16* first_changed_
 
             /* compute the new break for the current line */
             current_line_start = LINE_START(line_starts, current_lineno);
-            current_line_break = nextbreak(te, current_line_start, length, width);
+            current_line_break = nextbreak(te, current_line_start, length, width, current_lineno);
 
             te_guarantee_line_starts_allocation(te, current_lineno + 1);
             /* pull `line_starts' back out, since the `te' handle may have

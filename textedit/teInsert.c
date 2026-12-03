@@ -41,7 +41,156 @@
 #include "rsys/mixed_mode.h"
 #endif
 
-int16 ROMlib_StyleTextWidth(TEPtr tep, int16 start, int16 count)
+enum { te_eol_proc_info = 0x1f, te_width_proc_info = 0x2f, te_draw_proc_info = 0x4f };
+
+#if defined(CYGWIN32) && defined(SDL) && defined(SYN68K)
+static const tehidden* te_native_hook_state(TEPtr tep)
+{
+    const uint32 private_handle = US_TO_SYN68K(STARH((HIDDEN_tehiddenh*)&tep->recalBack));
+    const uint32* master = private_handle ? ROMlib_carbon_try_guest_memory(private_handle, 4, 0) : NULL;
+    const tehidden* state = master ? ROMlib_carbon_try_guest_memory(CL(*master), sizeof *state, 0) : NULL;
+    return state && state->owner_handle && !(CL(state->flags) & 0x80) ? state : NULL;
+}
+
+static bool te_invoke_hook(uint32 owner_address, uint32 hook, uint32 info,
+                           const ROMlib_carbon_ppc_frame* args, uint32* result)
+{
+    TEHandle owner = (TEHandle)SYN68K_TO_US(owner_address);
+    const SignedByte saved = HGetState((Handle)owner);
+    HLock((Handle)owner);
+    const bool invoked = ROMlib_carbon_invoke_mixed_upp(hook, info, args, result);
+    HSetState((Handle)owner, saved);
+    return invoked;
+}
+#endif
+
+boolean_t ROMlib_te_end_of_line(TEPtr tep, unsigned char character)
+{
+#if defined(CYGWIN32) && defined(SDL) && defined(SYN68K)
+    const tehidden* state = te_native_hook_state(tep);
+    if (state && HIDDEN_RAW(state->EOLHook)) {
+        const uint32 hook = CL((uint32)(uintptr_t)HIDDEN_RAW(state->EOLHook));
+        const uint32 owner = CL(state->owner_handle);
+        ROMlib_carbon_ppc_frame args = {0};
+        args.words[0] = character;
+        args.words[1] = US_TO_SYN68K(tep);
+        args.words[2] = owner;
+        uint32 zero_flag;
+        // The EOL callback clears Z when it recognizes a line terminator.
+        if (te_invoke_hook(owner, hook, te_eol_proc_info, &args, &zero_flag))
+            return !zero_flag;
+    }
+#else
+    (void)tep;
+#endif
+    return character == 13;
+}
+
+static bool te_invoke_run_hook(TEPtr tep, Ptr text, int16 start, int16 count, uint32 info, uint32* result)
+{
+#if defined(CYGWIN32) && defined(SDL) && defined(SYN68K)
+    const tehidden* state = te_native_hook_state(tep);
+    if (!state)
+        return false;
+    const uint32 width = CL((uint32)(uintptr_t)HIDDEN_RAW(state->WIDTHHook));
+    const bool draw = info == te_draw_proc_info;
+    const uint32 hook = draw ? CL((uint32)(uintptr_t)HIDDEN_RAW(state->DRAWHook))
+                             : width ? width : CL(state->text_width_hook);
+    if (!hook)
+        return false;
+    const uint32 owner = CL(state->owner_handle);
+    ROMlib_carbon_ppc_frame args = {0};
+    args.words[0] = draw ? start : count;
+    args.words[1] = draw ? count : start;
+    args.words[2] = US_TO_SYN68K(text);
+    args.words[3] = US_TO_SYN68K(tep);
+    args.words[4] = owner;
+    return te_invoke_hook(owner, hook, info, &args, result);
+#else
+    (void)tep;
+    (void)text;
+    (void)start;
+    (void)count;
+    (void)info;
+    (void)result;
+    return false;
+#endif
+}
+
+#if defined(CYGWIN32) && defined(SDL) && defined(SYN68K)
+static bool te_measure_extended(TEPtr tep, Ptr text, int16 start, int16 count,
+                                int16 line, int16 limit, int16* width)
+{
+    const tehidden* state = te_native_hook_state(tep);
+    if (!state || !state->nwidth_hook || (HIDDEN_RAW(state->WIDTHHook) && CW(TESysJust) == 0) || count <= 0)
+        return false;
+
+    const int16 length = TEP_LENGTH(tep);
+    const int16* starts = TEP_LINE_STARTS(tep);
+    if (line < 0) {
+        line = te_char_to_lineno(tep, start);
+        limit = line >= 0 && line < TEP_N_LINES(tep) ? LINE_START(starts, line + 1) : length;
+    }
+    if (line < 0 || limit < start + count)
+        return false;
+
+    int16 run_start = LINE_START(starts, line);
+    int16 run_end = MIN(limit, length);
+    if (TEP_STYLIZED_P(tep)) {
+        const TEStyleHandle style = TEP_GET_STYLE(tep);
+        const int run = te_char_to_run_index(style, start);
+        StyleRun* runs = TE_STYLE_RUNS(style);
+        run_start = MAX(run_start, RUN_START_CHAR(&runs[run]));
+        run_end = MIN(run_end, RUN_START_CHAR(&runs[run + 1]));
+    }
+    if (run_start > start || run_end < start + count)
+        return false;
+
+    const uint32 owner = CL(state->owner_handle);
+    const uint32 hook = CL(state->nwidth_hook);
+    ROMlib_carbon_ppc_frame args = {0};
+    args.words[0] = run_end - run_start;
+    args.words[1] = start - run_start;
+    args.words[3] = (int16)CW(TESysJust);
+    args.words[4] = US_TO_SYN68K(text + run_start);
+    args.words[5] = US_TO_SYN68K(&starts[line]);
+    args.words[6] = US_TO_SYN68K(tep);
+    args.words[7] = owner;
+    uint32 before = 0, after;
+    if (args.words[1] && !te_invoke_hook(owner, hook, 0x3f, &args, &before))
+        return false;
+    args.words[1] += count;
+    if (!te_invoke_hook(owner, hook, 0x3f, &args, &after))
+        return false;
+    *width = (int16)(after - before);
+    return true;
+}
+#endif
+
+static int16 te_measure_run(TEPtr tep, Ptr text, int16 start, int16 count, int16 line, int16 limit)
+{
+#if defined(CYGWIN32) && defined(SDL) && defined(SYN68K)
+    int16 width;
+    if (te_measure_extended(tep, text, start, count, line, limit, &width))
+        return width;
+#else
+    (void)line;
+    (void)limit;
+#endif
+    uint32 result;
+    if (te_invoke_run_hook(tep, text, start, count, te_width_proc_info, &result))
+        return (int16)result;
+    return TextWidth(text, start, count);
+}
+
+static void te_draw_run(TEPtr tep, Ptr text, int16 start, int16 count)
+{
+    uint32 result;
+    if (count <= 0 || !te_invoke_run_hook(tep, text, start, count, te_draw_proc_info, &result))
+        DrawText(text, start, count);
+}
+
+int16 ROMlib_StyleTextWidthInLine(TEPtr tep, int16 start, int16 count, int16 line, int16 limit)
 {
     Handle hText;
     SignedByte hText_flags;
@@ -69,7 +218,7 @@ int16 ROMlib_StyleTextWidth(TEPtr tep, int16 start, int16 count)
     Text = STARH(hText);
 
     if (!TEP_STYLIZED_P(tep)) {
-        retval = TextWidth(Text, start, count);
+        retval = te_measure_run(tep, Text, start, count, line, limit);
         goto cleanup;
     }
 
@@ -109,7 +258,7 @@ int16 ROMlib_StyleTextWidth(TEPtr tep, int16 start, int16 count)
         PORT_TX_FACE(thePort) = ST_ELT_FACE(style);
         PORT_TX_FONT_X(thePort) = ST_ELT_FONT_X(style);
 
-        retval += TextWidth(Text, start, run_len);
+        retval += te_measure_run(tep, Text, start, run_len, line, limit);
         count -= run_len;
         start = next_run_start;
     }
@@ -123,6 +272,11 @@ int16 ROMlib_StyleTextWidth(TEPtr tep, int16 start, int16 count)
 cleanup:
     HSetState(hText, hText_flags);
     return retval;
+}
+
+int16 ROMlib_StyleTextWidth(TEPtr tep, int16 start, int16 count)
+{
+    return ROMlib_StyleTextWidthInLine(tep, start, count, -1, 0);
 }
 
 void te_char_to_point(const TEPtr tep, int16 sel, Point* p)
@@ -152,7 +306,7 @@ void te_char_to_point(const TEPtr tep, int16 sel, Point* p)
     line_start = LINE_START(line_starts, lineno);
     line_end = LINE_START(line_starts, lineno + 1);
 
-    on_break_p = (sel && sel == TEP_LENGTH(tep) && Text[sel - 1] == '\r');
+    on_break_p = (sel && sel == TEP_LENGTH(tep) && ROMlib_te_end_of_line(tep, Text[sel - 1]));
 
     just = TEP_JUST(tep);
     if (just == teFlushDefault)
@@ -507,14 +661,14 @@ void te_draw(TEPtr tep, int16 start, int16 end)
         int16 draw_end = MIN(current_run_end, current_line_end);
         /* A line's range includes its carriage return. It separates lines
          rather than representing a glyph in the rendered text. */
-        if (draw_end > current_posn && Text[draw_end - 1] == '\r')
+        if (draw_end > current_posn && ROMlib_te_end_of_line(tep, Text[draw_end - 1]))
             --draw_end;
         if (current_run_end < current_line_end) {
 #if 0
 	  Point orig_pn = PORT_PEN_LOC (thePort);
 #endif
 
-            DrawText(Text, current_posn, draw_end - current_posn);
+            te_draw_run(tep, Text, current_posn, draw_end - current_posn);
 #if 0
 	  gui_assert (CW (orig_pn.h)
 		      + TextWidth (Text, current_posn,
@@ -527,7 +681,7 @@ void te_draw(TEPtr tep, int16 start, int16 end)
             current_run_end = RUN_START_CHAR(current_run + 1);
         }
         else if (current_run_end > current_line_end) {
-            DrawText(Text, current_posn, draw_end - current_posn);
+            te_draw_run(tep, Text, current_posn, draw_end - current_posn);
             if (current_lineno == end_lineno)
                 break;
             current_line_top += TEP_HEIGHT_FOR_LINE(tep, current_lineno);
@@ -541,7 +695,7 @@ void te_draw(TEPtr tep, int16 start, int16 end)
         else {
             gui_assert(current_run_end == current_line_end);
 
-            DrawText(Text, current_posn, draw_end - current_posn);
+            te_draw_run(tep, Text, current_posn, draw_end - current_posn);
 
             if (current_lineno == end_lineno)
                 break;
@@ -613,7 +767,7 @@ static unsigned te_selection_rects(TEPtr tep, int16 start, int16 end, Rect rects
 
     top = bottom;
     for (lineno_i = start_lineno + 1;
-         (end == length && Text[length - 1] == '\r' ? lineno_i <= end_lineno : lineno_i < end_lineno); lineno_i++)
+         (end == length && ROMlib_te_end_of_line(tep, Text[length - 1]) ? lineno_i <= end_lineno : lineno_i < end_lineno); lineno_i++)
         bottom += TEP_HEIGHT_FOR_LINE(tep, lineno_i);
     if (bottom != top) {
         SetRect(&rects[count++], dest_rect_left, top, dest_rect_right, bottom);
@@ -695,6 +849,81 @@ P2(PUBLIC pascal trap, OSErr, TEGetHiliteRgn, RgnHandle, region, TEHandle, te)
         DisposeRgn(piece);
     return noErr;
 }
+
+#if defined(CYGWIN32) && defined(SDL) && defined(SYN68K)
+static bool te_find_with_hook(TEPtr tep, Ptr text, int16 start, int16 end, int16 pixel, int16* offset)
+{
+    const tehidden* state = te_native_hook_state(tep);
+    if (!state || !HIDDEN_RAW(state->HITTESTHook) || start >= end)
+        return false;
+
+    const uint32 hook = CL((uint32)(uintptr_t)HIDDEN_RAW(state->HITTESTHook));
+    const uint32 owner_address = CL(state->owner_handle);
+    TEHandle owner = (TEHandle)SYN68K_TO_US(owner_address);
+    const SignedByte owner_flags = HGetState((Handle)owner);
+    HLock((Handle)owner);
+    // The ninth PPC argument follows the eight GPR slots in the parameter area.
+    uint32* parameters = (uint32*)NewPtr(15 * sizeof(uint32) + 6);
+    if (!parameters) {
+        HSetState((Handle)owner, owner_flags);
+        return false;
+    }
+    uint16* output = (uint16*)(parameters + 15);
+    const uint32 output_address = US_TO_SYN68K(output);
+    parameters[14] = CL(output_address + 4);
+
+    const int16 font = PORT_TX_FONT_X(thePort), size = PORT_TX_SIZE_X(thePort);
+    const Style face = PORT_TX_FACE(thePort);
+    const TEStyleHandle style = TEP_STYLIZED_P(tep) ? TEP_GET_STYLE(tep) : NULL;
+    int run = style ? te_char_to_run_index(style, start) : 0;
+    bool found = false;
+    while (start < end) {
+        int16 run_end = end;
+        if (style) {
+            StyleRun* runs = TE_STYLE_RUNS(style);
+            STHandle table = TE_STYLE_STYLE_TABLE(style);
+            run_end = MIN(end, RUN_START_CHAR(&runs[run + 1]));
+            style_update_port(&STARH(table)[RUN_STYLE_INDEX(&runs[run])]);
+        }
+        if (run_end <= start)
+            break;
+
+        ROMlib_carbon_ppc_frame args = {0};
+        args.words[0] = run_end - start;
+        args.words[1] = pixel;
+        args.words[3] = US_TO_SYN68K(text + start);
+        args.words[4] = US_TO_SYN68K(tep);
+        args.words[5] = owner_address;
+        args.words[6] = output_address;
+        args.words[7] = output_address + 2;
+        args.stack = US_TO_SYN68K(parameters);
+        uint32 answer;
+        memset(output, 0, 6);
+        if (!te_invoke_hook(owner_address, hook, 0x5f, &args, &answer))
+            break;
+        if (answer) {
+            const unsigned index = CW(output[1]);
+            const unsigned trailing = *(const Byte*)&output[2] == 0;
+            *offset = start + MIN(index + trailing, (unsigned)(run_end - start));
+            found = true;
+            break;
+        }
+
+        const int16 width = te_measure_run(tep, text, start, run_end - start, -1, 0);
+        if (pixel <= width)
+            break;
+        pixel -= width;
+        start = run_end;
+        ++run;
+    }
+    PORT_TX_FONT_X(thePort) = font;
+    PORT_TX_SIZE_X(thePort) = size;
+    PORT_TX_FACE(thePort) = face;
+    DisposPtr((Ptr)parameters);
+    HSetState((Handle)owner, owner_flags);
+    return found;
+}
+#endif
 
 int16 te_find(TEPtr tep, int16 start, int16 end)
 {
@@ -781,7 +1010,11 @@ int16 te_find(TEPtr tep, int16 start, int16 end)
         goto DONE;
     }
 
-    end_limit = ((line_end && line_end == length && Text[line_end - 1] != '\r') ? line_end : line_end - 1);
+    end_limit = ((line_end && line_end == length && !ROMlib_te_end_of_line(tep, Text[line_end - 1])) ? line_end : line_end - 1);
+#if defined(CYGWIN32) && defined(SDL) && defined(SYN68K)
+    if (te_find_with_hook(tep, Text, line_start, end_limit, h - left_offset, &retval))
+        goto DONE;
+#endif
     for (width = left_offset, current_posn = line_start; width < h && current_posn < end_limit; current_posn++) {
         if (TEP_STYLIZED_P(tep))
             char_width = ROMlib_StyleTextWidth(tep, current_posn, 1);
