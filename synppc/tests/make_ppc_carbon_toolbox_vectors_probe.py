@@ -6582,13 +6582,31 @@ def power_activity_operations(probe):
         ("FullProcessorSpeed", [], 1),
         ("SetProcessorSpeed", [0], 0),
         ("CurrentProcessorSpeed", [], 250),
+        ("EnableProcessorCycling", [1], None),
         ("IsProcessorCyclingEnabled", [], 0),
+        ("SetIntModemState", [0x8001], None),
         ("GetIntModemInfo", [], 0),
         ("BatteryCount", [], 0),
         ("GetBatteryVoltage", [0xFFFF], 0),
     ):
         probe.call(name, arguments)
-        p.expect(expected, name + " reports the fixed-clock desktop hardware")
+        if expected is not None:
+            p.expect(expected, name + " reports the fixed-clock desktop hardware")
+
+    probe.call("SetSpindownDisable", [0])
+    probe.call("HardDiskPowered")
+    p.expect(1, "the emulated hard disk starts powered")
+    probe.call("SpinDownHardDisk", [])
+    probe.call("HardDiskPowered")
+    p.expect(0, "explicit spin-down clears the emulated disk power state")
+    check_status("UpdateSystemActivity", [3])
+    probe.call("HardDiskPowered")
+    p.expect(1, "reported disk activity spins the emulated disk back up")
+    probe.call("SetSpindownDisable", [1])
+    probe.call("SpinDownHardDisk", [])
+    probe.call("HardDiskPowered")
+    p.expect(1, "the spindown policy keeps the emulated disk powered")
+    probe.call("SetSpindownDisable", [0])
 
     probe.call("GetSCSIDiskModeAddress")
     p.emit(0x907E0000 | saved)
@@ -6629,6 +6647,30 @@ def power_activity_operations(probe):
         p.expect(0, "removing a power queue record clears its link")
         check_status(remove, [first], -1)
         check_status(remove, [second])
+
+    disk_callback = probe.far_raw(bytes(24))
+    p.routines.append(
+        (disk_callback[1], [0x8083000C, 0x80A40000, 0x38A50001, 0x90A40000, 0x90A3000C, 0x4E800020])
+    )
+    disk_counter = probe.far_raw(bytes(4))
+    probe.call("NewHDSpindownUPP", [disk_callback])
+    p.nonzero("create the hard-disk spindown callback")
+    p.emit(0x907E0000 | (saved + 4))
+    disk_records = []
+    for flags in (1, 0):
+        disk_record = probe.far_raw(struct.pack(">IHHII", 0, 0x4844, flags, 0, 0))
+        disk_records.append(disk_record)
+        probe.arguments([disk_record, probe.slot(saved + 4), disk_counter], 0)
+        p.emit(0x90830008, 0x90A3000C)
+        check_status("HardDiskQInstall", [disk_record])
+    probe.call("SpinDownHardDisk", [])
+    for disk_record, order in zip(disk_records, (2, 1)):
+        probe.arguments([disk_record], 0)
+        p.emit(0x8063000C)
+        p.expect(order, "the disk queue calls pre-spin records before post-spin records")
+        check_status("HardDiskQRemove", [disk_record])
+    probe.call("DisposeHDSpindownUPP", [probe.slot(saved + 4)])
+    check_status("UpdateSystemActivity", [3])
 
     sleep_record = struct.pack(">IHIH", 0, 16, 0, 0)
     first, second = probe.far_raw(sleep_record), probe.far_raw(sleep_record)
@@ -6717,7 +6759,7 @@ def power_activity_operations(probe):
     check_status("GetStartupTimer", [0], -50)
 
     probe.call("PMSelectorCount", [])
-    p.expect(5, "PMSelectorCount stops at the first unsupported dispatch selector")
+    p.expect(0x2C, "PMSelectorCount stops at the first unsupported dispatch selector")
 
     timeouts = (
         ("SetSleepTimeout", "GetSleepTimeout", 0xC1),

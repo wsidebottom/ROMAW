@@ -3238,7 +3238,7 @@ STUB(Microseconds)
     RTS();
 }
 
-enum { power_unimplemented = -4 };
+enum { power_unimplemented = -4, power_disk_activity = 3 };
 
 typedef struct {
     uint32 time;
@@ -3257,6 +3257,7 @@ static struct {
     uint8 sound_mixer_sources;
     BOOLEAN automatic_sleep_disabled;
     BOOLEAN spindown_disabled;
+    BOOLEAN disk_spun_down;
     BOOLEAN dimming_disabled;
     BOOLEAN dimming_suspended;
 } power_preferences;
@@ -3401,6 +3402,55 @@ static void power_notify_state_changes(uint32 changes)
     free(pending);
 }
 
+static void power_spin_down_disk(void)
+{
+    static bool spinning_down;
+    if (spinning_down || power_preferences.spindown_disabled || power_preferences.disk_spun_down)
+        return;
+
+    syn68k_addr_t record;
+    size_t count;
+    if (!power_queue_layout(&power_disk_queue, 16, 0x4844, &record, &count))
+        return;
+
+    struct disk_notification {
+        syn68k_addr_t record, procedure;
+        bool post;
+    };
+    struct disk_notification* pending = count ? calloc(count, sizeof *pending) : NULL;
+    if (count && !pending)
+        return;
+
+    size_t used = 0;
+    while (record) {
+        const syn68k_addr_t procedure = READUL(record + 8);
+        if (procedure && syn68k_memory_span(procedure, 2))
+            pending[used++] = (struct disk_notification){record, procedure, (READUW(record + 6) & 1) != 0};
+        record = READUL(record);
+    }
+    spinning_down = true;
+    const uint32 saved_result = EM_D0;
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        if (pass)
+            power_preferences.disk_spun_down = true;
+        for (size_t index = 0; index < used; ++index) {
+            const struct disk_notification* entry = &pending[index];
+            if (entry->post != (pass != 0))
+                continue;
+            /* A pre-spin callback can unregister another callback before it is called. */
+            if (!power_queue_layout(&power_disk_queue, 16, 0x4844, &record, &count))
+                break;
+            while (record && record != entry->record)
+                record = READUL(record);
+            if (record && READUL(record + 8) == entry->procedure)
+                CToPascalCall(SYN68K_TO_US(entry->procedure), 5 << 3, SYN68K_TO_US(record));
+        }
+    }
+    EM_D0 = saved_result;
+    spinning_down = false;
+    free(pending);
+}
+
 STUB(IMVI_SlpQInstall)
 {
     const bool install = EM_D1 == 0xa28a;
@@ -3415,7 +3465,7 @@ STUB(PowerDispatch)
     uint32 changes = 0;
     switch ((uint16)EM_D0) {
     case 0x00: /* PMSelectorCount reports the last supported selector before the first gap. */
-        EM_D0 = 0x05;
+        EM_D0 = 0x2c;
         break;
     case 0x01: /* PMFeatures: fixed-clock desktop board, with no portable power hardware. */
     case 0x0c: /* GetScaledBatteryInfo: empty flag, warning and level bytes. */
@@ -3449,6 +3499,15 @@ STUB(PowerDispatch)
         if (power_preferences.disk_timeout != (argument))
             changes = power_disk_timeout_changed;
         power_preferences.disk_timeout = argument;
+        break;
+    case 0x06: /* HardDiskPowered */
+        EM_D0 = !power_preferences.disk_spun_down;
+        break;
+    case 0x07: /* SpinDownHardDisk */
+        power_spin_down_disk();
+        break;
+    case 0x0f: /* SetIntModemState: this board has no internal modem. */
+    case 0x19: /* EnableProcessorCycling: this board runs at a fixed clock. */
         break;
     case 0x08: /* IsSpindownDisabled */
         EM_D0 = power_preferences.spindown_disabled;
@@ -3529,6 +3588,8 @@ STUB(PowerDispatch)
         const unsigned activity = argument;
         if (activity < ROMlib_power_activity_count) {
             ROMlib_power_note_activity(activity, CL(Ticks_UL.u));
+            if (activity == power_disk_activity)
+                power_preferences.disk_spun_down = false;
             EM_D0 = noErr;
         }
         else
