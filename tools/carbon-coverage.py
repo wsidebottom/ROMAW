@@ -207,14 +207,20 @@ def audit(reference, native, imports=(), observed=(), companions=None):
         rows.append(
             dict(item, native_archive=implemented, native_call_observed=called, in_reference=item["name"] in exports)
         )
-    pending = [item for name, item in sorted(exports.items()) if name not in main_native]
+    pending = []
+    pending_by_origin = {}
     referenced_companions = {item["library"] for item in native.values() if item["library"]}
-    for item in exports.values():
+    for name, item in sorted(exports.items()):
+        library = "CarbonLib"
         if item.get("section") == -3:
             origin = imported.get(item["offset"])
             if not origin or not origin.get("library"):
                 raise ValueError(f"Missing reference re-export origin: {item['name']}")
-            referenced_companions.add(origin["library"])
+            library = origin["library"]
+            referenced_companions.add(library)
+        if name not in main_native:
+            pending.append(dict(item, library=library))
+            pending_by_origin[library] = pending_by_origin.get(library, 0) + 1
     libraries = {
         "CarbonLib": {
             "reference_exports": len(exports),
@@ -269,6 +275,7 @@ def audit(reference, native, imports=(), observed=(), companions=None):
         "application_pending_strong": sum(not row["native_archive"] and not row["weak"] for row in rows),
         "application_pending_weak": sum(not row["native_archive"] and row["weak"] for row in rows),
         "application": sorted(rows, key=lambda row: (row["native_archive"], row["weak"], row["name"])),
+        "pending_exports_by_origin": dict(sorted(pending_by_origin.items())),
         "pending": pending,
         "note": "Pending entries may already have native bridge delegates or real PEF fallback; neither is counted as a new archive implementation.",
     }

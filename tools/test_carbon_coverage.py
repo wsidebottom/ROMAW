@@ -106,9 +106,10 @@ class CoverageTests(unittest.TestCase):
         reference = {
             "exports": [
                 {"name": "Native", "symbol_class": 2, "code_offset": 0x1234},
-                {"name": "Fallback", "symbol_class": 2},
+                {"name": "Fallback", "symbol_class": 2, "section": -3, "offset": 7},
                 {"name": "Data", "symbol_class": 1},
-            ]
+            ],
+            "imports": [{"name": "Fallback", "library": "ExampleLib", "symbol_class": 2, "index": 7}],
         }
         imports = [
             {"name": name, "symbol_class": kind, "weak": weak}
@@ -127,6 +128,11 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(result["application_native_imports"], 1)
         self.assertEqual(result["application_pending_strong"], 2)
         self.assertEqual(result["application_pending_weak"], 1)
+        self.assertEqual(result["pending_exports_by_origin"], {"CarbonLib": 1, "ExampleLib": 1})
+        self.assertEqual(
+            [(item["name"], item["library"]) for item in result["pending"]],
+            [("Data", "CarbonLib"), ("Fallback", "ExampleLib")],
+        )
         self.assertEqual(result["application_other_native_calls_observed"], 1)
         self.assertFalse(result["claims_full_compatibility"])
         self.assertFalse(result["application"][2]["in_reference"])
