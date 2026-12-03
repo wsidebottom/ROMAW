@@ -195,6 +195,7 @@ void ROMlib_carbon_url_access_reset(void);
 void ROMlib_carbon_navigation_reset(void);
 void ROMlib_carbon_nsl_reset(void);
 void ROMlib_carbon_font_sync_reset(void);
+void ROMlib_carbon_window_groups_reset(void);
 void ROMlib_carbon_icon_services_reset(void);
 void ROMlib_carbon_drag_reset(void);
 void ROMlib_carbon_drag_forget_window(uint32_t window);

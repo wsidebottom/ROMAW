@@ -16,6 +16,7 @@
 #define ROMAW_CARBON_FILE_MANAGER_ENTRIES_H
 
 #include "file_manager.h"
+#include "rsys/afp_catalog.h"
 
 #define CARBON_FILE_PB(name, trap, selector, record)                                           \
     static int carbon_file_##name(ROMlib_carbon_ppc_frame* call_frame)                         \
@@ -40,6 +41,89 @@
     {                                                                  \
         return ROMlib_carbon_file_spec(call_frame, trap, selector);    \
     }
+
+static int carbon_file_afp_block(ROMlib_carbon_ppc_frame* call, const char* name, bool asynchronous,
+                                  uint16_t selector, size_t extent)
+{
+    const HParmBlkPtr block = call->words[0] ?
+        ROMlib_carbon_try_guest_memory(call->words[0], extent, 1) : NULL;
+    if (block && !ROMlib_afp_is_volume((VCB*)ROMlib_findvcb(CW(block->ioParam.ioVRefNum), NULL, NULL, TRUE))) {
+        ROMlib_carbon_reference original;
+        if (ROMlib_carbon_load_reference("InterfaceLib", name, &original))
+            return ROMlib_carbon_invoke_frame(original.function, call);
+    }
+    return ROMlib_carbon_file_parameter_block(call, asynchronous ? 0xa660 : 0xa260, selector, extent);
+}
+
+static int carbon_file_PBHGetDirAccessAsync(ROMlib_carbon_ppc_frame* call)
+{
+    return carbon_file_afp_block(call, "PBHGetDirAccessAsync", true, 0x32, ROMlib_afp_access_size);
+}
+
+static int carbon_file_PBHGetDirAccessSync(ROMlib_carbon_ppc_frame* call)
+{
+    return carbon_file_afp_block(call, "PBHGetDirAccessSync", false, 0x32, ROMlib_afp_access_size);
+}
+
+static int carbon_file_PBHSetDirAccessAsync(ROMlib_carbon_ppc_frame* call)
+{
+    return carbon_file_afp_block(call, "PBHSetDirAccessAsync", true, 0x33, ROMlib_afp_access_size);
+}
+
+static int carbon_file_PBHSetDirAccessSync(ROMlib_carbon_ppc_frame* call)
+{
+    return carbon_file_afp_block(call, "PBHSetDirAccessSync", false, 0x33, ROMlib_afp_access_size);
+}
+
+static int carbon_file_PBHMapIDAsync(ROMlib_carbon_ppc_frame* call)
+{
+    return carbon_file_afp_block(call, "PBHMapIDAsync", true, 0x34, ROMlib_afp_object_size);
+}
+
+static int carbon_file_PBHMapIDSync(ROMlib_carbon_ppc_frame* call)
+{
+    return carbon_file_afp_block(call, "PBHMapIDSync", false, 0x34, ROMlib_afp_object_size);
+}
+
+static int carbon_file_PBHMapNameAsync(ROMlib_carbon_ppc_frame* call)
+{
+    return carbon_file_afp_block(call, "PBHMapNameAsync", true, 0x35, ROMlib_afp_object_size);
+}
+
+static int carbon_file_PBHMapNameSync(ROMlib_carbon_ppc_frame* call)
+{
+    return carbon_file_afp_block(call, "PBHMapNameSync", false, 0x35, ROMlib_afp_object_size);
+}
+
+static int carbon_file_PBHGetLogInInfoSync(ROMlib_carbon_ppc_frame* call)
+{
+    return carbon_file_afp_block(call, "PBHGetLogInInfoSync", false, 0x31, ROMlib_afp_object_size);
+}
+
+static int carbon_file_PBHGetLogInInfoAsync(ROMlib_carbon_ppc_frame* call)
+{
+    return carbon_file_afp_block(call, "PBHGetLogInInfoAsync", true, 0x31, ROMlib_afp_object_size);
+}
+
+static int carbon_file_PBGetForeignPrivsAsync(ROMlib_carbon_ppc_frame* call)
+{
+    return carbon_file_afp_block(call, "PBGetForeignPrivsAsync", true, 0x60, ROMlib_afp_foreign_size);
+}
+
+static int carbon_file_PBSetForeignPrivsAsync(ROMlib_carbon_ppc_frame* call)
+{
+    return carbon_file_afp_block(call, "PBSetForeignPrivsAsync", true, 0x61, ROMlib_afp_foreign_size);
+}
+
+static int carbon_file_PBGetForeignPrivsSync(ROMlib_carbon_ppc_frame* call)
+{
+    return carbon_file_afp_block(call, "PBGetForeignPrivsSync", false, 0x60, ROMlib_afp_foreign_size);
+}
+
+static int carbon_file_PBSetForeignPrivsSync(ROMlib_carbon_ppc_frame* call)
+{
+    return carbon_file_afp_block(call, "PBSetForeignPrivsSync", false, 0x61, ROMlib_afp_foreign_size);
+}
 
 CARBON_FILE_PB(PBAllocContigAsync, 0xa610, -1, ioParam)
 CARBON_FILE_PB(PBAllocContigSync, 0xa210, -1, ioParam)

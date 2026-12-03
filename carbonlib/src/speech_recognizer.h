@@ -18,6 +18,7 @@
 
 enum {
     sr_bad_recognizer = -5104,
+    sr_no_feedback = -5110,
     sr_no_model = -5117,
     sr_new_channel = 0x0418000c,
     sr_speak_text = 0x0624000c,
@@ -47,8 +48,10 @@ static int carbon_SRNewRecognizer(ROMlib_carbon_ppc_frame* call)
 
     sr_object* recognizer;
     const OSErr status = sr_new(system->token, sr_recognizer, 0, 0, &recognizer);
-    if (!status)
+    if (!status) {
+        recognizer->feedback_mode = system->feedback_mode;
         font_store32(output, recognizer->token);
+    }
     return font_result(call, status);
 }
 
@@ -125,6 +128,99 @@ static int carbon_SRSpeakText(ROMlib_carbon_ppc_frame* call)
     }
     const uint32_t args[] = {recognizer->speech_channel, text, length};
     return font_result(call, sr_synthesis_service(sr_speak_text, args));
+}
+
+static OSErr sr_paint_feedback(sr_object* recognizer, const Byte* text, uint32_t length, bool recognized)
+{
+    HIDDEN_GrafPtr previous;
+    C_GetPort(&previous);
+    if (!sr_feedback_window_exists(recognizer->feedback_window)) {
+        Str255 title = {18, 'S', 'p', 'e', 'e', 'c', 'h', ' ', 'R', 'e', 'c', 'o', 'g', 'n', 'i', 't', 'i', 'o', 'n'};
+        Rect feedback_bounds = {CW(54), CW(32), CW(112), CW(392)};
+        recognizer->feedback_window = C_NewWindow(NULL, &feedback_bounds, title, TRUE, noGrowDocProc, (WindowPtr)-1, FALSE, 0);
+        if (!recognizer->feedback_window) {
+            C_SetPort(HIDDEN_NATIVE(previous));
+            return memFullErr;
+        }
+    }
+    WindowPtr window = recognizer->feedback_window;
+    C_ShowWindow(window);
+    C_SetPort(window);
+    Rect content = {0, 0, CW(58), CW(360)};
+    C_EraseRect(&content);
+    C_TextFace(recognized ? bold : 0);
+    const uint32_t visible = length < 144 ? length : 144;
+    for (uint32_t line = 0; line < visible; line += 48) {
+        C_MoveTo(8, 16 + 15 * (line / 48));
+        C_DrawText((Ptr)(text + line), 0, visible - line < 48 ? visible - line : 48);
+    }
+    C_SetPort(HIDDEN_NATIVE(previous));
+    return noErr;
+}
+
+static int sr_draw_feedback(ROMlib_carbon_ppc_frame* call, const char* name, bool recognized, bool speak)
+{
+    sr_object* recognizer = sr_find(call->words[0]);
+    if (!recognizer)
+        return sr_saved(name, call, sr_bad_recognizer);
+    if (recognizer->kind != sr_recognizer)
+        return font_result(call, sr_bad_recognizer);
+    if (recognizer->feedback_mode != 1)
+        return font_result(call, sr_no_feedback);
+    const uint32_t length = call->words[2], address = call->words[1];
+    const Byte* text = length && address ? ROMlib_carbon_try_guest_memory(address, length, 0) : NULL;
+    if (length > INT32_MAX || (length && !text))
+        return font_result(call, paramErr);
+
+    const OSErr status = sr_paint_feedback(recognizer, text, length, recognized);
+    if (!status && speak)
+        return carbon_SRSpeakText(call);
+    return font_result(call, status);
+}
+
+static int carbon_SRDrawText(ROMlib_carbon_ppc_frame* call)
+{
+    return sr_draw_feedback(call, "SRDrawText", false, false);
+}
+
+static int carbon_SRDrawRecognizedText(ROMlib_carbon_ppc_frame* call)
+{
+    return sr_draw_feedback(call, "SRDrawRecognizedText", true, false);
+}
+
+static int carbon_SRSpeakAndDrawText(ROMlib_carbon_ppc_frame* call)
+{
+    return sr_draw_feedback(call, "SRSpeakAndDrawText", false, true);
+}
+
+static int sr_process_feedback(ROMlib_carbon_ppc_frame* call, const char* name, bool beginning)
+{
+    sr_object* recognizer = sr_find(call->words[0]);
+    if (!recognizer)
+        return sr_saved(name, call, sr_bad_recognizer);
+    if (recognizer->kind != sr_recognizer)
+        return font_result(call, sr_bad_recognizer);
+    if (recognizer->feedback_mode != 1)
+        return font_result(call, sr_no_feedback);
+    static const Byte processing[] = "Processing";
+    static const Byte failed[] = "Command not recognized";
+    if (call->words[1])
+        return font_result(call, sr_paint_feedback(recognizer, failed, sizeof failed - 1, true));
+    if (beginning)
+        return font_result(call, sr_paint_feedback(recognizer, processing, sizeof processing - 1, false));
+    if (sr_feedback_window_exists(recognizer->feedback_window))
+        C_HideWindow(recognizer->feedback_window);
+    return font_result(call, noErr);
+}
+
+static int carbon_SRProcessBegin(ROMlib_carbon_ppc_frame* call)
+{
+    return sr_process_feedback(call, "SRProcessBegin", true);
+}
+
+static int carbon_SRProcessEnd(ROMlib_carbon_ppc_frame* call)
+{
+    return sr_process_feedback(call, "SRProcessEnd", false);
 }
 
 static int carbon_SRStopSpeech(ROMlib_carbon_ppc_frame* call)

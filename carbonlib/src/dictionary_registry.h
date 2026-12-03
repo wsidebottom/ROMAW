@@ -183,24 +183,63 @@ static int carbon_DCMUnregisterDictionary(ROMlib_carbon_ppc_frame* call)
     return font_result(call, noErr);
 }
 
+static OSErr dcm_file_permission(FSSpec spec, uint16_t* permission)
+{
+    CInfoPBRec catalog = {0};
+    PP_RAW(catalog.hFileInfo.ioNamePtr) = (StringPtr)RM((Ptr)spec.name);
+    catalog.hFileInfo.ioVRefNum = spec.vRefNum;
+    catalog.hFileInfo.ioDirID = spec.parID;
+    const OSErr status = PBGetCatInfo(&catalog, FALSE);
+    if (!status)
+        *permission = !(catalog.hFileInfo.ioFlAttrib & 1);
+    return status;
+}
+
+static int carbon_DCMSetDictionaryProperty(ROMlib_carbon_ppc_frame* call)
+{
+    dcm_registered_file* entry = *dcm_file_slot(call->words[0]);
+    if (!entry)
+        return dcm_registry_saved(call, "DCMSetDictionaryProperty", dcm_not_dictionary);
+    if (call->words[1] != TICK("perm"))
+        return font_result(call, dcm_bad_property);
+    const Byte* input = call->words[3] && call->words[2] == 2 ?
+        ROMlib_carbon_try_guest_memory(call->words[3], 2, 0) : NULL;
+    if (!input || font_read16(input) > 1)
+        return font_result(call, dcm_registry_param);
+    if (entry->writer)
+        return font_result(call, dcm_busy);
+    return font_result(call, font_read16(input) ? C_FSpRstFLock(&entry->spec) : C_FSpSetFLock(&entry->spec));
+}
+
 static int carbon_DCMGetDictionaryProperty(ROMlib_carbon_ppc_frame* call)
 {
     const dcm_registered_file* entry = *dcm_file_slot(call->words[0]);
     if (!entry)
         return dcm_registry_saved(call, "DCMGetDictionaryProperty", dcm_not_dictionary);
-    if (call->words[1] != TICK("amtd"))
+    const Byte* data = entry->method + 1;
+    uint32_t length = entry->method[0];
+    Byte encoded[2];
+    if (call->words[1] == TICK("perm")) {
+        uint16_t permission;
+        const OSErr status = dcm_file_permission(entry->spec, &permission);
+        if (status)
+            return font_result(call, status);
+        font_store16(encoded, permission);
+        data = encoded;
+        length = sizeof encoded;
+    }
+    else if (call->words[1] != TICK("amtd"))
         return font_result(call, dcm_bad_property);
     Byte* actual = font_output(call->words[3], 4);
     if (!actual)
         return font_result(call, dcm_registry_param);
-    const uint32_t length = entry->method[0];
     font_store32(actual, length);
     if (call->words[2] < length)
         return font_result(call, dcm_registry_overflow);
     Byte* output = font_output(call->words[4], length);
     if (!output)
         return font_result(call, dcm_registry_param);
-    memcpy(output, entry->method + 1, length);
+    memcpy(output, data, length);
     return font_result(call, noErr);
 }
 
@@ -211,13 +250,14 @@ static int carbon_DCMGetDictionaryPropertyList(ROMlib_carbon_ppc_frame* call)
     Byte* count = font_output(call->words[2], 4);
     if (!count)
         return font_result(call, dcm_registry_param);
-    font_store32(count, 1);
-    if (!call->words[1])
+    font_store32(count, 2);
+    if (call->words[1] < 2)
         return font_result(call, dcm_registry_overflow);
-    Byte* property = font_output(call->words[3], 4);
+    Byte* property = font_output(call->words[3], 8);
     if (!property)
         return font_result(call, dcm_registry_param);
     font_store32(property, TICK("amtd"));
+    font_store32(property + 4, TICK("perm"));
     return font_result(call, noErr);
 }
 

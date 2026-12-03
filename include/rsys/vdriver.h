@@ -78,6 +78,10 @@ extern boolean_t vdriver_acceptable_mode_p(int width, int height, int bpp, boole
                                            boolean_t exact_match_p);
 #endif
 
+#if defined(SDL)
+extern int ROMlib_sdl_guest_screen_updates(int enable);
+#endif
+
 #if !defined(vdriver_set_colors)
 extern void vdriver_set_colors(int first_color, int num_colors, const struct ColorSpec* color_array);
 #endif

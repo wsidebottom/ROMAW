@@ -33,6 +33,7 @@
 import argparse
 import hashlib
 import json
+import plistlib
 import math
 import re
 import struct
@@ -2358,6 +2359,12 @@ def file_spec_operations(probe):
         )
         + struct.pack(">2H", 0x7000, 0x4E75)
     )
+    call("GetPathFromTranslationDialog", [0, kind_app, accepted_types, open_method, translation], -50)
+    call("GetPathFromTranslationDialog", [original, kind_app, accepted_types, open_method, translation])
+    probe.arguments([open_method], 0)
+    p.emit(0x80630000)
+    p.expect(0x0001BEEF, "the translation dialog returns a direct path for a native file type")
+
     desktop_dispatch = probe.far_raw(desktop_code_bytes)
     saved_desktop_dispatch = probe.far_raw(bytes(8))
     desktop_code = probe.slot(saved_desktop_dispatch[1] + 4)
@@ -7391,16 +7398,77 @@ def sound_converter_operations(probe):
 
     raw = format_record(b"raw ", 8000, 1, 8)
     stereo = format_record(b"twos", 16000, 2, 16)
+
+    mixer_state = probe.far_raw(bytes(4))
+    mixer_desc = probe.far_raw(struct.pack(">4s4s4sII", b"nift", b"mixw", b"RMAW", 0, 0))
+    mixer_code = probe.far_raw(bytes(8))
+    descriptor_out = probe.far_raw(bytes(4))
+    component_out = probe.far_raw(bytes(4))
+    mixer_out = probe.far_raw(bytes(4))
+    descriptor = probe.slot(descriptor_out[1])
+    component = probe.slot(component_out[1])
+    mixer = probe.slot(mixer_out[1])
+    offset = mixer_state[1]
+    p.routines.append((mixer_code[1], [
+        0x3C820000 | ((offset + 0x8000) >> 16),
+        0x80630000,
+        0x90640000 | (offset & 0xFFFF),
+        0x38600000,
+        0x4E800020,
+    ]))
+
+    def save_reference(output):
+        p.emit(0x7C601B78)
+        probe.arguments([output], 0)
+        p.emit(0x90030000)
+
+    probe.call("NewRoutineDescriptor", [mixer_code, 0x3F0, 1])
+    p.nonzero("the mixer component callback has a routine descriptor")
+    save_reference(descriptor_out)
+    probe.call("RegisterComponent", [mixer_desc, descriptor, 0, 0, 0, 0])
+    p.nonzero("register a guest Sound Manager mixer component")
+    save_reference(component_out)
+    probe.call("OpenMixerSoundComponent", [stereo, 0, mixer_out])
+    p.expect(0, "mixer open initializes and configures the registered component")
+    probe.arguments([probe.slot(mixer_state[1])], 0)
+    p.expect(0x00080005, "mixer output configuration sends the documented parameters")
+    probe.call("CountComponentInstances", [component])
+    p.expect(1, "opening the mixer retains the component instance")
+    probe.call("CloseMixerSoundComponent", [mixer])
+    p.expect(0, "mixer close disposes the component instance")
+    probe.call("CountComponentInstances", [component])
+    p.expect(0, "closing the mixer releases the component instance")
+    probe.call("UnregisterComponent", [component])
+    p.expect(0, "the mixer fixture unregisters its component")
+    probe.call("DisposeRoutineDescriptor", [descriptor])
+
     call("Open", [0, stereo, probe.ptr(base)], -50)
     call("Open", [raw, stereo, probe.ptr(base)])
     p.emit(0x807E0000 | base)
     p.nonzero("open publishes a converter")
+    read_info = probe.ptr(base + 64)
+    rate_8k = probe.far_raw(struct.pack(">I", 8000 << 16))
+    rate_16k = probe.far_raw(struct.pack(">I", 16000 << 16))
+    mono = probe.far_raw(struct.pack(">H", 1))
+    stereo_channels = probe.far_raw(struct.pack(">H", 2))
+    call("GetInfo", [converter, 0x73726174, read_info])
+    word(64, 16000 << 16, "the Sound Converter reports its output sample rate")
+    call("GetInfo", [converter, 0x636F6D70, read_info])
+    word(64, 0x74776F73, "the Sound Converter reports the packed output format")
+    call("SetInfo", [converter, 0x73726174, rate_8k])
+    call("SetInfo", [converter, 0x6368616E, mono])
+    call("GetBufferSizes", [converter, 3, result_frames, probe.ptr(base + 16), result_bytes])
+    word(12, 6, "the new sample rate and channel count change the output size")
+    call("SetInfo", [converter, 0x73726174, rate_16k])
+    call("SetInfo", [converter, 0x6368616E, stereo_channels])
+
     call("GetBufferSizes", [converter, 3, result_frames, probe.ptr(base + 16), result_bytes])
     word(8, 3, "input buffers contain three PCM frames")
     word(16, 3, "input size accounts for the mono 8-bit stride")
     word(12, 24, "output size accounts for rate, sample width and both channels")
     call("ConvertBuffer", [converter, probe.ptr(base + 24), 3, probe.ptr(base + 24), result_frames, result_bytes], -50)
     call("BeginConversion", [converter])
+    call("SetInfo", [converter, 0x73726174, rate_8k], -50)
     struct.pack_into(">I", p.data, base + 24, 0x0080FFA5)
     struct.pack_into(">I", p.data, base + 48, 0x5AA55AA5)
     call("ConvertBuffer", [converter, probe.ptr(base + 24), 3, probe.ptr(base + 24), result_frames, result_bytes])
@@ -7519,6 +7587,19 @@ def sound_converter_operations(probe):
 
 
 def power_activity_operations(probe):
+    battery_state = probe.far_raw(bytes([0xFF]))
+    battery_charge = probe.far_raw(bytes([0xFF]))
+    probe.call("BatteryStatus", [0, battery_charge])
+    probe.p.expect(-50, "Portable battery status validates its outputs")
+    probe.call("BatteryStatus", [battery_state, battery_charge])
+    probe.p.expect(0, "Windows supplies the current battery or AC state")
+    probe.arguments([battery_state], 0)
+    probe.p.emit(0x88630000, 0x706300C0)
+    probe.p.expect(0, "Portable battery status leaves reserved bits clear")
+    for power_call in ("AOff", "BOff", "AOnIgnoreModem", "BOn", "AOn"):
+        probe.call(power_call, [])
+        probe.p.expect(0, f"{power_call} dispatches the native serial power operation")
+
     p = probe.p
     overall = probe.raw(struct.pack(">HIH", 0, 0xA5A5A5A5, 0xBEEF))
     disk = probe.raw(struct.pack(">HIH", 3, 0xA5A5A5A5, 0xBEEF))
@@ -11601,6 +11682,7 @@ SR_GRAMMAR_APIS = (
     "SRNewLanguageObjectFromHandle", "SRNewLanguageObjectFromDataFile",
     "SRNewRecognizer", "SRSetLanguageModel", "SRGetLanguageModel",
     "SRSpeakText", "SRStopSpeech", "SRSpeechBusy", "SRIdle",
+    "SRDrawText", "SRDrawRecognizedText", "SRSpeakAndDrawText", "SRProcessBegin", "SRProcessEnd",
 )
 
 
@@ -11644,6 +11726,23 @@ def speech_grammar_objects(probe):
     call("SRIdle", [])
     call("SRSpeechBusy", [recognizer_id])
     call("SRStopSpeech", [recognizer_id])
+    call("SRDrawText", [recognizer_id, text, 4], -5110)
+    call("SRReleaseObject", [recognizer_id])
+    feedback = probe.far_raw(struct.pack(">H", 1))
+    old_port = probe.far_raw(bytes(4))
+    new_port = probe.far_raw(bytes(4))
+    call("SRSetProperty", [system_id, 0x6662776E, feedback, 2])
+    call("SRNewRecognizer", [system_id, recognizer, 0])
+    probe.call("GetPort", [old_port])
+    call("SRDrawText", [recognizer_id, text, 4])
+    call("SRDrawRecognizedText", [recognizer_id, replacement, 4])
+    call("SRSpeakAndDrawText", [recognizer_id, 0, 0])
+    call("SRProcessBegin", [recognizer_id, 0])
+    call("SRProcessEnd", [recognizer_id, 1])
+    call("SRProcessEnd", [recognizer_id, 0])
+    probe.call("GetPort", [new_port])
+    probe.arguments([probe.slot(old_port[1]), probe.slot(new_port[1])], 0)
+    p.equal("the feedback window restores the caller's QuickDraw port")
     call("SRReleaseObject", [recognizer_id])
     call("SRGetReference", [word_id, result])
     probe.arguments([result_id, word_id], 0)
@@ -11730,6 +11829,339 @@ def speech_grammar_objects(probe):
     call("SRReleaseObject", [word_id], -5125)
 
 
+KEYCHAIN_ITEM_APIS = (
+    "KCNewItem", "KCReleaseItem", "KCSetData", "KCGetData", "KCSetAttribute", "KCGetAttribute",
+    "KCSetInteractionAllowed", "KCIsInteractionAllowed", "KCAddCallback", "KCRemoveCallback",
+    "KCMakeKCRefFromFSSpec", "KCReleaseKeychain", "KCGetKeychainName", "KCGetStatus", "KCLock", "KCUnlock",
+    "KCCountKeychains", "KCGetIndKeychain", "KCGetDefaultKeychain", "KCSetDefaultKeychain",
+    "kcgetkeychainname", "kcunlock", "KCMakeAliasFromKCRef", "KCMakeKCRefFromAlias",
+    "KCFindFirstItem", "KCFindNextItem", "KCReleaseSearch", "KCGetKeychain",
+    "KCAddItem", "KCUpdateItem", "KCDeleteItem",
+    "KCCopyItem", "KCAddGenericPassword", "KCFindGenericPassword",
+    "kcaddgenericpassword", "kcfindgenericpassword",
+    "KCAddInternetPassword", "KCFindInternetPassword", "KCAddInternetPasswordWithPath", "KCFindInternetPasswordWithPath",
+    "kcaddinternetpassword", "kcfindinternetpassword", "kcaddinternetpasswordwithpath", "kcfindinternetpasswordwithpath",
+    "KCAddAppleSharePassword", "KCFindAppleSharePassword", "kcaddapplesharepassword", "kcfindapplesharepassword",
+    "KCCreateKeychain", "kccreatekeychain", "KCGetKeychainManagerVersion",
+)
+
+
+def keychain_file_operations(probe, volume):
+    p = probe.p
+    filename = b"ROMAW Keychain Fixture"
+    leaf = probe.far_raw(bytes([len(filename)]) + filename)
+    spec = probe.far_raw(bytes(70))
+    fork = probe.far_raw(bytes(8))
+    refnum = probe.slot(fork[1] + 4)
+    wire = bytes.fromhex("524b433100000048000102030405060708090a0b0c0d0e0f101112131415161718191a1b64acc1bccd0c4a87accf9a9ba2bdb983ebd3676a10e59559a14e340a2f2a57d4459d52fd561fc96756281c3883b39281d1be095890c0d3792bfe4bfc1e4450df07c00db2dc658e6b653a1264561700247a59ce78d06b0bc2")
+    data = probe.far_raw(wire)
+    size = probe.far_raw(struct.pack(">I", len(wire)))
+    reference = probe.far_raw(bytes(4))
+    store = probe.slot(reference[1])
+    status = probe.far_raw(bytes(4))
+    name = probe.far_raw(bytes(64))
+    password = b"fixture-password"
+    valid = probe.far_raw(bytes([len(password)]) + password)
+    invalid = probe.far_raw(bytes([5]) + b"wrong")
+
+    def checked(name, args, expected=0):
+        probe.call(name, args)
+        p.expect(expected, name + " returns the expected native Keychain file result")
+
+    checked("FSMakeFSSpec", [volume, probe.slot(0x1F42), leaf, spec], -43)
+    checked("FSpCreate", [spec, 0x524F4D41, 0x4B43484E, 0])
+    checked("FSpOpenDF", [spec, 2, fork])
+    probe.arguments([fork], 0)
+    p.emit(0xA8830000, 0x90830004)
+    checked("FSWrite", [refnum, size, data])
+    checked("FSClose", [refnum])
+    baseline = probe.far_raw(bytes(4))
+    enumerated = probe.far_raw(bytes(4))
+    probe.call("KCCountKeychains", [])
+    p.emit(0x7C601B78)
+    probe.arguments([baseline], 0)
+    p.emit(0x90030000)
+    checked("KCMakeKCRefFromFSSpec", [spec, reference])
+    probe.call("KCCountKeychains", [])
+    p.emit(0x7C601B78)
+    probe.arguments([baseline], 0)
+    p.emit(0x80830000, 0x38840001, 0x7C030378)
+    p.equal("the native file appears once in the Keychain list")
+    checked("KCGetIndKeychain", [1, enumerated])
+    probe.arguments([probe.slot(enumerated[1]), store], 0)
+    p.equal("enumeration returns another reference to the same file")
+    checked("KCReleaseKeychain", [enumerated])
+    alias_ref = probe.far_raw(bytes(4))
+    alias = probe.slot(alias_ref[1])
+    checked("KCMakeAliasFromKCRef", [store, alias_ref])
+    checked("KCMakeKCRefFromAlias", [alias, enumerated])
+    probe.arguments([probe.slot(enumerated[1]), store], 0)
+    p.equal("resolving a native Keychain alias retains the existing file reference")
+    checked("KCReleaseKeychain", [enumerated])
+    probe.call("DisposeHandle", [alias])
+    checked("KCSetDefaultKeychain", [store])
+    checked("KCGetDefaultKeychain", [enumerated])
+    probe.arguments([probe.slot(enumerated[1]), store], 0)
+    p.equal("the default Keychain preserves the selected native reference")
+    checked("KCReleaseKeychain", [enumerated])
+
+    checked("KCGetKeychainName", [store, name])
+    probe.arguments([name], 0)
+    p.emit(0x80630000)
+    p.expect(int.from_bytes(bytes([len(filename)]) + filename[:3], "big"), "the file name is returned as a Pascal string")
+    checked("KCUnlock", [store, invalid], -25293)
+    checked("KCGetStatus", [store, status])
+    probe.arguments([status], 0)
+    p.emit(0x80630000)
+    p.expect(0, "incorrect credentials leave the native keychain locked")
+    checked("kcgetkeychainname", [store, name])
+    probe.arguments([name], 0)
+    p.emit(0x80630000)
+    p.expect(int.from_bytes(filename[:4], "big"), "the C entry returns the same Keychain name")
+    checked("KCUnlock", [store, valid])
+    checked("KCLock", [store])
+    checked("kcunlock", [0, probe.far_raw(password + bytes(1))])
+    checked("KCGetStatus", [store, status])
+    probe.arguments([status], 0)
+    p.emit(0x80630000)
+    p.expect(7, "authenticated access unlocks the writable native keychain")
+    search_ref = probe.far_raw(bytes(4))
+    item_ref = probe.far_raw(bytes(4))
+    search = probe.slot(search_ref[1])
+    item = probe.slot(item_ref[1])
+    secret = probe.far_raw(bytes(4))
+    checked("KCFindFirstItem", [store, 0, search_ref, item_ref])
+    checked("KCGetKeychain", [item, enumerated])
+    probe.arguments([probe.slot(enumerated[1]), store], 0)
+    p.equal("a found Keychain item identifies its owning file")
+    checked("KCReleaseKeychain", [enumerated])
+    checked("KCGetData", [item, 4, secret, 0])
+    probe.arguments([secret], 0)
+    p.emit(0x80630000)
+    p.expect(0x41424344, "the first keychain item returns its authenticated payload")
+    checked("KCReleaseItem", [item_ref])
+    checked("KCFindNextItem", [search, item_ref])
+    checked("KCGetData", [item, 4, secret, 0])
+    probe.arguments([secret], 0)
+    p.emit(0x80630000)
+    p.expect(0x45464748, "the next item returns its distinct authenticated payload")
+    checked("KCFindNextItem", [search, enumerated], -25300)
+    checked("KCReleaseSearch", [search_ref])
+    checked("KCReleaseItem", [item_ref])
+    account = probe.far_raw(b"test")
+    filter_attr = probe.far_raw(struct.pack(">III", 0x61636374, 4, 0))
+    filter_list = probe.far_raw(struct.pack(">II", 1, 0))
+    probe.arguments([filter_attr, account], 0)
+    p.emit(0x90830008)
+    probe.arguments([filter_list, filter_attr], 0)
+    p.emit(0x90830004)
+    checked("KCFindFirstItem", [store, filter_list, search_ref, item_ref])
+    checked("KCGetData", [item, 4, secret, 0])
+    probe.arguments([secret], 0)
+    p.emit(0x80630000)
+    p.expect(0x45464748, "an account filter selects only the matching Keychain item")
+    checked("KCFindNextItem", [search, enumerated], -25300)
+    checked("KCReleaseSearch", [search_ref])
+
+    checked("KCLock", [store])
+    checked("KCGetStatus", [store, status])
+    probe.arguments([status], 0)
+    p.emit(0x80630000)
+    p.expect(0, "locking clears the authenticated keychain session")
+    checked("KCGetData", [item, 4, secret, 0], -25304)
+    checked("KCReleaseItem", [item_ref])
+    checked("KCUnlock", [store, valid])
+    initial = probe.far_raw(b"IJKL")
+    latest = probe.far_raw(b"MNOP")
+    checked("KCNewItem", [0x67656E70, 0x524D4157, 4, initial, item_ref])
+    checked("KCSetAttribute", [item, filter_attr])
+    checked("KCAddItem", [item], -25299)
+    new_account = probe.far_raw(b"work")
+    probe.arguments([filter_attr, new_account], 0)
+    p.emit(0x90830008)
+    checked("KCSetAttribute", [item, filter_attr])
+    checked("KCAddItem", [item])
+    checked("KCSetData", [item, 4, latest])
+    checked("KCUpdateItem", [item])
+    checked("KCReleaseItem", [item_ref])
+    checked("KCLock", [store])
+    checked("KCUnlock", [store, valid])
+    checked("KCFindFirstItem", [store, filter_list, search_ref, item_ref])
+    checked("KCGetData", [item, 4, secret, 0])
+    probe.arguments([secret], 0)
+    p.emit(0x80630000)
+    p.expect(0x4D4E4F50, "reopening the keychain reads the encrypted update from disk")
+    checked("KCReleaseSearch", [search_ref])
+    checked("KCDeleteItem", [item])
+    checked("KCReleaseItem", [item_ref])
+    checked("KCFindFirstItem", [store, filter_list, search_ref, item_ref], -25300)
+    copied_ref = probe.far_raw(bytes(4))
+    copied = probe.slot(copied_ref[1])
+    checked("KCNewItem", [0x67656E70, 0x524D4157, 4, initial, item_ref])
+    checked("KCSetAttribute", [item, filter_attr])
+    checked("KCCopyItem", [item, store, copied_ref])
+    checked("KCGetData", [copied, 4, secret, 0])
+    probe.arguments([secret], 0)
+    p.emit(0x80630000)
+    p.expect(0x494A4B4C, "a copied item retains its secret data")
+    checked("KCDeleteItem", [copied])
+    checked("KCReleaseItem", [copied_ref])
+    checked("KCReleaseItem", [item_ref])
+
+    actual = probe.far_raw(bytes(4))
+    service = b"ROMAWService"
+    service_p = probe.far_raw(bytes([len(service)]) + service)
+    service_c = probe.far_raw(service + bytes(1))
+    account_p = probe.far_raw(bytes([4]) + b"demo")
+    account_c = probe.far_raw(b"demo" + bytes(1))
+    checked("KCAddGenericPassword", [service_p, account_p, 4, latest, item_ref])
+    checked("KCReleaseItem", [item_ref])
+    checked("kcaddgenericpassword", [service_c, account_c, 4, latest, 0], -25299)
+    checked("KCFindGenericPassword", [service_p, account_p, 3, secret, actual, 0], -25301)
+    checked("kcfindgenericpassword", [service_c, account_c, 4, secret, actual, item_ref])
+    probe.arguments([secret], 0)
+    p.emit(0x80630000)
+    p.expect(0x4D4E4F50, "the C-string finder reads a password added with Pascal strings")
+    checked("KCDeleteItem", [item])
+    checked("KCReleaseItem", [item_ref])
+    checked("kcaddgenericpassword", [service_c, account_c, 4, initial, 0])
+    checked("KCFindGenericPassword", [service_p, account_p, 4, secret, actual, item_ref])
+    probe.arguments([secret], 0)
+    p.emit(0x80630000)
+    p.expect(0x494A4B4C, "the Pascal-string finder reads a password added with C strings")
+    checked("KCDeleteItem", [item])
+    checked("KCReleaseItem", [item_ref])
+    for pascal, add, find, add_path, find_path in (
+        (True, "KCAddInternetPassword", "KCFindInternetPassword", "KCAddInternetPasswordWithPath",
+         "KCFindInternetPasswordWithPath"),
+        (False, "kcaddinternetpassword", "kcfindinternetpassword", "kcaddinternetpasswordwithpath",
+         "kcfindinternetpasswordwithpath"),
+    ):
+        def text(value):
+            return probe.far_raw(bytes([len(value)]) + value if pascal else value + bytes(1))
+
+        host = text(b"fixture.invalid")
+        domain = text(b"ROMAW")
+        account = text(b"demo")
+        path = text(b"/scope")
+        scheme = [443, 0x68747473, 0x64666C74]
+        for add_name, find_name, fields in (
+            (add, find, [host, domain, account]),
+            (add_path, find_path, [host, domain, account, path]),
+        ):
+            checked(add_name, fields + scheme + [4, latest, item_ref])
+            checked("KCReleaseItem", [item_ref])
+            checked(find_name, fields + scheme + [4, secret, actual, item_ref])
+            probe.arguments([secret], 0)
+            p.emit(0x80630000)
+            p.expect(0x4D4E4F50, "the internet password ABI preserves stack-passed outputs")
+            checked("KCDeleteItem", [item])
+            checked("KCReleaseItem", [item_ref])
+
+    signature = probe.far_raw(bytes(range(16)))
+    for pascal, add, find in (
+        (True, "KCAddAppleSharePassword", "KCFindAppleSharePassword"),
+        (False, "kcaddapplesharepassword", "kcfindapplesharepassword"),
+    ):
+        def text(value):
+            return probe.far_raw(bytes([len(value)]) + value if pascal else value + bytes(1))
+
+        fields = [signature, text(b"192.0.2.10"), text(b"Fixture"), text(b"Test Volume"), text(b"demo")]
+        checked(add, fields + [4, initial, item_ref])
+        checked("KCReleaseItem", [item_ref])
+        checked(find, fields + [4, secret, actual, item_ref])
+        probe.arguments([secret], 0)
+        p.emit(0x80630000)
+        p.expect(0x494A4B4C, "AppleShare password search matches the AFP signature and account")
+        checked("KCDeleteItem", [item])
+        checked("KCReleaseItem", [item_ref])
+    checked("KCFindFirstItem", [store, 0, search_ref, item_ref])
+    checked("KCFindNextItem", [search, copied_ref])
+    checked("KCDeleteItem", [item])
+    checked("KCReleaseItem", [item_ref])
+    checked("KCFindNextItem", [search, item_ref], -25305)
+    checked("KCReleaseSearch", [search_ref])
+    checked("KCGetData", [copied, 4, secret, 0])
+    probe.arguments([secret], 0)
+    p.emit(0x80630000)
+    p.expect(0x45464748, "deleting an earlier item preserves an unrelated item reference")
+    checked("KCSetData", [copied, 4, latest])
+    checked("KCUpdateItem", [copied])
+    checked("KCReleaseItem", [copied_ref])
+    checked("KCLock", [store])
+    checked("KCReleaseKeychain", [reference])
+    checked("FSpDelete", [spec])
+
+
+def keychain_item_operations(probe):
+    p = probe.p
+    item_out = probe.far_raw(bytes(4))
+    item = probe.slot(item_out[1])
+    data = probe.far_raw(b"ABCD")
+    replacement = probe.far_raw(b"EFGH")
+    output = probe.far_raw(bytes(4))
+    actual = probe.far_raw(bytes(4))
+    attribute = probe.far_raw(struct.pack(">III", 0x61636374, 4, 0))
+
+    def checked(name, args, expected=0):
+        probe.call(name, args)
+        p.expect(expected, name + " returns the expected Keychain Manager status")
+
+    callback_code = probe.far_raw(bytes(8))
+    callback_handle = probe.far_raw(bytes(4))
+    callback = probe.slot(callback_handle[1])
+    notification = probe.far_raw(bytes(8))
+    p.routines.append((callback_code[1], [0x90650000, 0x80840004, 0x90850004, 0x38600000, 0x4E800020]))
+    checked("KCGetKeychainManagerVersion", [actual])
+    probe.arguments([actual], 0)
+    p.emit(0x80630000)
+    p.expect(0x02008000, "the native Keychain Manager exposes its version")
+    checked("KCGetKeychainManagerVersion", [0])
+    checked("KCSetInteractionAllowed", [0])
+    checked("KCIsInteractionAllowed", [], 0)
+    checked("KCCreateKeychain", [0, 0], -25308)
+    checked("kccreatekeychain", [0, 0], -25308)
+    checked("KCSetInteractionAllowed", [1])
+    checked("KCIsInteractionAllowed", [], 1)
+    probe.call("NewKCCallbackUPP", [callback_code])
+    p.emit(0x7C601B78)
+    probe.arguments([callback_handle], 0)
+    p.emit(0x90030000)
+    checked("KCAddCallback", [callback, 1 << 10, notification])
+    checked("KCAddCallback", [callback, 1 << 10, notification], -25297)
+    checked("KCNewItem", [0x67656E70, 0x524D4157, 4, data, item_out])
+    checked("KCGetData", [item, 1, output, actual], -25301)
+    probe.arguments([actual], 0)
+    p.emit(0x80630000)
+    p.expect(4, "a short keychain buffer reports its required size")
+    checked("KCSetData", [item, 4, replacement])
+    checked("KCGetData", [item, 4, output, actual])
+    probe.arguments([output], 0)
+    p.emit(0x80630000)
+    p.expect(0x45464748, "reading the item returns its replacement data")
+    probe.arguments([notification], 0)
+    p.emit(0x80630000)
+    p.expect(10, "the registered callback receives a data access event")
+    probe.arguments([notification, item], 0)
+    p.emit(0x80630004)
+    p.equal("the callback receives the item that was accessed")
+    checked("KCRemoveCallback", [callback])
+    probe.call("DisposeKCCallbackUPP", [callback])
+
+    probe.arguments([attribute, data], 0)
+    p.emit(0x90830008)
+    checked("KCSetAttribute", [item, attribute])
+    probe.arguments([attribute, output], 0)
+    p.emit(0x90830008)
+    checked("KCGetAttribute", [item, attribute, actual])
+    probe.arguments([output], 0)
+    p.emit(0x80630000)
+    p.expect(0x41424344, "the account attribute owns a copy of the source bytes")
+    checked("KCReleaseItem", [item_out])
+    probe.arguments([item], 0)
+    p.expect(0, "releasing the keychain item clears its reference")
+
+
 FBC_SESSION_APIS = (
     "FBCCreateSearchSession", "FBCCloneSearchSession", "FBCDestroySearchSession", "FBCSetSessionVolumes",
     "FBCAddAllVolumesToSession", "FBCAddVolumeToSession", "FBCRemoveVolumeFromSession",
@@ -11751,7 +12183,7 @@ def find_by_content_sessions(probe):
 
     def call(name, args, expected=0):
         probe.call(name, args)
-        p.expect(expected, f"{name} returns the expected Find by Content result")
+        p.expect(expected, f"{name} returns the expected result")
 
     def expect_count(session, expected):
         call("FBCGetSessionVolumeCount", [session, count])
@@ -11770,7 +12202,7 @@ def find_by_content_sessions(probe):
     call("GetCurrentProcess", [process])
     call("InitContextualMenus", [])
     call("ProcessIsContextualMenuClient", [process], 1)
-    probe.call("NewMenu", [8357, probe.far_raw(b"\\x00")])
+    probe.call("NewMenu", [8357, probe.far_raw(bytes(1))])
     p.nonzero("the contextual popup uses a valid MenuHandle")
     p.emit(0x7C601B78)
     probe.arguments([empty_menu], 0)
@@ -11781,6 +12213,71 @@ def find_by_content_sessions(probe):
     p.emit(0x80630000)
     p.expect(0, "an empty contextual menu produces no selection")
     call("DisposeMenu", [empty_menu_handle])
+    probe.call("AHGotoMainTOC", [2])
+    p.expect(-50, "Help Center rejects an unknown table-of-contents type")
+    probe.call("AHRegisterHelpBook", [0])
+    p.expect(-50, "a Help book must be registered with a bundle FSRef")
+    probe.call("AHGotoApplicationHelp", [0])
+    p.expect(-50, "application Help requires a CFBundle")
+
+    help_name = b"ROMAW Help Fixture.app"
+    help_leaf = probe.far_raw(bytes([len(help_name)]) + help_name)
+    help_spec = probe.far_raw(bytes(70))
+    help_ref = probe.far_raw(bytes(80))
+    call("FSMakeFSSpec", [volume, probe.slot(0x1F42), help_leaf, help_spec])
+    call("FSpMakeFSRef", [help_spec, help_ref])
+    probe.call("AHRegisterHelpBook", [help_ref])
+    p.expect(0, "a real bundle with Help metadata registers its named book")
+
+    probe.call("AHGotoPage", [0, 0, 0])
+    p.expect(-50, "help navigation requires a book or a file URL")
+    missing_help = probe.far_raw(bytes(4))
+    missing_help_ref = probe.slot(missing_help[1])
+    probe.call("CFStringCreateWithCString", [0, probe.far_raw(b"file:///NoSuchROMAWHelpFixture.html" + bytes(1)), 0])
+    p.emit(0x7C601B78)
+    probe.arguments([missing_help], 0)
+    p.emit(0x90030000)
+    probe.call("AHGotoPage", [0, missing_help_ref, 0])
+    p.expect(-10790, "a missing local help file reports a Help Manager error")
+    probe.call("AHGotoApplicationHelp", [missing_help_ref])
+    p.expect(-50, "application Help rejects a CFString in place of a bundle")
+
+    help_anchor = probe.far_raw(bytes(4))
+    help_anchor_ref = probe.slot(help_anchor[1])
+    probe.call("CFStringCreateWithCString", [0, probe.far_raw(b"Section 1 #Details" + bytes(1)), 0])
+    p.emit(0x7C601B78)
+    probe.arguments([help_anchor], 0)
+    p.emit(0x90030000)
+    probe.call("AHGotoPage", [0, missing_help_ref, help_anchor_ref])
+    p.expect(-10790, "a section anchor does not bypass local help file resolution")
+    probe.call("AHLookupAnchor", [0, 0])
+    p.expect(-50, "anchor lookup requires an anchor name")
+    probe.call("AHLookupAnchor", [0, help_anchor_ref])
+    p.expect(-10790, "a missing anchor does not open a different page")
+    probe.call("AHSearch", [0, 0])
+    p.expect(-50, "Help search requires a query")
+    probe.call("AHSearch", [0, help_anchor_ref])
+    p.expect(-10790, "an unmatched Help search leaves the viewer closed")
+    probe.call("CFRelease", [help_anchor_ref])
+    probe.call("CFRelease", [missing_help_ref])
+    keychain_item_operations(probe)
+    keychain_file_operations(probe, volume)
+    for name in ("PBHGetDirAccessSync", "PBHGetDirAccessAsync", "PBHSetDirAccessSync", "PBHSetDirAccessAsync"):
+        probe.call(name, [0])
+        p.expect(-50, f"{name} validates the directory access parameter block")
+    for name in ("PBHMapIDSync", "PBHMapIDAsync", "PBHMapNameSync", "PBHMapNameAsync"):
+        probe.call(name, [0])
+        p.expect(-50, f"{name} validates the user or group mapping parameter block")
+    for name in ("PBHGetLogInInfoSync", "PBHGetLogInInfoAsync"):
+        probe.call(name, [0])
+        p.expect(-50, f"{name} validates the login information parameter block")
+
+    for name in ("PBGetForeignPrivsSync", "PBGetForeignPrivsAsync", "PBSetForeignPrivsSync", "PBSetForeignPrivsAsync"):
+        probe.call(name, [0])
+        p.expect(-50, f"{name} validates the foreign privileges parameter block")
+
+
+
     call("FBCVolumeIsRemote", [volume])
     call("FBCCreateSearchSession", [original])
     expect_count(original_id, 0)
@@ -11963,6 +12460,7 @@ DCM_REGISTRY_APIS = (
     "DCMLibraryVersion",
     "DCMRegisterDictionaryFile", "DCMGetDictionaryIDFromFile", "DCMGetFileFromDictionaryID",
     "DCMUnregisterDictionary", "DCMGetDictionaryProperty", "DCMGetDictionaryPropertyList",
+    "DCMSetDictionaryProperty",
     "DCMCreateDictionaryIterator", "DCMCountObjectIterator", "DCMIterateObject",
     "DCMResetObjectIterator", "DCMDisposeObjectIterator",
     "DCMGetAccessMethodIDFromName", "DCMCreateAccessMethodIterator", "DCMNewDictionary", "DCMDeriveNewDictionary",
@@ -11995,7 +12493,8 @@ def dictionary_registry_operations(probe):
     data = probe.far_raw(header)
     size = probe.far_raw(struct.pack(">I", len(header)))
     fork = probe.far_raw(bytes(8))
-    identity, lookup, iterator, count, property_out = (probe.far_raw(bytes(4)) for _ in range(5))
+    identity, lookup, iterator, count = (probe.far_raw(bytes(4)) for _ in range(4))
+    property_out = probe.far_raw(bytes(8))
     returned = probe.far_raw(bytes(70))
     property_value = probe.far_raw(bytes(32))
     identity_id, lookup_id, iterator_id = (probe.slot(output[1]) for output in (identity, lookup, iterator))
@@ -12027,8 +12526,10 @@ def dictionary_registry_operations(probe):
     probe.arguments([spec, returned], 0)
     p.emit(0x80630006, 0x80840006)
     p.equal("the dictionary ID resolves to the registered file specification")
-    call("DCMGetDictionaryPropertyList", [identity_id, 1, count, property_out])
-    word(count, 1, "the registered header exposes its access-method property")
+    call("DCMGetDictionaryPropertyList", [identity_id, 1, count, property_out], -7127)
+    call("DCMGetDictionaryPropertyList", [identity_id, 2, count, property_out])
+    word(count, 2, "the dictionary exposes its access method and file permission")
+    word(probe.ptr(property_out[1] + 4), 0x7065726D, "the writable property has the classic permission tag")
     word(property_out, 0x616D7464, "the access-method property has the classic tag")
     call("DCMGetDictionaryProperty", [identity_id, 0x616D7464, 0, count, 0], -7127)
     word(count, len(method), "the access-method query reports the required capacity")
@@ -12109,7 +12610,7 @@ def dictionary_registry_operations(probe):
     call("LAOpenAnalysisContext", [custom_id, context])
     call("LADeleteCustomEnvironment", [custom_id], -6985)
 
-    analysis_text = probe.far_raw("cats ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â§ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬".encode("utf-16-be"))
+    analysis_text = probe.far_raw("cats \u72ac".encode("utf-16-be"))
     raw_analysis = probe.far_raw(bytes(96))
     accepted, shifted = (probe.far_raw(bytes(4)) for _ in range(2))
     modified = probe.far_raw(bytes(4))
@@ -12170,7 +12671,18 @@ def dictionary_registry_operations(probe):
     p.emit(0x7C641B78)
     probe.arguments([identity_id], 0)
     p.equal("the dictionary reference resolves to the registered ID")
+    permission = probe.far_raw(bytes(2))
+    allow_writes = probe.far_raw(struct.pack(">H", 1))
+    readonly = probe.far_raw(bytes(2))
+    call("DCMSetDictionaryProperty", [identity_id, 0x7065726D, 2, readonly])
+    call("DCMGetDictionaryProperty", [identity_id, 0x7065726D, 2, count, permission])
+    probe.arguments([permission], 0)
+    p.emit(0xA0630000)
+    p.expect(0, "the permission property reports a persistent File Manager lock")
+    call("DCMGetDictionaryWriteAccess", [first_ref, 0], -7103)
+    call("DCMSetDictionaryProperty", [identity_id, 0x7065726D, 2, allow_writes])
     call("DCMGetDictionaryWriteAccess", [first_ref, 0])
+    call("DCMSetDictionaryProperty", [identity_id, 0x7065726D, 2, readonly], -7105)
     call("DCMGetDictionaryWriteAccess", [second_ref, 0], -7105)
     call("DCMDeleteDictionary", [identity_id], -7105)
     record, record_value, selected_value = (probe.far_raw(bytes.fromhex("6e756c6c00000000")) for _ in range(3))
@@ -12363,6 +12875,10 @@ def control_manager_operations(probe):
     p.nonzero("create a window for pane and bounds checks")
     save(0)
     window_metadata_operations(probe, window, base + 96)
+    call("DisableScreenUpdates", [])
+    call("DisableScreenUpdates", [])
+    call("EnableScreenUpdates", [])
+    call("EnableScreenUpdates", [])
     call("GetWindowBounds", [window, 40, data])
     word(20, 0x00410028, "global port origin of a hidden window")
     word(24, 0x008700AA, "global port area of a hidden window")
@@ -12837,6 +13353,14 @@ def control_manager_operations(probe):
     call("CreateCustomWindow", [classic_wdef, 6, 0, bounds, out])
     p.emit(0x807E0000 | (base + 8))
     p.nonzero("custom creation installs the supplied classic window definition")
+    features = probe.far_raw(bytes(4))
+    call("CarbonLibObjectWDEF", [0, result, 7, features], 1)
+    probe.arguments([features], 0)
+    p.emit(0x80630000)
+    p.expect(0x40000012, "an object window definition publishes its feature flags")
+    call("CarbonLibInterceptorWDEF", [0, result, 5, 0])
+    call("CarbonLibCustomWDEF", [0, 0, 7, features])
+
     probe.call("DisposeWindow", [result])
 
     call("NewColorDialog", [out, bounds, title, 0, 0, -1, 1, 0, 0], 0)
@@ -13950,6 +14474,18 @@ def romaw_service_operations(probe):
     probe.call("MakeDataExecutable", [code, 8])
     probe.call("GetMBarHeight")
     p.nonzero("the installed menu bar has a measurable height")
+    call("CarbonLibDefaultMBDF", [0, 6, 0, 0])
+    probe.call("GetMBarHeight")
+    p.nonzero("the native menu bar definition recalculates a usable height")
+    probe.call("NewRgn")
+    save(44)
+    probe.call("CarbonLibDefaultMBDF", [0, 12, 0, slot(base + 44)])
+    p.nonzero("the native menu bar definition fills the requested region")
+    probe.call("GetRegionBounds", [slot(base + 44), output])
+    load(30, 2)
+    p.nonzero("the calculated menu bar region has a positive right bound")
+    probe.call("DisposeRgn", [slot(base + 44)])
+
     call("GetThemeMenuBarHeight", [output])
     load(24, 2)
     p.nonzero("Appearance reports the installed menu bar height")
@@ -14537,6 +15073,23 @@ def menu_manager_operations(probe):
     p.nonzero("load the classic MDEF for the native menu layout checks")
     p.emit(0x809E0000 | base, 0x80840000, 0xA0A40006, 0xB0BE0000 | (base + 20))
     p.emit(0xA0A40008, 0xB0BE0000 | (base + 22), 0x5465843E, 0xB0A40006, 0xB0640008)
+    mdef_bounds = probe.far_raw(bytes(8))
+    probe.call("StandardMDEF", [2, menu, mdef_bounds, 0, 0])
+    probe.call("GetMenuHeight", [menu])
+    p._check(0x2C030000, 0x41810000, "the native standard menu definition calculates the menu height")
+    old_definition = probe.far_raw(bytes(4))
+    probe.call("GetResource", [0x4D444546, 0])
+    p.nonzero("the original classic definition can be wrapped")
+    p.emit(0x7C601B78)
+    probe.arguments([old_definition], 0)
+    p.emit(0x90030000)
+    call("SetMenuItemSystemProperty", [menu, 0, 0x6D646566, 4, old_definition])
+    probe.call("SetMenuWidth", [menu, -1])
+    probe.call("CarbonLibWrapperMDEF", [2, menu, mdef_bounds, 0, 0])
+    probe.call("GetMenuWidth", [menu])
+    p._check(0x2C030000, 0x41810000, "the native wrapper calls the original menu definition for sizing")
+    call("RemoveMenuItemSystemProperty", [menu, 0, 0x6D646566])
+
     probe.call("CalcMenuSize", [menu])
     call("IsMenuSizeInvalid", [menu])
     probe.call("GetMenuWidth", [menu])
@@ -14827,7 +15380,7 @@ def menu_structure_operations(probe):
     literal = probe.raw(b"\x03A/B")
     item_text = probe.far_raw(bytes(256))
     procedure = probe.raw(bytes(8))
-    p.routines.append((procedure[1], [0x4E800020]))
+    p.routines.append((procedure[1], [0x2C030007, 0x4082000C, 0x38601357, 0xB0670000, 0x4E800020]))
 
     def expect(name, args=(), status=0, side=0):
         probe.call(name, args, side=side)
@@ -14935,6 +15488,13 @@ def menu_structure_operations(probe):
         probe.call("CallMenuDef", [slot(0), 2, ptr(52), 0, ptr(48)], side)
         p.emit(0xA07E0000 | (base + 48))
         p.expect(0x5A5A, "the no-op custom definition leaves the selected-item output alone")
+        probe.call("CarbonLibCustomMDEF", [6, slot(0), ptr(52), 0, ptr(48)])
+        p.emit(0xA07E0000 | (base + 48))
+        p.expect(1, "the custom menu definition reports its compatibility")
+        probe.call("CarbonLibCustomMDEF", [7, slot(0), ptr(52), 0, ptr(48)])
+        p.emit(0xA07E0000 | (base + 48))
+        p.expect(0x1357, "the native adapter delivers the theme query to the installed guest MDEF")
+
         expect("_ScrollMenuImage", [0, ptr(52), 0, 0], -5623, side)
         expect("_ScrollMenuImage", [slot(0), ptr(52), 0, 0], side=side)
         probe.call("AppendResMenu", [slot(0), 0x4E4F5045], side)
@@ -15724,6 +16284,8 @@ def component_function_operations(probe):
 
 
 def component_operations(probe):
+    probe.call("GetComponentPublicResourceList", [0x73747220, 128, 0, 0, 0, 0, 0])
+    probe.p.expect(-50, "a public resource list requires an atom-container output pointer")
     component_function_operations(probe)
     p, ptr, slot = probe.p, probe.ptr, probe.slot
     _, base = probe.raw(bytes(72))
@@ -18841,6 +19403,23 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
     math_rows += [{"name": name, "original_library": "Math64Oracle"} for name, _ in wide_entries]
     file_entries, file_names = file_cases() if not (original_only or math_only) else ([], set())
     color_profiles = file_entries and write_color_profile_reference(destination)
+    if file_entries:
+        contents = destination / "ROMAW Help Fixture.app" / "Contents"
+        pages = contents / "Resources" / "Fixture Help"
+        pages.mkdir(parents=True, exist_ok=True)
+        (contents / "Info.plist").write_bytes(plistlib.dumps({
+            "CFBundleIdentifier": "org.romaw.help-fixture",
+            "CFBundlePackageType": "APPL",
+            "CFBundleHelpBookName": "ROMAW Fixture Help",
+            "CFBundleHelpBookFolder": "Fixture Help",
+            "CFAppleHelpAnchor": "index",
+        }))
+        (pages / "index.html").write_text(
+            '<!doctype html><html><head><meta name="AppleTitle" content="ROMAW Fixture Help"></head>'
+            '<body><h1 id="details">Fixture Help</h1></body></html>',
+            encoding="utf-8",
+        )
+
     interface_rows = vector_cases("interface_vectors.h", 179) if file_entries else []
     if file_entries:
         interface_rows.extend(
@@ -19091,6 +19670,13 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
         native_names.update(ICA_OBJECT_APIS)
         native_names.update(SR_GRAMMAR_APIS)
         native_names.update(FBC_SESSION_APIS)
+        native_names.update(("PBHGetDirAccessSync", "PBHGetDirAccessAsync", "PBHSetDirAccessSync", "PBHSetDirAccessAsync"))
+        native_names.update(("PBHMapIDSync", "PBHMapIDAsync", "PBHMapNameSync", "PBHMapNameAsync"))
+        native_names.update(("PBHGetLogInInfoSync", "PBHGetLogInInfoAsync"))
+        native_names.update(("PBGetForeignPrivsSync", "PBGetForeignPrivsAsync", "PBSetForeignPrivsSync", "PBSetForeignPrivsAsync"))
+        native_names.update(KEYCHAIN_ITEM_APIS)
+        native_names.add("AHGotoApplicationHelp")
+        native_names.update(("AHGotoPage", "AHRegisterHelpBook", "AHGotoMainTOC", "AHLookupAnchor", "AHSearch"))
         native_names.update(("InitContextualMenus", "ContextualMenuSelect", "ProcessIsContextualMenuClient"))
         native_names.update(("CMValidImage", "CMGetImageSpace", "CMCountImageProfiles", "CMGetIndImageProfile"))
         native_names.update(("CMUnembedImage", "CMEmbedImage", "CMSetIndImageProfile"))
@@ -19154,6 +19740,7 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
         native_names.update(re.findall(r"^CARBON_SOUND_INPUT\((\w+),", sound_input, re.M))
         sound_converter = (ROOT / "carbonlib/src/sound_converter.h").read_text()
         native_names.update(re.findall(r"^static int carbon_(SoundConverter\w+)\(", sound_converter, re.M))
+        native_names.update(("OpenMixerSoundComponent", "CloseMixerSoundComponent"))
         native_names.update(("AEObjectInit", "AESetObjectCallbacks", "GetSubmenuParentChoosable", "MatchAliasNoUI"))
         native_names.update(DEBUG_REGISTRY_APIS)
         native_names.update(HEAP_DIAGNOSTIC_APIS)
@@ -19171,6 +19758,7 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
         )
         power_entries = (ROOT / "carbonlib/src/power_manager.h").read_text()
         native_names.update(re.findall(r"^CARBON_POWER\((\w+),", power_entries, re.M))
+        native_names.update(("AOff", "BOff", "AOnIgnoreModem", "BOn", "AOn"))
         native_names.update(re.findall(r"^static int carbon_(\w+)\(", power_entries, re.M))
         native_names.update(
             (
@@ -19256,6 +19844,7 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
         )
         component_entries = (ROOT / "carbonlib/src/component_entries.h").read_text()
         native_names.update(re.findall(r"^CARBON_COMPONENT(?:_MESSAGE)?\((\w+),", component_entries, re.M))
+        native_names.add("GetComponentPublicResourceList")
         internet_config = re.findall(r"^CARBON_IC_MESSAGE\((IC\w+), (0x[0-9a-f]+), (\d+)\)$", component_entries, re.M)
         native_names.update(name for name, _, _ in internet_config)
         component_messages = (ROOT / "carbonlib/src/component_messages.h").read_text()
@@ -19297,6 +19886,7 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
                 "NSLStartNeighborhoodLookup", "NSLContinueLookup", "NSLCancelRequest", "NSLErrorToString",
             )
         )
+        native_names.add("GetPathFromTranslationDialog")
         native_names.update(("CanDocBeOpened", "GetFileTypesThatAppCanNativelyOpen", "PBDTGetPath", "PBDTGetIconSync"))
         native_names.update(("NewPtrSys", "GetDocumentKindString", "PBDTGetAPPLSync"))
         native_names.update(("GetTranslationExtensionName", "ExtendFileTypeList", "GetFileTranslationPaths", "TranslateFile", "PtrToXHand"))
@@ -19348,6 +19938,11 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
         native_names.update("_ScrollMenuImage" if name == "ScrollMenuImage" else name for name in menu_handlers)
         native_names.update(("CalcMenuSize", "GetMenuHeight", "GetMenuWidth", "SetMenuHeight", "SetMenuWidth"))
         native_names.update(("GetMenuItemCommandID", "HideMenuBar", "ShowMenuBar", "IsMenuBarVisible"))
+        native_names.add("CarbonLibDefaultMBDF")
+        native_names.add("StandardMDEF")
+        native_names.add("CarbonLibCustomMDEF")
+        native_names.add("CarbonLibWrapperMDEF")
+        native_names.update(("CarbonLibObjectWDEF", "CarbonLibInterceptorWDEF", "CarbonLibCustomWDEF"))
         drag_entries = (ROOT / "carbonlib/src/drag_handlers.h").read_text()
         native_names.update(re.findall(r"^CARBON_DRAG_HANDLER\((\w+),", drag_entries, re.M))
         drag_data_entries = (ROOT / "carbonlib/src/drag_data.h").read_text()
@@ -19368,6 +19963,7 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
         native_names.update(re.findall(r"^CARBON_(?:CONTROL|RANGE)\((\w+),", control_entries, re.M))
         native_names.update(("GetBestControlRect", "GetControlRegion", "AdvanceKeyboardFocus", "ReverseKeyboardFocus"))
         native_names.update(("GetWindowBounds", "GetWindowRegion"))
+        native_names.update(("DisableScreenUpdates", "EnableScreenUpdates"))
         native_names.update(
             (
                 "GetIndString",

@@ -20,6 +20,14 @@
 #include <stddef.h>
 
 extern OSErr ROMlib_filename_from_fsspec(char** path, FSSpec* file);
+extern int ROMlib_win_portable_battery_status(unsigned char* status, unsigned char* power);
+extern int ROMlib_win_open_help_page(const char* filename, const char* anchor);
+extern int ROMlib_win_choose_translation(const uint32* types, const uint32* providers, unsigned count);
+extern uint32 ROMlib_win_translation_preference(uint32 application, uint32 source_type, uint32 source_creator,
+                                                uint32 target);
+extern int ROMlib_win_find_help_anchor(const char* directory, const char* anchor);
+extern int ROMlib_win_search_help(const char* const* directories, unsigned count, const char* query);
+extern int ROMlib_win_open_help_index(const char* const* titles, const char* const* filenames, unsigned count);
 /* Host filename or classic volume-qualified pathname for process relaunch. */
 extern OSErr ROMlib_launch_path_from_fsspec(char** path, FSSpec* file);
 extern int ROMlib_config_syszone_size, ROMlib_config_applzone_size;

@@ -20,6 +20,30 @@ OSErr ROMlib_afp_catalog_index(romaw_afp_session* session, uint16 volume, uint32
 OSErr ROMlib_afp_file_error(int32 result);
 BOOLEAN ROMlib_afp_is_volume(const VCB* volume);
 OSErr ROMlib_afp_register_volume(uint32 address, uint16 port, const char* name, INTEGER* reference);
+enum {
+    ROMlib_afp_access_summary = 31,
+    ROMlib_afp_access_owner = 36,
+    ROMlib_afp_access_group = 40,
+    ROMlib_afp_access_rights = 44,
+    ROMlib_afp_access_directory = 48,
+    ROMlib_afp_access_size = 52,
+    ROMlib_afp_object_type = 26,
+    ROMlib_afp_object_name = 28,
+    ROMlib_afp_object_id = 32,
+    ROMlib_afp_object_size = 36,
+    ROMlib_afp_foreign_buffer = 32,
+    ROMlib_afp_foreign_actual = 36,
+    ROMlib_afp_foreign_requested = 40,
+    ROMlib_afp_foreign_directory = 48,
+    ROMlib_afp_foreign_size = 68,
+};
+
+OSErr ROMlib_afp_dir_access(HParmBlkPtr block, BOOLEAN setting);
+OSErr ROMlib_afp_map_object(HParmBlkPtr block, BOOLEAN from_name);
+OSErr ROMlib_afp_login_info(HParmBlkPtr block);
+OSErr ROMlib_afp_foreign_privileges(HParmBlkPtr block, BOOLEAN setting);
+INTEGER ROMlib_afp_foreign_privilege_model(const VCB* volume);
+OSErrRET ROMlib_afp_foreign_privileges_trap(HParmBlkPtr block, BOOLEAN asynchronous, BOOLEAN setting);
 OSErr ROMlib_afp_mounted_catalog(VCB* volume, uint32 directory, CInfoPBPtr pb);
 BOOLEAN ROMlib_afp_is_fork(INTEGER reference);
 OSErr ROMlib_afp_open(VCB* volume, uint32 directory, HParmBlkPtr pb, BOOLEAN resource);

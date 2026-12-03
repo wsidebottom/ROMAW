@@ -10064,6 +10064,7 @@ done: {
     ROMlib_carbon_navigation_reset();
     ROMlib_carbon_nsl_reset();
     ROMlib_carbon_font_sync_reset();
+    ROMlib_carbon_window_groups_reset();
     ROMlib_system_window_reset();
     ROMlib_layers_reset();
     ROMlib_component_reset();

@@ -24,7 +24,7 @@ enum converter_sample_format {
 };
 
 typedef struct {
-    uint32_t rate, channels, stride;
+    uint32_t rate, channels, stride, code;
     enum converter_sample_format format;
 } sound_converter_format;
 
@@ -35,7 +35,7 @@ typedef struct {
     uint32_t phase;
     uint32_t pending, pending_size, pending_offset;
     int16_t previous[2];
-    int active, have_previous, filling;
+    int active, have_previous, filling, forbid_resampling;
     MACEContext predictor;
 } sound_converter;
 
@@ -43,6 +43,7 @@ enum {
     sound_converter_signature = 0x53434e56,
     sound_converter_bad_ref = -205,
     sound_converter_bad_format = -206,
+    sound_converter_unknown_info = -231,
     sound_no_rate_conversion = 2,
     sound_converter_did_not_fill = 1,
     sound_converter_has_leftover = 2,
@@ -60,6 +61,100 @@ static int sound_converter_fallback(const char* name, ROMlib_carbon_ppc_frame* c
     if (ROMlib_carbon_load_reference("SoundLib", name, &original))
         return ROMlib_carbon_invoke_frame(original.function, call);
     return sound_converter_result(call, status);
+}
+
+typedef struct sound_mixer_instance {
+    struct sound_mixer_instance* next;
+    uint32_t handle;
+} sound_mixer_instance;
+
+static sound_mixer_instance* sound_mixer_instances;
+
+static int carbon_OpenMixerSoundComponent(ROMlib_carbon_ppc_frame* call)
+{
+    const uint32_t description = call->words[0], flags = call->words[1], output = call->words[2];
+    const Byte* format = description ? ROMlib_carbon_try_guest_memory(description, 28, 0) : NULL;
+    if (!output || !ROMlib_carbon_try_guest_memory(output, 4, 1) || !format)
+        return sound_converter_result(call, paramErr);
+    if (!cfp_write(output, 0))
+        return 0;
+    uint16_t bits;
+    memcpy(&bits, format + 10, sizeof bits);
+    bits = CW(bits);
+    if (bits != 8 && bits != 16)
+        return sound_converter_result(call, sound_converter_bad_format);
+    sound_mixer_instance* mixer = malloc(sizeof *mixer);
+    if (!mixer)
+        return sound_converter_result(call, memFullErr);
+    Ptr actual = NewPtrClear(4);
+    if (!actual) {
+        free(mixer);
+        return sound_converter_result(call, memFullErr);
+    }
+
+    const uint32_t subtype = bits == 8 ? TICK("mixb") : TICK("mixw");
+    const uint32_t types[] = {TICK("nift"), TICK("sift"), TICK("mixr")};
+    ROMlib_carbon_ppc_frame operation = *call;
+    int ok = 1;
+    uint32_t handle = 0;
+    for (size_t i = 0; ok && !handle && i < NELEM(types); ++i) {
+        operation.words[0] = types[i];
+        operation.words[1] = subtype;
+        ok = carbon_component_OpenDefaultComponent(&operation);
+        if (ok)
+            handle = operation.words[0];
+    }
+    if (ok && !handle) {
+        DisposPtr(actual);
+        free(mixer);
+        return sound_converter_fallback("OpenMixerSoundComponent", call, sound_converter_bad_format);
+    }
+    OSErr status = noErr;
+    if (ok && handle) {
+        operation.words[0] = handle;
+        operation.words[1] = flags;
+        ok = carbon_component_SoundComponentInitOutputDevice(&operation);
+        status = (int16_t)operation.words[0];
+        if (ok && !status) {
+            operation.words[0] = handle;
+            operation.words[1] = description;
+            operation.words[2] = US_TO_SYN68K(actual);
+            ok = carbon_component_SoundComponentSetOutput(&operation);
+            status = (int16_t)operation.words[0];
+        }
+    }
+    DisposPtr(actual);
+    if (!ok || status || !cfp_write(output, handle)) {
+        if (handle) {
+            operation.words[0] = handle;
+            carbon_component_CloseComponent(&operation);
+        }
+        free(mixer);
+        return ok && sound_converter_result(call, status ? status : paramErr);
+    }
+    mixer->handle = handle;
+    mixer->next = sound_mixer_instances;
+    sound_mixer_instances = mixer;
+    return sound_converter_result(call, noErr);
+}
+
+static int carbon_CloseMixerSoundComponent(ROMlib_carbon_ppc_frame* call)
+{
+    sound_mixer_instance** link = &sound_mixer_instances;
+    while (*link && (*link)->handle != call->words[0])
+        link = &(*link)->next;
+    if (!*link)
+        return sound_converter_fallback("CloseMixerSoundComponent", call, sound_converter_bad_ref);
+    sound_mixer_instance* mixer = *link;
+    *link = mixer->next;
+    const int ok = carbon_component_CloseComponent(call);
+    if (!ok || call->words[0]) {
+        mixer->next = sound_mixer_instances;
+        sound_mixer_instances = mixer;
+    }
+    else
+        free(mixer);
+    return ok;
 }
 
 static int sound_converter_allocate(uint32_t size, uint32_t* address)
@@ -91,6 +186,7 @@ static int sound_converter_read_format(const unsigned char* data, int input, sou
     memcpy(words, data, sizeof words);
     const uint32_t code = CL(words[1]), dimensions = CL(words[2]);
     const uint32_t bits = dimensions & UINT16_MAX;
+    format->code = code;
     format->rate = CL(words[3]);
     format->channels = dimensions >> 16;
     if (format->channels < 1 || format->channels > 2 || !format->rate || (CL(words[0]) & ~sound_no_rate_conversion))
@@ -135,7 +231,8 @@ static int carbon_SoundConverterOpen(ROMlib_carbon_ppc_frame* call)
     memcpy(&flags, input, sizeof flags);
     uint32_t output_flags;
     memcpy(&output_flags, output, sizeof output_flags);
-    if ((CL(flags | output_flags) & sound_no_rate_conversion) && initial.input.rate != initial.output.rate)
+    initial.forbid_resampling = (CL(flags | output_flags) & sound_no_rate_conversion) != 0;
+    if (initial.forbid_resampling && initial.input.rate != initial.output.rate)
         return sound_converter_fallback("SoundConverterOpen", call, sound_converter_bad_format);
 
     if (!sound_converter_allocate(sizeof initial, &initial.address))
@@ -170,6 +267,91 @@ static sound_converter* sound_converter_record(uint32_t address)
         converter->pending_offset % output->stride || (!converter->pending != !converter->pending_size))
         return NULL;
     return converter;
+}
+
+enum converter_info_field { converter_info_channels, converter_info_size, converter_info_rate, converter_info_codec };
+
+static int sound_converter_info(ROMlib_carbon_ppc_frame* call, bool set)
+{
+    const char* name = set ? "SoundConverterSetInfo" : "SoundConverterGetInfo";
+    sound_converter* converter = sound_converter_record(call->words[0]);
+    if (!converter)
+        return sound_converter_fallback(name, call, sound_converter_bad_ref);
+    enum converter_info_field field;
+    switch (call->words[1]) {
+    case 0x6368616e: /* chan */ field = converter_info_channels; break;
+    case 0x7373697a: /* ssiz */ field = converter_info_size; break;
+    case 0x73726174: /* srat */ field = converter_info_rate; break;
+    case 0x636f6d70: /* comp */ field = converter_info_codec; break;
+    default: return sound_converter_result(call, sound_converter_unknown_info);
+    }
+    const size_t size = field < converter_info_rate ? 2 : 4;
+    Byte* memory = call->words[2] ? ROMlib_carbon_try_guest_memory(call->words[2], size, !set) : NULL;
+    if (!memory)
+        return sound_converter_result(call, paramErr);
+    sound_converter_format output = converter->output;
+    const uint32_t bits = output.format <= sample_signed8 ? 8 : 16;
+    if (!set) {
+        if (size == 2) {
+            const uint16_t value = CW(field == converter_info_channels ? output.channels : bits);
+            memcpy(memory, &value, size);
+        }
+        else {
+            const uint32_t value = CL(field == converter_info_rate ? output.rate : output.code);
+            memcpy(memory, &value, size);
+        }
+        return sound_converter_result(call, noErr);
+    }
+    if (converter->active || converter->filling || converter->pending_size)
+        return sound_converter_result(call, paramErr);
+
+    uint32_t value = 0;
+    if (size == 2) {
+        uint16_t short_value;
+        memcpy(&short_value, memory, sizeof short_value);
+        value = CW(short_value);
+    }
+    else {
+        memcpy(&value, memory, sizeof value);
+        value = CL(value);
+    }
+    uint32_t new_bits = bits;
+    switch (field) {
+    case converter_info_channels:
+        output.channels = value;
+        break;
+    case converter_info_size:
+        new_bits = value;
+        if (new_bits == 16 && output.code == TICK("raw "))
+            output.code = TICK("twos");
+        else if (new_bits == 8 && output.code == TICK("sowt"))
+            output.code = TICK("twos");
+        break;
+    case converter_info_rate:
+        output.rate = value;
+        break;
+    case converter_info_codec:
+        output.code = value;
+        break;
+    }
+    if (output.channels > 2 || (new_bits != 8 && new_bits != 16) ||
+        (converter->forbid_resampling && converter->input.rate != output.rate))
+        return sound_converter_result(call, sound_converter_bad_format);
+    const uint32_t description[] = {0, CL(output.code), CL(output.channels << 16 | new_bits), CL(output.rate)};
+    if (!sound_converter_read_format((const Byte*)description, 0, &output))
+        return sound_converter_result(call, sound_converter_bad_format);
+    converter->output = output;
+    return sound_converter_result(call, noErr);
+}
+
+static int carbon_SoundConverterGetInfo(ROMlib_carbon_ppc_frame* call)
+{
+    return sound_converter_info(call, false);
+}
+
+static int carbon_SoundConverterSetInfo(ROMlib_carbon_ppc_frame* call)
+{
+    return sound_converter_info(call, true);
 }
 
 static int carbon_SoundConverterClose(ROMlib_carbon_ppc_frame* call)

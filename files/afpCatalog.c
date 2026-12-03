@@ -144,12 +144,12 @@ static int encode_path(StringPtr name, char path[1024], uint32* directory)
     return used;
 }
 
-enum { afp_mount_limit = 8 };
+enum { afp_mount_limit = 8, afp_supports_unix_privileges = 0x20 };
 
 static struct {
     VCBExtra* volume;
     romaw_afp_session* session;
-    uint16 remote_id;
+    uint16 remote_id, attributes;
     uint32 address;
     uint16 port;
     char name[256];
@@ -247,6 +247,7 @@ static OSErr register_volume(uint32 address, uint16 port, const char* name, INTE
                 romaw_afp_close_volume(afp_mounts[i].session, afp_mounts[i].remote_id);
                 romaw_afp_close(afp_mounts[i].session);
                 afp_mounts[i].session = *supplied;
+                afp_mounts[i].attributes = attributes;
                 afp_mounts[i].remote_id = remote_id;
                 mounted->vcb.vcbAtrb = attributes & 1 ? CWC(VHARDLOCKBIT) : 0;
                 *supplied = NULL;
@@ -289,6 +290,7 @@ static OSErr register_volume(uint32 address, uint16 port, const char* name, INTE
     afp_mounts[slot].volume = mounted;
     afp_mounts[slot].session = session;
     afp_mounts[slot].remote_id = remote_id;
+    afp_mounts[slot].attributes = attributes;
     afp_mounts[slot].address = address;
     afp_mounts[slot].port = port;
     memcpy(afp_mounts[slot].name, name, bytes + 1);
@@ -337,6 +339,7 @@ static OSErr reconnect_catalog(unsigned slot)
     romaw_afp_close(afp_mounts[slot].session);
     afp_mounts[slot].session = session;
     afp_mounts[slot].remote_id = remote_id;
+    afp_mounts[slot].attributes = attributes;
     afp_mounts[slot].volume->vcb.vcbAtrb = attributes & 1 ? CWC(VHARDLOCKBIT) : 0;
     return noErr;
 }
@@ -374,6 +377,224 @@ OSErr ROMlib_afp_mounted_catalog(VCB* volume, uint32 directory, CInfoPBPtr pb)
             romaw_afp_lookup(afp_mounts[slot].session, afp_mounts[slot].remote_id, directory, path, length, &entry);
     }
     return result ? ROMlib_afp_file_error(result) : copy_catalog(&entry, pb);
+}
+
+OSErr ROMlib_afp_dir_access(HParmBlkPtr block, BOOLEAN setting)
+{
+    const uint32 address = (uint32)CL((uint32)(uintptr_t)PP_RAW(block->ioParam.ioNamePtr));
+    StringPtr name = PPR(block->ioParam.ioNamePtr);
+    if (address && (!syn68k_memory_span(address, 1) || !syn68k_memory_span(address, name[0] + 1)))
+        return paramErr;
+    LONGINT default_directory = 2;
+    VCB* volume = (VCB*)ROMlib_findvcb(CW(block->ioParam.ioVRefNum), name, &default_directory, TRUE);
+    if (!volume)
+        return nsvErr;
+    const int slot = mount_index(volume);
+    if (slot < 0)
+        return paramErr;
+
+    Byte* bytes = (Byte*)block;
+    uint32 directory;
+    memcpy(&directory, bytes + ROMlib_afp_access_directory, 4);
+    directory = CL(directory);
+    if (!directory)
+        directory = default_directory;
+    if (setting && (CW(volume->vcbAtrb) & VHARDLOCKBIT))
+        return wPrErr;
+    char path[1024];
+    int length = encode_path(name, path, &directory);
+    if (length < 0)
+        return bdNamErr;
+    if (directory == 1 && length == volume->vcbVN[0] && !memcmp(path, volume->vcbVN + 1, length)) {
+        directory = 2;
+        length = 0;
+    }
+    romaw_afp_directory_access access;
+    if (setting) {
+        memcpy(&access.owner, bytes + ROMlib_afp_access_owner, 4);
+        memcpy(&access.group, bytes + ROMlib_afp_access_group, 4);
+        memcpy(&access.rights, bytes + ROMlib_afp_access_rights, 4);
+        access.owner = CL(access.owner);
+        access.group = CL(access.group);
+        access.rights = CL(access.rights);
+        /* Do not replay an access change after an ambiguous transport failure. */
+        const int32 status = romaw_afp_set_directory_access(afp_mounts[slot].session, afp_mounts[slot].remote_id,
+                                                           directory, path, length, &access);
+        return ROMlib_afp_file_error(status);
+    }
+    int32 result = romaw_afp_get_directory_access(afp_mounts[slot].session, afp_mounts[slot].remote_id, directory,
+                                                  path, length, &access);
+    if (result == ROMAW_AFP_TRANSPORT_ERROR && !romaw_afp_connected(afp_mounts[slot].session)) {
+        const OSErr status = reconnect_catalog(slot);
+        if (status)
+            return status;
+        result = romaw_afp_get_directory_access(afp_mounts[slot].session, afp_mounts[slot].remote_id, directory,
+                                               path, length, &access);
+    }
+    if (result)
+        return ROMlib_afp_file_error(result);
+    const uint32_t owner = CL(access.owner), group = CL(access.group), rights = CL(access.rights);
+    bytes[ROMlib_afp_access_summary] = access.rights >> 24;
+    memcpy(bytes + ROMlib_afp_access_owner, &owner, 4);
+    memcpy(bytes + ROMlib_afp_access_group, &group, 4);
+    memcpy(bytes + ROMlib_afp_access_rights, &rights, 4);
+    return noErr;
+}
+
+INTEGER ROMlib_afp_foreign_privilege_model(const VCB* volume)
+{
+    const int slot = mount_index(volume);
+    return slot >= 0 && (afp_mounts[slot].attributes & afp_supports_unix_privileges) ? 1 : 0;
+}
+
+OSErr ROMlib_afp_foreign_privileges(HParmBlkPtr block, BOOLEAN setting)
+{
+    Byte* bytes = (Byte*)block;
+    uint32 name_address = CL((uint32)(uintptr_t)PP_RAW(block->ioParam.ioNamePtr)) & syn68k_address_mask;
+    StringPtr name = name_address ? (StringPtr)SYN68K_TO_US(name_address) : NULL;
+    if (name && (!syn68k_memory_span(name_address, 1) || !syn68k_memory_span(name_address, name[0] + 1)))
+        return paramErr;
+    LONGINT default_directory = 2;
+    VCB* volume = (VCB*)ROMlib_findvcb(CW(block->ioParam.ioVRefNum), name, &default_directory, TRUE);
+    if (!volume)
+        return nsvErr;
+    const int slot = mount_index(volume);
+    if (!ROMlib_afp_foreign_privilege_model(volume))
+        return paramErr;
+
+    uint32 address, requested, directory;
+    memcpy(&address, bytes + ROMlib_afp_foreign_buffer, 4);
+    memcpy(&requested, bytes + ROMlib_afp_foreign_requested, 4);
+    memcpy(&directory, bytes + ROMlib_afp_foreign_directory, 4);
+    address = CL(address) & syn68k_address_mask;
+    if ((int32)CL(requested) < ROMAW_AFP_UNIX_PRIVILEGES_SIZE || !address ||
+        !syn68k_memory_span(address, ROMAW_AFP_UNIX_PRIVILEGES_SIZE))
+        return paramErr;
+    if (setting && (CW(volume->vcbAtrb) & VHARDLOCKBIT))
+        return wPrErr;
+    directory = directory ? CL(directory) : default_directory;
+    char path[1024];
+    int length = encode_path(name, path, &directory);
+    if (length < 0)
+        return bdNamErr;
+    if (directory == 1 && length == volume->vcbVN[0] && !memcmp(path, volume->vcbVN + 1, length)) {
+        directory = 2;
+        length = 0;
+    }
+    Byte privileges[ROMAW_AFP_UNIX_PRIVILEGES_SIZE];
+    int32_t result = romaw_afp_get_unix_privileges(afp_mounts[slot].session, afp_mounts[slot].remote_id,
+                                                   directory, path, length, privileges);
+    if (result == ROMAW_AFP_TRANSPORT_ERROR && !romaw_afp_connected(afp_mounts[slot].session)) {
+        const OSErr status = reconnect_catalog(slot);
+        if (status)
+            return status;
+        result = romaw_afp_get_unix_privileges(afp_mounts[slot].session, afp_mounts[slot].remote_id,
+                                              directory, path, length, privileges);
+    }
+    if (result)
+        return ROMlib_afp_file_error(result);
+    if (setting) {
+        /* A/UX PBSetForeignPrivs leaves the file owner and active-user summary alone. */
+        memcpy(privileges + 4, (const Byte*)SYN68K_TO_US(address) + 4, 8);
+        result = romaw_afp_set_unix_privileges(afp_mounts[slot].session, afp_mounts[slot].remote_id,
+                                              directory, path, length, privileges);
+        if (result)
+            return ROMlib_afp_file_error(result);
+    }
+    else {
+        uint32 rights;
+        memcpy(&rights, privileges + 12, 4);
+        rights = CL(rights);
+        rights = CL((rights & 7) | ((rights >> 28) & 8));
+        memcpy(privileges + 12, &rights, 4);
+        memcpy(SYN68K_TO_US(address), privileges, sizeof privileges);
+    }
+    const uint32 actual = CLC(ROMAW_AFP_UNIX_PRIVILEGES_SIZE);
+    memcpy(bytes + ROMlib_afp_foreign_actual, &actual, 4);
+    return noErr;
+}
+
+OSErr ROMlib_afp_map_object(HParmBlkPtr block, BOOLEAN from_name)
+{
+    const uint32 volume_name = CL((uint32)(uintptr_t)PP_RAW(block->ioParam.ioNamePtr));
+    StringPtr label = PPR(block->ioParam.ioNamePtr);
+    if (volume_name && (!syn68k_memory_span(volume_name, 1) || !syn68k_memory_span(volume_name, label[0] + 1)))
+        return paramErr;
+    const VCB* volume = (VCB*)ROMlib_findvcb(CW(block->ioParam.ioVRefNum), label, NULL, TRUE);
+    if (!volume)
+        return nsvErr;
+    const int slot = mount_index(volume);
+    if (slot < 0)
+        return paramErr;
+    Byte* bytes = (Byte*)block;
+    uint16 kind;
+    uint32 address, id;
+    memcpy(&kind, bytes + ROMlib_afp_object_type, 2);
+    memcpy(&address, bytes + ROMlib_afp_object_name, 4);
+    memcpy(&id, bytes + ROMlib_afp_object_id, 4);
+    kind = CW(kind);
+    address = CL(address);
+    id = CL(id);
+    if (!address || !syn68k_memory_span(address, from_name ? 1 : 32) ||
+        (from_name ? kind != 3 && kind != 4 : kind != 1 && kind != 2))
+        return paramErr;
+    Byte* name = (Byte*)SYN68K_TO_US(address);
+    if (from_name && (!*name || *name > 31 || !syn68k_memory_span(address, *name + 1)))
+        return paramErr;
+    Byte mapped[32];
+    romaw_afp_session* session = afp_mounts[slot].session;
+    int32 status = from_name ? romaw_afp_map_object_name(session, kind, name, &id) :
+                               romaw_afp_map_object_id(session, kind, id, mapped);
+    if (status == ROMAW_AFP_TRANSPORT_ERROR && !romaw_afp_connected(session)) {
+        const OSErr recovered = reconnect_catalog(slot);
+        if (recovered)
+            return recovered;
+        session = afp_mounts[slot].session;
+        status = from_name ? romaw_afp_map_object_name(session, kind, name, &id) :
+                             romaw_afp_map_object_id(session, kind, id, mapped);
+    }
+    if (status)
+        return status == -5012 ? (OSErr)status : ROMlib_afp_file_error(status);
+    if (from_name) {
+        id = CL(id);
+        memcpy(bytes + ROMlib_afp_object_id, &id, 4);
+    }
+    else
+        memcpy(name, mapped, mapped[0] + 1);
+    return noErr;
+}
+
+OSErr ROMlib_afp_login_info(HParmBlkPtr block)
+{
+    const VCB* volume = (VCB*)ROMlib_findvcb(CW(block->ioParam.ioVRefNum), NULL, NULL, TRUE);
+    if (!volume)
+        return nsvErr;
+    const int slot = mount_index(volume);
+    if (slot < 0)
+        return paramErr;
+    Byte* bytes = (Byte*)block;
+    uint32 address;
+    memcpy(&address, bytes + ROMlib_afp_object_name, 4);
+    address = CL(address);
+    if (!address || !syn68k_memory_span(address, 32))
+        return paramErr;
+    uint16_t method;
+    const char* user;
+    if (!romaw_afp_login_information(afp_mounts[slot].session, &method, &user))
+        return paramErr;
+    char name[256];
+    const size_t length = strlen(user);
+    const int encoded = length ? ROMlib_host_name_to_mac(user, length, name) : 0;
+    if (encoded < 0)
+        return bdNamErr;
+    Byte* output = (Byte*)SYN68K_TO_US(address);
+    const size_t amount = MIN(encoded, 31);
+    output[0] = amount;
+    if (amount)
+        memcpy(output + 1, name, amount);
+    method = CW(method);
+    memcpy(bytes + ROMlib_afp_object_type, &method, 2);
+    return noErr;
 }
 
 static int fork_slot(INTEGER reference)

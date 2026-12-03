@@ -6,7 +6,7 @@
   Classes:   None.
 
   Functions: ROMlib_sdl_desk_title, ROMlib_sdl_display_scale, ROMlib_sdl_guest_point, ROMlib_sdl_select_application,
-             ROMlib_sdl_software_presentation,
+             ROMlib_sdl_software_presentation, ROMlib_sdl_guest_screen_updates,
              host_flush_shadow_screen, sdl_hold_presentation, vdriver_acceptable_mode_p, vdriver_flush_display,
              vdriver_get_colors, vdriver_init, vdriver_opt_register, vdriver_set_colors, vdriver_set_mode,
              vdriver_shutdown, vdriver_update_screen, vdriver_update_screen_rects
@@ -40,6 +40,9 @@
 #include "win_screen.h"
 #endif
 
+#include <limits.h>
+#include <stdbool.h>
+
 #include "SDL/SDL.h"
 
 #include "sdlevents.h"
@@ -50,6 +53,9 @@
 /* This is our video display */
 static SDL_Surface* screen;
 static boolean_t presentation_held;
+static boolean_t suspend_presentation;
+static unsigned guest_presentation_depth;
+static uint32_t guest_presentation_started;
 static SDL_Color pending_colors[256];
 static unsigned char pending_color_valid[256];
 static unsigned software_presentation;
@@ -70,9 +76,8 @@ void ROMlib_sdl_software_presentation(int hold)
 #endif
 }
 
-/* Keep the already uploaded surface, including its palette, while the guest
-   hides/recreates its windows for classic suspend/resume notifications. */
-void sdl_hold_presentation(int hold)
+/* Keep the uploaded surface and palette until both kinds of hold are released. */
+static void set_presentation_hold(boolean_t hold)
 {
     if (!screen || presentation_held == hold)
         return;
@@ -91,6 +96,44 @@ void sdl_hold_presentation(int hold)
             memset(pending_color_valid + first, 0, end - first);
             first = end;
         }
+}
+
+/* The host may suspend independently of an app batching QuickDraw changes. */
+void sdl_hold_presentation(int hold)
+{
+    suspend_presentation = hold != 0;
+    set_presentation_hold(suspend_presentation || guest_presentation_depth);
+}
+
+static void expire_guest_presentation_hold(void)
+{
+    if (!guest_presentation_depth || SDL_GetTicks() - guest_presentation_started < 1000)
+        return;
+    guest_presentation_depth = 0;
+    set_presentation_hold(suspend_presentation);
+}
+
+int ROMlib_sdl_guest_screen_updates(int enable)
+{
+    if (!screen)
+        return 0;
+    const bool was_held = guest_presentation_depth != 0;
+    expire_guest_presentation_hold();
+    if (enable) {
+        if (guest_presentation_depth)
+            --guest_presentation_depth;
+    }
+    else {
+        if (guest_presentation_depth == UINT_MAX)
+            return 0;
+        if (!guest_presentation_depth)
+            guest_presentation_started = SDL_GetTicks();
+        ++guest_presentation_depth;
+    }
+    set_presentation_hold(suspend_presentation || guest_presentation_depth);
+    if (was_held && !presentation_held)
+        vdriver_update_screen(0, 0, vdriver_height, vdriver_width, FALSE);
+    return 1;
 }
 
 static int view_left, view_top;
@@ -547,9 +590,16 @@ int vdriver_update_screen_rects(int num_rects, const vdriver_rect_t* r, boolean_
      process-resume event. Focus can be lost while its initial SDL window is
      still hidden; retaining that snapshot would prevent the first crop/paint
      and therefore prevent the accessory from ever becoming visible. */
-    if (presentation_held && ROMlib_desk_host_active)
+    const bool guest_held = guest_presentation_depth != 0;
+    expire_guest_presentation_hold();
+    if (presentation_held && suspend_presentation && ROMlib_desk_host_active)
         sdl_hold_presentation(FALSE);
 
+    if (guest_held && !presentation_held) {
+        full = (vdriver_rect_t){0, 0, vdriver_height, vdriver_width};
+        r = &full;
+        num_rects = 1;
+    }
     if (presentation_held) {
         /* Expose events must re-present the saved frame, not the guest's hidden
          window state. The SDL surface is separate from vdriver_fbuf. */

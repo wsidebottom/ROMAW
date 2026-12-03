@@ -38,6 +38,8 @@ typedef struct sr_object {
     uint32_t token, system, kind, references;
     uint32_t length, refcon;
     uint32_t speech_channel;
+    WindowPtr feedback_window;
+    uint16_t feedback_mode;
     Byte enabled, optional, repeatable, rejectable;
     uint32_t rejection;
     bool marked;
@@ -66,6 +68,16 @@ static int sr_saved(const char* name, ROMlib_carbon_ppc_frame* call, OSErr statu
     return font_result(call, status);
 }
 
+static bool sr_feedback_window_exists(WindowPtr candidate)
+{
+    if (!candidate)
+        return false;
+    for (WindowPeek window = MR(WindowList); window; window = WINDOW_NEXT_WINDOW(window))
+        if ((WindowPtr)window == candidate)
+            return true;
+    return false;
+}
+
 static void sr_free(sr_object* object)
 {
     if (object->speech_channel) {
@@ -73,6 +85,8 @@ static void sr_free(sr_object* object)
         uint32_t ignored;
         ROMlib_speech_service(0x021c000c, arguments, &ignored); /* DisposeSpeechChannel */
     }
+    if (sr_feedback_window_exists(object->feedback_window))
+        C_DisposeWindow(object->feedback_window);
     free(object->items);
     free(object->text);
     free(object);
@@ -408,9 +422,31 @@ static int sr_property(ROMlib_carbon_ppc_frame* call, bool set)
     sr_object* object = sr_find(call->words[0]);
     if (!object)
         return sr_saved(set ? "SRSetProperty" : "SRGetProperty", call, sr_released);
-    if (object->kind == sr_system)
-        return font_result(call, sr_unsupported);
     const uint32_t selector = call->words[1], address = call->words[2];
+    if (object->kind == sr_system) {
+        if (selector != TICK("fbwn"))
+            return font_result(call, sr_unsupported);
+        if (set) {
+            const Byte* input = address && call->words[3] == 2 ?
+                ROMlib_carbon_try_guest_memory(address, 2, 0) : NULL;
+            if (!input || font_read16(input) > 2)
+                return font_result(call, paramErr);
+            object->feedback_mode = font_read16(input);
+            return font_result(call, noErr);
+        }
+        Byte* length = font_output(call->words[3], 4);
+        if (!length)
+            return font_result(call, paramErr);
+        const uint32_t capacity = font_read32(length);
+        font_store32(length, 2);
+        if (address) {
+            Byte* output = capacity >= 2 ? font_output(address, 2) : NULL;
+            if (!output)
+                return font_result(call, paramErr);
+            font_store16(output, object->feedback_mode);
+        }
+        return font_result(call, noErr);
+    }
     const bool spelling = selector == TICK("spel");
     if (set && spelling)
         return font_result(call, sr_set_text(object, address, call->words[3]));

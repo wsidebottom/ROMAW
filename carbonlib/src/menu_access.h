@@ -27,6 +27,47 @@ static int menu_reference_matches(const ROMlib_carbon_reference* ref, uint32 off
            ref->toc_size == 0x10f0c;
 }
 
+/* CarbonLib bridges the classic menu-bar message ABI to MBDF resource 0.
+   Leave the Carbon submenu save stack and private messages with the saved worker. */
+static int carbon_CarbonLibDefaultMBDF(ROMlib_carbon_ppc_frame* call)
+{
+    const int16_t message = call->words[1];
+    const uint32_t parameter = call->words[3];
+    bool native = false;
+    if (MR(wmgr_port)) {
+        switch (message) {
+        case mbHeight:
+            native = true;
+            break;
+        case mbDraw:
+        case mbCalc:
+        case mbHilite:
+            native = MENULIST && STARH(MENULIST);
+            break;
+        case mbMenuRgn: {
+            uint32_t region;
+            native = parameter && cfp_get(parameter, &region) && region &&
+                     ROMlib_carbon_try_guest_memory(region, sizeof(Region), 1);
+            break;
+        }
+        case mbDrawMBARString: {
+            const Byte* length = parameter ? ROMlib_carbon_try_guest_memory(parameter, 1, 0) : NULL;
+            native = length && ROMlib_carbon_try_guest_memory(parameter, (size_t)*length + 1, 0);
+            break;
+        }
+        }
+    }
+    if (native) {
+        call->words[0] = C_mbdf0((int16_t)call->words[0], message, (int16_t)call->words[2], (int32_t)parameter);
+        return 1;
+    }
+    ROMlib_carbon_reference original;
+    if (ROMlib_carbon_load_reference("CarbonLib", "CarbonLibDefaultMBDF", &original))
+        return ROMlib_carbon_invoke_frame(original.function, call);
+    call->words[0] = paramErr;
+    return 1;
+}
+
 typedef struct PACKED {
     uint32_t generation;
     uint16_t first_item;
@@ -359,6 +400,132 @@ static MenuHandle carbon_menu_handle(uint32_t address)
     if (!master || !*master || !ROMlib_carbon_guest_memory(CL(*master), offsetof(MenuInfo, menuData) + 2, 0))
         return NULL;
     return (MenuHandle)master;
+}
+
+
+/* The classic C definition supplies the standard menu layout and painting.
+   Carbon tracking messages retain their original menu data and event handling. */
+static int carbon_StandardMDEF(ROMlib_carbon_ppc_frame* call)
+{
+    const int16_t message = call->words[0];
+    MenuHandle menu = carbon_menu_handle(call->words[1]);
+    const uint32_t rect_address = call->words[2];
+    Rect* bounds = rect_address ? ROMlib_carbon_try_guest_memory(rect_address, sizeof *bounds, 0) : NULL;
+    if (menu && MR(wmgr_port) && (message == 2 || (message == 0 && bounds))) {
+        const uint32_t word = call->words[3];
+        const Point position = {.v = (int16_t)(word >> 16), .h = (int16_t)word};
+        C_mdef0(message, menu, bounds, position, NULL);
+        return 1;
+    }
+    ROMlib_carbon_reference original;
+    if (ROMlib_carbon_load_reference("CarbonLib", "StandardMDEF", &original))
+        return ROMlib_carbon_invoke_frame(original.function, call);
+    return 1;
+}
+
+static int carbon_CarbonLibCustomMDEF(ROMlib_carbon_ppc_frame* call)
+{
+    const uint16_t message = call->words[0];
+    if (message == 6) {
+        uint16_t* result = ROMlib_carbon_try_guest_memory(call->words[4], sizeof *result, 1);
+        if (result) {
+            const uint16_t supported = CWC(1);
+            memcpy(result, &supported, sizeof supported);
+        }
+        return 1;
+    }
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_load_reference("CarbonLib", "CarbonLibCustomMDEF", &ref))
+        return 0;
+    if (!menu_reference_matches(&ref, 0x1ea74) ||
+        (message != 4 && message != 5 && message != 7 && message != 10 && message != 11 && message != 12))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+    if (!carbon_menu_handle(call->words[1]))
+        return 1;
+
+    _Alignas(8) uint32_t callback = 0;
+    const uint32_t args[] = {call->words[1], US_TO_SYN68K(&callback)};
+    uint32_t installed;
+    if (!cfp_private(&ref, 0xb0fd8, args, NELEM(args), &installed))
+        return 0;
+    if (!installed || !callback)
+        return 1;
+
+    /* Keep nested menu callbacks visible to the saved Menu Manager. */
+    if (!cfp_private(&ref, 0x1d928, NULL, 0, NULL))
+        return 0;
+    uint32_t ignored;
+    const int handled = ROMlib_carbon_invoke_pascal(CL(callback), 0xff80, call, &ignored);
+    const int restored = cfp_private(&ref, 0x1d914, NULL, 0, NULL);
+    return handled && restored;
+}
+
+static int carbon_CarbonLibWrapperMDEF(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_load_reference("CarbonLib", "CarbonLibWrapperMDEF", &ref))
+        return 0;
+    const uint16_t message = call->words[0];
+    if (!menu_reference_matches(&ref, 0x1ed8c) ||
+        (message != 0 && message != 2 && message != 3 && message != 4 && message != 5 && message != 7 && message != 12))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    const uint32_t menu_address = call->words[1];
+    MenuHandle menu = carbon_menu_handle(menu_address);
+    if (!menu)
+        return 1;
+    _Alignas(8) uint32_t original = 0;
+    const uint32_t args[] = {menu_address, 0, TICK("mdef"), sizeof original, 0, US_TO_SYN68K(&original)};
+    uint32_t property_size, property_attrs;
+    const void* property_data;
+    if (!ROMlib_menu_item_property(menu, 0, TICK("macs"), TICK("mdef"), &property_size, &property_attrs,
+                                  &property_data) &&
+        property_size == sizeof original)
+        memcpy(&original, property_data, sizeof original);
+    else {
+        uint32_t status;
+        if (!cfp_private(&ref, 0xb4608, args, NELEM(args), &status))
+            return 0;
+        if (status)
+            return 1;
+    }
+    if (!original)
+        return 1;
+    Handle definition = ROMlib_carbon_try_guest_memory(CL(original), sizeof original, 1);
+    if (!definition || !STARH(definition))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    Rect* bounds = call->words[2] ? ROMlib_carbon_try_guest_memory(call->words[2], sizeof *bounds, 1) : NULL;
+    INTEGER* item = call->words[4] ? ROMlib_carbon_try_guest_memory(call->words[4], sizeof *item, 1) : NULL;
+    if ((message == 0 && !bounds) || (message == 3 && (!bounds || !item)) || (message == 12 && !call->words[4]))
+        return 1;
+
+    const uint32_t previous = PP_RAW(HxX(menu, menuProc));
+    if (!cfp_private(&ref, 0x1d928, NULL, 0, NULL))
+        return 0;
+    PP_RAW(HxX(menu, menuProc)) = original;
+    const SignedByte state = HGetState(definition);
+    HLock(definition);
+    int handled = 1;
+    if ((menuprocp)STARH(definition) == P_mdef0) {
+        const uint32_t position = call->words[3];
+        const Point point = {.v = (int16_t)(position >> 16), .h = (int16_t)position};
+        C_mdef0(message, menu, bounds, point, item);
+    }
+    else {
+        uint32_t ignored;
+        handled = ROMlib_carbon_invoke_pascal(US_TO_SYN68K(STARH(definition)), 0xff80, call, &ignored);
+    }
+    HSetState(definition, state);
+    const int restored = cfp_private(&ref, 0x1d914, NULL, 0, NULL);
+    menu = carbon_menu_handle(menu_address);
+    if (!menu)
+        return handled && restored;
+    PP_RAW(HxX(menu, menuProc)) = previous;
+    if (!handled || !restored)
+        return 0;
+    const uint32_t cleanup[] = {menu_address, message, call->words[4]};
+    return cfp_private(&ref, 0x1c8e8, cleanup, NELEM(cleanup), NULL);
 }
 
 static int carbon_CacheMenuPixels(ROMlib_carbon_ppc_frame* call)

@@ -28,6 +28,7 @@ typedef struct PACKED {
     INTEGER i;
 } sersetbuf_t;
 
+extern void ROMlib_serial_set_power(unsigned port, BOOLEAN powered);
 extern OSErr ROMlib_serialopen(ParmBlkPtr pbp, DCtlPtr dcp);
 extern OSErr ROMlib_serialprime(ParmBlkPtr pbp, DCtlPtr dcp);
 extern OSErr ROMlib_serialctl(ParmBlkPtr pbp, DCtlPtr dcp);

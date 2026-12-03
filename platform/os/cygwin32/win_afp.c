@@ -25,6 +25,8 @@ struct romaw_afp_session {
     SOCKET socket;
     uint16_t next_id;
     int account;
+    uint16_t login_method;
+    char login_user[256];
 };
 
 static void put16(unsigned char* p, uint16_t v)
@@ -584,6 +586,10 @@ static int32_t login_account(romaw_afp_session* session, const char* user, const
     for (unsigned method = 0; method < sizeof account_methods / sizeof account_methods[0]; ++method) {
         if (!(methods & (1u << method)))
             continue;
+        /* Classic File Manager defines random-number methods only.
+           Use its application-defined range for the newer methods. */
+        session->login_method = method == auth_two_way || method == auth_two_way_extended ? 6 :
+            method == auth_dhx ? 128 : method == auth_dhx2 ? 129 : method == auth_srp ? 130 : 3;
         if (method == auth_srp)
             return srp(session, user, password, &minor);
         unsigned size = login_request(request, account_methods[method], user);
@@ -755,6 +761,12 @@ static romaw_afp_session* connect_session(uint32_t address, uint16_t port, const
     }
     if (!*error) {
         session->account = user != NULL;
+        if (user) {
+            strncpy(session->login_user, user, sizeof session->login_user - 1);
+            session->login_user[sizeof session->login_user - 1] = 0;
+        }
+        else
+            session->login_method = 1;
         return session;
     }
     goto failed;
@@ -764,6 +776,15 @@ malformed:
 failed:
     romaw_afp_close(session);
     return NULL;
+}
+
+int romaw_afp_login_information(const romaw_afp_session* session, uint16_t* method, const char** user)
+{
+    if (!session || !session->login_method || !method || !user)
+        return 0;
+    *method = session->login_method;
+    *user = session->login_user;
+    return 1;
 }
 
 romaw_afp_session* romaw_afp_connect(uint32_t address, uint16_t port, int32_t* error)
@@ -870,7 +891,7 @@ static void put32(unsigned char* p, uint32_t value)
     put16(p + 2, value);
 }
 
-enum { file_parameters = 0x273e, directory_parameters = 0x233e };
+enum { file_parameters = 0x273e, directory_parameters = 0x233e, directory_access_parameters = 0x1c00 };
 
 static int32_t decode_entry(const unsigned char* parameters, unsigned size, int directory, romaw_afp_entry* entry)
 {
@@ -953,6 +974,68 @@ int32_t romaw_afp_lookup(romaw_afp_session* session, uint16_t volume, uint32_t d
     return decode_entry(reply + 6, size - 6, !!(reply[4] & 0x80), entry);
 }
 
+int32_t romaw_afp_get_directory_access(romaw_afp_session* session, uint16_t volume, uint32_t directory,
+                                       const char* path, unsigned length, romaw_afp_directory_access* access)
+{
+    if (!access || length > 1024 || (length && !path))
+        return ROMAW_AFP_TRANSPORT_ERROR;
+    unsigned char request[1043] = {34};
+    put16(request + 2, volume);
+    put32(request + 4, directory);
+    put16(request + 10, directory_access_parameters);
+    request[12] = 3;
+    put32(request + 13, 0x08000103);
+    put16(request + 17, length);
+    if (length)
+        memcpy(request + 19, path, length);
+    unsigned char reply[18];
+    unsigned size;
+    const int32_t result = romaw_afp_command(session, request, 19 + length, reply, sizeof reply, &size);
+    if (result)
+        return result;
+    if (size < 6 || get16(reply) || get16(reply + 2) != directory_access_parameters)
+        return ROMAW_AFP_TRANSPORT_ERROR;
+    if (!(reply[4] & 0x80))
+        return -5029;
+    if (size != sizeof reply)
+        return ROMAW_AFP_TRANSPORT_ERROR;
+    *access = (romaw_afp_directory_access){get32(reply + 6), get32(reply + 10), get32(reply + 14)};
+    return 0;
+}
+
+int32_t romaw_afp_map_object_name(romaw_afp_session* session, unsigned kind, const unsigned char* name, uint32_t* id)
+{
+    if (!name || !*name || *name > 31 || !id || (kind != 3 && kind != 4))
+        return -5019;
+    unsigned char request[34] = {22, kind};
+    memcpy(request + 2, name, *name + 1);
+    unsigned char reply[4];
+    unsigned size;
+    const int32_t status = romaw_afp_command(session, request, *name + 3, reply, sizeof reply, &size);
+    if (status)
+        return status;
+    if (size != sizeof reply)
+        return ROMAW_AFP_TRANSPORT_ERROR;
+    *id = get32(reply);
+    return 0;
+}
+
+int32_t romaw_afp_map_object_id(romaw_afp_session* session, unsigned kind, uint32_t id, unsigned char name[32])
+{
+    if (!name || (kind != 1 && kind != 2))
+        return -5019;
+    unsigned char request[6] = {21, kind}, reply[256];
+    put32(request + 2, id);
+    unsigned size;
+    const int32_t status = romaw_afp_command(session, request, sizeof request, reply, sizeof reply, &size);
+    if (status)
+        return status;
+    if (!size || size != reply[0] + 1u || reply[0] > 31)
+        return ROMAW_AFP_TRANSPORT_ERROR;
+    memcpy(name, reply, size);
+    return 0;
+}
+
 int32_t romaw_afp_open_fork(romaw_afp_session* session, uint16_t volume, uint32_t directory, const char* name,
                                  int resource, unsigned access, uint16_t* fork, uint32_t* fork_length)
 {
@@ -1023,8 +1106,71 @@ static unsigned put_path(unsigned char* out, const char* path, unsigned length)
     out[0] = 3;
     put32(out + 1, 0x08000103);
     put16(out + 5, length);
-    memcpy(out + 7, path, length);
+    if (length)
+        memcpy(out + 7, path, length);
     return 7 + length;
+}
+
+int32_t romaw_afp_set_directory_access(romaw_afp_session* session, uint16_t volume, uint32_t directory,
+                                       const char* path, unsigned length, const romaw_afp_directory_access* access)
+{
+    if (!access || length > 1024 || (length && !path))
+        return ROMAW_AFP_TRANSPORT_ERROR;
+    unsigned char request[1054] = {29};
+    put16(request + 2, volume);
+    put32(request + 4, directory);
+    put16(request + 8, directory_access_parameters);
+    const unsigned pathname = 10 + put_path(request + 10, path, length);
+    const unsigned start = pathname + (pathname & 1);
+    put32(request + start, access->owner);
+    put32(request + start + 4, access->group);
+    /* The access summary is supplied by the server on read. Preserve only
+       the three writable privilege bytes and the inheritance bit on write. */
+    put32(request + start + 8, access->rights & UINT32_C(0x10070707));
+    unsigned received;
+    return romaw_afp_command(session, request, start + 12, NULL, 0, &received);
+}
+
+enum { unix_privileges_bitmap = 0x8000 };
+
+int32_t romaw_afp_get_unix_privileges(romaw_afp_session* session, uint16_t volume, uint32_t directory,
+                                     const char* path, unsigned length,
+                                     unsigned char privileges[ROMAW_AFP_UNIX_PRIVILEGES_SIZE])
+{
+    if (!privileges || length > 1024 || (length && !path))
+        return ROMAW_AFP_TRANSPORT_ERROR;
+    unsigned char request[1043] = {34};
+    put16(request + 2, volume);
+    put32(request + 4, directory);
+    put16(request + 8, unix_privileges_bitmap);
+    put16(request + 10, unix_privileges_bitmap);
+    const unsigned count = 12 + put_path(request + 12, path, length);
+    unsigned char reply[6 + ROMAW_AFP_UNIX_PRIVILEGES_SIZE];
+    unsigned size = 0;
+    const int32_t status = romaw_afp_command(session, request, count, reply, sizeof reply, &size);
+    if (status)
+        return status;
+    if (size != sizeof reply || get16(reply + (reply[4] & 0x80 ? 2 : 0)) != unix_privileges_bitmap)
+        return ROMAW_AFP_TRANSPORT_ERROR;
+    memcpy(privileges, reply + 6, ROMAW_AFP_UNIX_PRIVILEGES_SIZE);
+    return 0;
+}
+
+int32_t romaw_afp_set_unix_privileges(romaw_afp_session* session, uint16_t volume, uint32_t directory,
+                                     const char* path, unsigned length,
+                                     const unsigned char privileges[ROMAW_AFP_UNIX_PRIVILEGES_SIZE])
+{
+    if (!privileges || length > 1024 || (length && !path))
+        return ROMAW_AFP_TRANSPORT_ERROR;
+    unsigned char request[1042 + ROMAW_AFP_UNIX_PRIVILEGES_SIZE] = {35};
+    put16(request + 2, volume);
+    put32(request + 4, directory);
+    put16(request + 8, unix_privileges_bitmap);
+    unsigned size = 10 + put_path(request + 10, path, length);
+    size += size & 1;
+    memcpy(request + size, privileges, ROMAW_AFP_UNIX_PRIVILEGES_SIZE - 4);
+    unsigned received;
+    return romaw_afp_command(session, request, size + ROMAW_AFP_UNIX_PRIVILEGES_SIZE, NULL, 0, &received);
 }
 
 int32_t romaw_afp_set_finder_info(romaw_afp_session* session, uint16_t volume, uint32_t directory,

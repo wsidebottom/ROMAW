@@ -15,8 +15,11 @@
 #ifndef ROMAW_CARBON_POWER_MANAGER_H
 #define ROMAW_CARBON_POWER_MANAGER_H
 
+#include "rsys/ecf.h"
+
 #include "carbonlib.h"
 #include "rsys/osutil.h"
+#include "rsys/serial.h"
 #include <string.h>
 
 static int power_dispatch(uint32_t selector, uint32_t info, uint32_t pointer, uint32_t* result)
@@ -260,6 +263,44 @@ static int carbon_GetStartupTimer(ROMlib_carbon_ppc_frame* call)
 static int carbon_SetStartupTimer(ROMlib_carbon_ppc_frame* call)
 {
     return power_timer_dispatch(call, 0x27, 1, 1);
+}
+
+#define CARBON_SERIAL_POWER(name, port, powered)                         \
+    static int carbon_##name(ROMlib_carbon_ppc_frame* call)              \
+    {                                                                    \
+        ROMlib_serial_set_power(port, powered);                           \
+        call->words[0] = noErr;                                           \
+        return 1;                                                        \
+    }
+
+CARBON_SERIAL_POWER(AOn, 0, TRUE)
+CARBON_SERIAL_POWER(AOnIgnoreModem, 0, TRUE)
+CARBON_SERIAL_POWER(AOff, 0, FALSE)
+CARBON_SERIAL_POWER(BOn, 1, TRUE)
+CARBON_SERIAL_POWER(BOff, 1, FALSE)
+
+#undef CARBON_SERIAL_POWER
+
+static int carbon_BatteryStatus(ROMlib_carbon_ppc_frame* call)
+{
+    Byte* state = call->words[0] ? ROMlib_carbon_try_guest_memory(call->words[0], 1, 1) : NULL;
+    Byte* charge = call->words[1] ? ROMlib_carbon_try_guest_memory(call->words[1], 1, 1) : NULL;
+    if (!state || !charge) {
+        call->words[0] = paramErr;
+        return 1;
+    }
+    Byte status, power;
+    if (!ROMlib_win_portable_battery_status(&status, &power)) {
+        ROMlib_carbon_reference original;
+        if (ROMlib_carbon_load_reference("InterfaceLib", "BatteryStatus", &original))
+            return ROMlib_carbon_invoke_frame(original.function, call);
+        call->words[0] = -4;
+        return 1;
+    }
+    *state = status;
+    *charge = power;
+    call->words[0] = noErr;
+    return 1;
 }
 
 static int carbon_IdleUpdate(ROMlib_carbon_ppc_frame* call)

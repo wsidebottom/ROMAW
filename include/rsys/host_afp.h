@@ -51,6 +51,24 @@ int32_t romaw_afp_enumerate(romaw_afp_session* session, uint16_t volume, uint32_
                             romaw_afp_entry* entry);
 int32_t romaw_afp_lookup(romaw_afp_session* session, uint16_t volume, uint32_t directory, const char* path,
                          unsigned length, romaw_afp_entry* entry);
+typedef struct {
+    uint32_t owner, group, rights;
+} romaw_afp_directory_access;
+
+int32_t romaw_afp_get_directory_access(romaw_afp_session* session, uint16_t volume, uint32_t directory,
+                                       const char* path, unsigned length, romaw_afp_directory_access* access);
+int32_t romaw_afp_set_directory_access(romaw_afp_session* session, uint16_t volume, uint32_t directory,
+                                       const char* path, unsigned length, const romaw_afp_directory_access* access);
+/* Four big-endian FPUnixPrivs words. */
+enum { ROMAW_AFP_UNIX_PRIVILEGES_SIZE = 16 };
+int32_t romaw_afp_get_unix_privileges(romaw_afp_session* session, uint16_t volume, uint32_t directory,
+                                     const char* path, unsigned length,
+                                     unsigned char privileges[ROMAW_AFP_UNIX_PRIVILEGES_SIZE]);
+int32_t romaw_afp_set_unix_privileges(romaw_afp_session* session, uint16_t volume, uint32_t directory,
+                                     const char* path, unsigned length,
+                                     const unsigned char privileges[ROMAW_AFP_UNIX_PRIVILEGES_SIZE]);
+int32_t romaw_afp_map_object_name(romaw_afp_session* session, unsigned kind, const unsigned char* name, uint32_t* id);
+int32_t romaw_afp_map_object_id(romaw_afp_session* session, unsigned kind, uint32_t id, unsigned char name[32]);
 int32_t romaw_afp_open_fork(romaw_afp_session* session, uint16_t volume, uint32_t directory, const char* name,
                            int resource, unsigned access, uint16_t* fork, uint32_t* fork_length);
 int32_t romaw_afp_write_fork(romaw_afp_session* session, uint16_t fork, uint32_t offset, const void* data,
@@ -68,6 +86,7 @@ int32_t romaw_afp_read_fork(romaw_afp_session* session, uint16_t fork, uint32_t 
 int32_t romaw_afp_close_fork(romaw_afp_session* session, uint16_t fork);
 romaw_afp_session* romaw_afp_connect_account(uint32_t address, uint16_t port, const char* user, const char* password,
                                               int32_t* error);
+int romaw_afp_login_information(const romaw_afp_session* session, uint16_t* method, const char** user);
 int romaw_afp_guest_session(const romaw_afp_session* session);
 /* Server name in MacRoman and the preferred encrypted login method, if available. */
 int romaw_afp_server_login_info(uint32_t address, uint16_t port, char name[256], const char** method);

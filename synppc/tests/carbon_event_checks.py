@@ -1209,6 +1209,19 @@ def event_sections(probe):
         p.nonzero("a valid window has a parent group")
         save_word(scratch + 108)
         compare_words(scratch + 108, scratch + 112, "the parent group agrees with the saved implementation")
+        probe.call("GetWindowGroupRetainCount", [group])
+        p.expect(1, "the Window Manager owns each built-in group")
+        require("RetainWindowGroup", [group], 0)
+        require("RetainWindowGroup", [group], 0)
+        probe.call("GetWindowGroupRetainCount", [group])
+        p.expect(3, "two native retains increment the group reference count")
+        probe.call("GetWindowGroupRetainCount", [root])
+        p.expect(1, "retaining a class group does not retain the root group")
+        require("ReleaseWindowGroup", [group], 0)
+        require("ReleaseWindowGroup", [group], 0)
+        probe.call("GetWindowGroupRetainCount", [group])
+        p.expect(1, "releasing the extra references preserves the built-in group")
+
 
         for parent in (root, group):
             for window in (hidden, front):

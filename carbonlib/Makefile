@@ -45,7 +45,7 @@ objects += $(OBJ)/math_decimal.o
 objects += $(OBJ)/cfx_timezones.o $(OBJ)/timezone_icu.o
 objects += $(OBJ)/cf_keys.o
 objects += $(OBJ)/cf_singletons.o
-objects += $(OBJ)/textension.o
+objects += $(OBJ)/textension.o $(OBJ)/keychain_crypto.o
 
 all: $(library)
 $(OBJ):

@@ -66,6 +66,9 @@ CARBON_WINDOW_PROPERTY(_GetAvailableWindowAttributes, 0x34120, available_attribu
         return ROMlib_carbon_window_group(#name, offset, call);    \
     }
 
+CARBON_WINDOW_GROUP(RetainWindowGroup, 0x341f8)
+CARBON_WINDOW_GROUP(ReleaseWindowGroup, 0x34200)
+CARBON_WINDOW_GROUP(GetWindowGroupRetainCount, 0x34208)
 CARBON_WINDOW_GROUP(GetWindowGroupOfClass, 0x34210)
 CARBON_WINDOW_GROUP(GetWindowGroup, 0x342dc)
 CARBON_WINDOW_GROUP(SetWindowGroup, 0x34340)

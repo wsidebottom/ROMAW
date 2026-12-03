@@ -23,6 +23,13 @@ int main(void)
         fprintf(stderr, "AFP connect returned %ld\n", (long)error);
         return 1;
     }
+    uint16_t method;
+    const char* logged_in_user;
+    if (!romaw_afp_login_information(session, &method, &logged_in_user) || method != 1 || *logged_in_user) {
+        fprintf(stderr, "AFP guest login metadata did not match the authenticated session\n");
+        romaw_afp_close(session);
+        return 1;
+    }
     uint16_t volume;
     static romaw_afp_volume_list volumes;
     error = romaw_afp_list_volumes(session, &volumes);

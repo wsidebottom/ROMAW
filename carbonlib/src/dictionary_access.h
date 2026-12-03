@@ -304,6 +304,10 @@ static int carbon_DCMGetDictionaryWriteAccess(ROMlib_carbon_ppc_frame* call)
         return font_result(call, noErr);
     if (open->entry->writer)
         return font_result(call, dcm_busy);
+    uint16_t permission;
+    const OSErr lookup = dcm_file_permission(open->entry->spec, &permission);
+    if (lookup || !permission)
+        return font_result(call, lookup ? lookup : dcm_permission);
     INTEGER number;
     const OSErr status = C_FSpOpenDF(&open->entry->spec, fsRdWrPerm, &number);
     if (!status) {

@@ -2097,20 +2097,24 @@ A2(PUBLIC, OSErr, ufsPBClose, ParmBlkPtr, pb, BOOLEAN, a) /* INTERNAL */
 
 A2(PUBLIC trap, OSErrRET, PBHGetLogInInfo, HParmBlkPtr, pb, BOOLEAN, a)
 {
-    OSErrRET retval;
+    if (!pb)
+        return paramErr;
+    const OSErr status = ROMlib_afp_login_info(pb);
+    FAKEASYNC(pb, a, status);
+}
 
-    warning_unimplemented(NULL_STRING);
-    retval = paramErr;
-    return retval;
+OSErrRET ROMlib_afp_foreign_privileges_trap(HParmBlkPtr pb, BOOLEAN asynchronous, BOOLEAN setting)
+{
+    const OSErr status = ROMlib_afp_foreign_privileges(pb, setting);
+    FAKEASYNC(pb, asynchronous, status);
 }
 
 A2(PUBLIC trap, OSErrRET, PBHGetDirAccess, HParmBlkPtr, pb, BOOLEAN, a)
 {
-    OSErrRET retval;
-
-    warning_unimplemented(NULL_STRING);
-    retval = paramErr;
-    return retval;
+    if (!pb)
+        return paramErr;
+    const OSErr status = ROMlib_afp_dir_access(pb, FALSE);
+    FAKEASYNC(pb, a, status);
 }
 
 static OSErr copy_file_open(const FSSpec* file, int resource, uint16_t mode, INTEGER* reference)
@@ -2264,27 +2268,24 @@ A2(PUBLIC trap, OSErrRET, PBHCopyFile, HParmBlkPtr, pb, BOOLEAN, a)
 
 A2(PUBLIC trap, OSErrRET, PBHMapName, HParmBlkPtr, pb, BOOLEAN, a)
 {
-    OSErrRET retval;
-
-    warning_unimplemented(NULL_STRING);
-    retval = paramErr;
-    return retval;
+    if (!pb)
+        return paramErr;
+    const OSErr status = ROMlib_afp_map_object(pb, TRUE);
+    FAKEASYNC(pb, a, status);
 }
 
 A2(PUBLIC trap, OSErrRET, PBHMapID, HParmBlkPtr, pb, BOOLEAN, a)
 {
-    OSErrRET retval;
-
-    warning_unimplemented(NULL_STRING);
-    retval = paramErr;
-    return retval;
+    if (!pb)
+        return paramErr;
+    const OSErr status = ROMlib_afp_map_object(pb, FALSE);
+    FAKEASYNC(pb, a, status);
 }
 
 A2(PUBLIC trap, OSErrRET, PBHSetDirAccess, HParmBlkPtr, pb, BOOLEAN, a)
 {
-    OSErrRET retval;
-
-    warning_unimplemented(NULL_STRING);
-    retval = paramErr;
-    return retval;
+    if (!pb)
+        return paramErr;
+    const OSErr status = ROMlib_afp_dir_access(pb, TRUE);
+    FAKEASYNC(pb, a, status);
 }

@@ -23,6 +23,7 @@
 
 #include "Serial.h"
 #include "DeviceMgr.h"
+#include "Disk.h"
 #include "FileMgr.h"
 #include "MemoryMgr.h"
 #include "OSUtil.h"
@@ -163,6 +164,21 @@ A2(PUBLIC, OSErr, SerStatus, INTEGER, rn, SerStaRec*, serstap) /* IMII-253 */
 
 #define OPENBIT (1 << 0)
 
+static BOOLEAN serial_powered[2] = {TRUE, TRUE};
+
+void ROMlib_serial_set_power(unsigned port, BOOLEAN powered)
+{
+    if (port < sizeof serial_powered / sizeof serial_powered[0])
+        serial_powered[port] = powered;
+}
+
+static BOOLEAN serial_has_power(ParmBlkPtr block)
+{
+    const int16_t refnum = CW(block->cntrlParam.ioCRefNum);
+    return serial_powered[refnum == AINREFNUM || refnum == AOUTREFNUM ? 0 : 1];
+}
+
+
 typedef struct {
     LONGINT fd; /* probably need to save more state information */
     /* right now we just use fd to keep track of which port we're talking to */
@@ -216,6 +232,10 @@ A2(PUBLIC, OSErr, ROMlib_serialopen, ParmBlkPtr, pbp, /* INTERNAL */
     auto DCtlPtr otherp; /* auto due to old compiler bug */
     hiddenh h;
 
+    if (!serial_has_power(pbp)) {
+        DOCOMPLETION(pbp, offLinErr);
+    }
+
     err = noErr;
     if (!(dcp->dCtlFlags & CWC(OPENBIT))) {
         h = (hiddenh)NewHandle(sizeof(hidden));
@@ -255,6 +275,10 @@ A2(PUBLIC, OSErr, ROMlib_serialprime, ParmBlkPtr, pbp, /* INTERNAL */
     err = noErr;
     if (!(dcp->dCtlFlags & CWC(OPENBIT)))
         err = notOpenErr;
+    else if (!serial_has_power(pbp)) {
+        pbp->ioParam.ioActCount = 0;
+        err = offLinErr;
+    }
     else {
         warning_trace_info("serial prime code %d", (LONGINT)(CW(pbp->ioParam.ioTrap) & 0xFF));
         h = (hiddenh)PPR(dcp->dCtlStorage);
@@ -358,6 +382,8 @@ A2(PUBLIC, OSErr, ROMlib_serialctl, ParmBlkPtr, pbp, /* INTERNAL */
 
     if (!(dcp->dCtlFlags & CWC(OPENBIT)))
         err = notOpenErr;
+    else if (!serial_has_power(pbp))
+        err = offLinErr;
     else {
         warning_trace_info("serial control code = %d, param0 = 0x%x", (LONGINT)CW(pbp->cntrlParam.csCode),
                            (LONGINT)(unsigned short)CW(pbp->cntrlParam.csParam[0]));
@@ -445,6 +471,8 @@ A2(PUBLIC, OSErr, ROMlib_serialstatus, ParmBlkPtr, pbp, /* INTERNAL */
 
     if (!(dcp->dCtlFlags & CWC(OPENBIT)))
         err = notOpenErr;
+    else if (!serial_has_power(pbp))
+        err = offLinErr;
     else {
         warning_trace_info("serial status csCode = %d", (LONGINT)CW(pbp->cntrlParam.csCode));
         h = (hiddenh)PPR(dcp->dCtlStorage);
