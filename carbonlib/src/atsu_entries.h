@@ -136,6 +136,28 @@ CARBON_ATSU(ATSUClearFontVariations, ats_clear_variations, 0x3a74)
 CARBON_ATSU(ATSUCopyLayoutControls, ats_copy_layout_controls, 0xfd4)
 CARBON_ATSU(ATSUTextMoved, ats_text_moved, 0xf1c)
 
+CARBON_ATSU(ATSInitializeGlyphVector, ats_initialize_glyph_vector, 0x1c628)
+CARBON_ATSU(ATSGrowGlyphVector, ats_grow_glyph_vector, 0x1c73c)
+CARBON_ATSU(ATSClearGlyphVector, ats_clear_glyph_vector, 0x1c88c)
+
+CARBON_ATSU(ATSSetStyleTransform, ats_set_style_transform, 0x3f8c)
+CARBON_ATSU(ATSGetStyleTransform, ats_get_style_transform, 0x4084)
+
+CARBON_ATSU(ATSDrawGlyphs, ats_draw_glyph_vector, 0x1e2b4)
+CARBON_ATSU(ATSApplyDevicePositioning, ats_apply_device_positioning, 0x1e73c)
+CARBON_ATSU(ATSApplyJustification, ats_apply_justification, 0x1e060)
+
+CARBON_ATSU(ATSApplyPositions, ats_apply_positions, 0x1e09c)
+
+CARBON_ATSU(ATSLayoutText, ats_layout_glyph_vector, 0x1e0c0)
+
+CARBON_ATSU(ATSApplyMorph, ats_apply_morph, 0x1dfd0)
+CARBON_ATSU(ATSApplyKerning, ats_apply_kerning, 0x1dff4)
+CARBON_ATSU(ATSApplyTracking, ats_apply_tracking, 0x1e018)
+CARBON_ATSU(ATSApplyBaselines, ats_apply_baselines, 0x1e03c)
+
+CARBON_ATSU(ATSCalculateBiDiLevels, ats_calculate_bidi_levels, 0x1dbe4)
+
 #undef CARBON_ATSU
 
 #endif

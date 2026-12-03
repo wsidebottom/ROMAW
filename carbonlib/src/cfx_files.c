@@ -5,7 +5,8 @@
 
   Classes:   None.
 
-  Functions: ROMlib_cfx_CFContentsOfDirectory, ROMlib_cfx_CFCopySystemVersionDictionary,
+  Functions: ROMlib_cfx_CFContentsOfDirectory, ROMlib_cfx_CFCopySearchPathForDirectoriesInDomains,
+             ROMlib_cfx_CFCopySystemVersionDictionary,
              ROMlib_cfx_CFCreateDirectory, ROMlib_cfx_CFCreateURLFromFSSpec, ROMlib_cfx_CFDeleteFile,
              ROMlib_cfx_CFGetFSSpecFromURL, ROMlib_cfx_CFGetFileProperties,
              ROMlib_cfx_CFReadBytesFromFile, ROMlib_cfx_CFRemoveDirectory,
@@ -210,6 +211,17 @@ int ROMlib_cfx_CFDeleteFile(ROMlib_carbon_ppc_frame* call_frame)
         CFW_CALL("CFRelease", path);
     }
     return CFX_RESULT(success);
+}
+
+int ROMlib_cfx_CFCopySearchPathForDirectoriesInDomains(ROMlib_carbon_ppc_frame* call_frame)
+{
+    ROMlib_carbon_reference reference;
+    int disposition = cfx_reference("CFCopySearchPathForDirectoriesInDomains", 0x49a84, call_frame, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    /* Classic CoreFoundation has no domain search paths and returns an owned empty CFArray. */
+    const uint32_t callbacks = cfx_address(US_TO_SYN68K(reference.toc), 0x3234, 20);
+    return CFX_RESULT(CFW_CALL("CFArrayCreate", 0, 0, 0, callbacks));
 }
 
 int ROMlib_cfx_CFGetFSSpecFromURL(ROMlib_carbon_ppc_frame* call_frame)

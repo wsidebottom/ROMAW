@@ -568,6 +568,23 @@ static int appearance_reference_layout(const ROMlib_carbon_reference* reference,
            reference->toc_offset == 0x8000 && reference->toc_size == 0x4958;
 }
 
+static int carbon_RecordAnimationTimeout(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference saved;
+    if (!ROMlib_carbon_load_reference("AppearanceLib", "RecordAnimationTimeout", &saved))
+        return 0;
+    if (!appearance_reference_layout(&saved, 0x53ec))
+        return ROMlib_carbon_invoke_frame(saved.function, call);
+
+    enum { appearance_globals_slot = 0x2b6, animation_state_offset = 0x2a8, deadline_offset = 0x74 };
+    uint32_t appearance, state;
+    if (!cfp_get(appearance_globals_slot, &appearance) || !appearance ||
+        !cfp_get(appearance + animation_state_offset, &state) || !state)
+        return ROMlib_carbon_invoke_frame(saved.function, call);
+    ROMlib_carbon_ppc_frame tick = {0};
+    return carbon_TickCount(&tick) && cfp_write(state + deadline_offset, tick.words[0] + 60);
+}
+
 static bool appearance_pascal_string(uint32_t address)
 {
     const Byte* length = address ? ROMlib_carbon_try_guest_memory(address, 1, 0) : NULL;

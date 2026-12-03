@@ -76,6 +76,8 @@ int ROMlib_cfx_CFBundleGetMainBundleIfLooksLikeBundle(ROMlib_carbon_ppc_frame* c
 int ROMlib_cfx_CFBundleGetPackageInfoInDirectory(ROMlib_carbon_ppc_frame* call_frame);
 int ROMlib_cfx_CFBundleGetValueForInfoKey(ROMlib_carbon_ppc_frame* call_frame);
 int ROMlib_cfx_CFBundleLayoutVersion(ROMlib_carbon_ppc_frame* call_frame);
+int ROMlib_cfx_CFCopySearchPathForDirectoriesInDomains(ROMlib_carbon_ppc_frame* call_frame);
+int ROMlib_cfx_CFBundleCloseBundleResourceFork(ROMlib_carbon_ppc_frame* call_frame);
 int ROMlib_cfx_CFBundleOpenBundleResourceFork(ROMlib_carbon_ppc_frame* call_frame);
 int ROMlib_cfx_CFBundleURLLooksLikeBundle(ROMlib_carbon_ppc_frame* call_frame);
 int ROMlib_cfx_CFContentsOfDirectory(ROMlib_carbon_ppc_frame* call_frame);

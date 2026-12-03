@@ -133,6 +133,16 @@ static int carbon_component_UncaptureComponent(ROMlib_carbon_ppc_frame* call)
     return carbon_component_dispatch_reference(call, "UncaptureComponent", 29);
 }
 
+static int carbon_component_ResolveComponentAlias(ROMlib_carbon_ppc_frame* call)
+{
+    if (!ROMlib_component_can_dispatch(call->words[0])) {
+        ROMlib_carbon_reference saved;
+        if (ROMlib_carbon_load_reference("InterfaceLib", "ResolveComponentAlias", &saved))
+            return ROMlib_carbon_invoke_frame(saved.function, call);
+    }
+    return carbon_component_call(call, 32);
+}
+
 static int carbon_component_GetComponentIconSuite(ROMlib_carbon_ppc_frame* call)
 {
     return carbon_component_dispatch_reference(call, "GetComponentIconSuite", 41);

@@ -510,6 +510,18 @@ def staged_dialog_checks(probe, call):
     call("PMRelease", [session])
 
 
+def print_diagnostic_checks(probe, call):
+    message = probe.raw(b"Printing Manager regression\0")
+    source = probe.raw(b"carbon_print_checks\0")
+    call("__PMDebugAssert", [message, source, 42])
+    call("__PMDebugComment", [message, source, 42])
+    call("_PMDebugBreak", [], same_status=True)
+    call("PMLogInit", [], expected=None)
+    for args in ([22, 1, source, 42, message], [0, 7, source, 42, message], [0, 1, source, 42, 0]):
+        call("PMLogAdd", args, expected=None)
+    call("PMLogAdd", [0, 6, source, 42, message], expected=None)
+
+
 def print_file_checks(probe, call):
     p = probe.p
     _, base = probe.raw(bytes(176))
@@ -541,7 +553,7 @@ def print_file_checks(probe, call):
     probe.call("CFDataCreate", [0, probe.raw(b"\x00\x1a\xff"), 3])
     p.nonzero("allocate a short binary replacement")
     p.emit(0x907E0000 | (base + 160))
-    call("PMWriteCFDataToFile", [path, slot(160)])
+    probe.call("__PMDebugWriteCFDataToFile", [slot(160), path])
     call("PMReadCFDataFromFile", [path, ptr(164)])
     probe.call("CFDataGetLength", [slot(164)])
     p.expect(3, "replacing a print data file truncates the old suffix")
@@ -825,6 +837,12 @@ def print_mutex_checks(probe, call):
 def make_printing_checks(destination, reference_only):
     definitions = ROOT / "carbonlib/src"
     names = {
+        "PMLogInit",
+        "PMLogAdd",
+        "__PMDebugAssert",
+        "__PMDebugComment",
+        "_PMDebugBreak",
+        "__PMDebugWriteCFDataToFile",
         "PMBegin",
         "PMEnd",
         "PMCreateSession",
@@ -839,7 +857,7 @@ def make_printing_checks(destination, reference_only):
     }
     for table in definitions.glob("printing*_entries.h"):
         names.update(re.findall(r"^CARBON_PRINT\w*\((\w+),", table.read_text(), re.M))
-    if len(names) != 186:
+    if len(names) != 192:
         raise ValueError("Incomplete Printing Manager batch")
     support = {
         "CFArrayGetValueAtIndex",
@@ -933,6 +951,7 @@ def make_printing_checks(destination, reference_only):
     run_section("Staged print dialogs", staged_dialog_checks)
     run_section("Raw print ticket ownership and typed items", raw_ticket_checks)
     run_section("Print mutex ownership and locking", print_mutex_checks)
+    run_section("Printing Manager diagnostics", print_diagnostic_checks)
     if not reference_only:
         # The saved print file wrappers depend on Classic StdCLib file streams.
         run_section("Print data and property-list files", print_file_checks, native_section=True)

@@ -5,7 +5,8 @@
 
   Classes:   None.
 
-  Functions: ROMlib_carbon_PMBegin, ROMlib_carbon_PMEnd, ROMlib_carbon_PMCreateSession,
+  Functions: ROMlib_carbon_PMDebugAssert, ROMlib_carbon_PMDebugComment, ROMlib_carbon_PMDebugBreak,
+             ROMlib_carbon_PMDebugWriteCFDataToFile, ROMlib_carbon_PMLogAdd, ROMlib_carbon_PMBegin, ROMlib_carbon_PMEnd, ROMlib_carbon_PMCreateSession,
              ROMlib_carbon_PMBeginDocument, ROMlib_carbon_PMEndDocument, ROMlib_carbon_PMBeginPage,
              ROMlib_carbon_PMEndPage, ROMlib_carbon_PMGetGrafPtr, ROMlib_carbon_PMIsPostScriptDriver,
              ROMlib_carbon_PMSessionMakeOldPrintRecord, ROMlib_carbon_PMSessionConvertOldPrintRecord,
@@ -101,6 +102,39 @@ static int use_print_profile(const ROMlib_carbon_reference* ref, uint32_t entry_
            ref->toc_size == 0x10f0c;
 }
 
+static int print_debug_message(ROMlib_carbon_ppc_frame* call, const char* name, uint32_t offset, uint32_t format_offset,
+                               unsigned operand_count)
+{
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_reference_function("CarbonLib", name, &ref))
+        return 0;
+    if (!use_print_profile(&ref, offset))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    uint32_t strings, result;
+    if (!cfp_get(US_TO_SYN68K(ref.toc) - 0xf4, &strings) || !strings)
+        return 0;
+    const uint32_t arguments[] = {strings + format_offset, call->words[0], call->words[1], call->words[2]};
+    if (!cfp_private(&ref, 0xb7038, arguments, operand_count + 1, &result)) /* StdCLib:printf */
+        return 0;
+    return print_result(call, operand_count ? 0 : result);
+}
+
+int ROMlib_carbon_PMDebugAssert(ROMlib_carbon_ppc_frame* call)
+{
+    return print_debug_message(call, "__PMDebugAssert", 0x82ac0, 0, 3);
+}
+
+int ROMlib_carbon_PMDebugComment(ROMlib_carbon_ppc_frame* call)
+{
+    return print_debug_message(call, "__PMDebugComment", 0x82af8, 0x32, 3);
+}
+
+int ROMlib_carbon_PMDebugBreak(ROMlib_carbon_ppc_frame* call)
+{
+    return print_debug_message(call, "_PMDebugBreak", 0x82c10, 0x63, 0);
+}
+
 int ROMlib_carbon_PMLogInit(ROMlib_carbon_ppc_frame* call)
 {
     ROMlib_carbon_reference ref;
@@ -113,13 +147,14 @@ int ROMlib_carbon_PMLogInit(ROMlib_carbon_ppc_frame* call)
         0x00, 0x12, 0x1c, 0x28, 0x33, 0x3d, 0x43, 0x49, 0x56, 0x5d, 0x64, 0x73,
         0x80, 0x87, 0x93, 0xa3, 0xad, 0xb5, 0xbd, 0xc5, 0xcd, 0xd5, 0xdb,
     };
+    const uint32_t toc = US_TO_SYN68K(ref.toc);
     uint32_t state, initialized, categories, counter, counter_slot, names;
-    if (!cfp_get(ref.toc - 0x39c, &state) || !state || !cfp_get(state, &initialized))
+    if (!cfp_get(toc - 0x39c, &state) || !state || !cfp_get(state, &initialized))
         return 0;
     if (initialized)
         return 1;
-    if (!cfp_get(ref.toc - 0x398, &categories) || !cfp_get(ref.toc - 0x394, &counter_slot) ||
-        !counter_slot || !cfp_get(counter_slot, &counter) || !cfp_get(ref.toc - 0xc8, &names) || !names)
+    if (!cfp_get(toc - 0x398, &categories) || !cfp_get(toc - 0x394, &counter_slot) ||
+        !counter_slot || !cfp_get(counter_slot, &counter) || !cfp_get(toc - 0xc8, &names) || !names)
         return 0;
 
     enum { category_words = 6, log_state_size = 16 };
@@ -142,6 +177,40 @@ int ROMlib_carbon_PMLogInit(ROMlib_carbon_ppc_frame* call)
     memset(guest_state, 0, log_state_size);
     memcpy(guest_table, table, sizeof table);
     return cfp_write(state, 1);
+}
+
+int ROMlib_carbon_PMLogAdd(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_reference_function("CarbonLib", "PMLogAdd", &ref))
+        return 0;
+    if (!use_print_profile(&ref, 0x97044))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    ROMlib_carbon_ppc_frame initialize = *call;
+    if (!ROMlib_carbon_PMLogInit(&initialize))
+        return 0;
+    const unsigned category = (uint8_t)call->words[0], level = (uint8_t)call->words[1];
+    if (category > 21 || level > 6 || !call->words[4])
+        return 1;
+
+    const uint32_t toc = US_TO_SYN68K(ref.toc);
+    uint32_t control_slot, control, global_enabled, categories;
+    if (!cfp_get(toc - 0x394, &control_slot) || !control_slot || !cfp_get(control_slot, &control) || !control ||
+        !cfp_get(control, &global_enabled) || !cfp_get(control + 4, &categories) || !categories)
+        return 0;
+    const uint32_t entry = categories + category * 24;
+    uint32_t enabled, always_enabled;
+    if (!cfp_get(entry + 16, &enabled) || !cfp_get(entry + 20, &always_enabled))
+        return 0;
+    const uint8_t* cutoff = ROMlib_carbon_guest_memory(entry + 12, 1, 0);
+    if (!cutoff)
+        return 0;
+    if (level > *cutoff || (!(global_enabled && enabled) && !always_enabled))
+        return 1;
+
+    /* The remaining arguments follow Classic StdCLib's variadic ABI. The saved emitter retains its stream and counter. */
+    return ROMlib_carbon_invoke_frame(ref.function, call);
 }
 
 static int print_worker(const ROMlib_carbon_reference* ref, uint32_t offset, const uint32_t* arguments, unsigned count,
@@ -1364,6 +1433,28 @@ static OSErr write_print_file(FSSpec* spec, OSErr lookup, uint32_t data)
         status = FSWrite(reference, &amount, contents);
     const OSErr close_status = FSClose(reference);
     return !status && !close_status && length && amount == (LONGINT)length ? noErr : print_internal_error;
+}
+
+int ROMlib_carbon_PMDebugWriteCFDataToFile(ROMlib_carbon_ppc_frame* call)
+{
+    const uint32_t data = call->words[0], path = call->words[1];
+    if (!data || !path)
+        return 1;
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_reference_function("CarbonLib", "__PMDebugWriteCFDataToFile", &ref))
+        return 0;
+    if (!use_print_profile(&ref, 0x82b34))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    FSSpec spec;
+    const OSErr lookup = print_file_spec(path, &spec);
+    if (lookup && lookup != fnfErr)
+        return 1;
+    if (!cfp_call("CFRetain", &data, 1, NULL))
+        return 0;
+    /* This diagnostic API has no status result. Writing uses the guest's current volume and directory. */
+    write_print_file(&spec, lookup, data);
+    return cfp_call("CFRelease", &data, 1, NULL);
 }
 
 static int print_file_value(ROMlib_carbon_ppc_frame* call, int reading, int property_list)

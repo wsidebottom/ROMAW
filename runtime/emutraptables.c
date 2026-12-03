@@ -62,7 +62,6 @@ void* ostraptable[0x100];   /* Gets filled in at run time */
 #define _SIntRemove _Unimplemented
 #define _InternalWait _Unimplemented
 #define _SIntInstall _Unimplemented
-#define _IMVI_SlpQInstall _Unimplemented
 #define _IMVI_DebugUtil _Unimplemented
 #define _IMVI_Translate24To32 _Unimplemented
 

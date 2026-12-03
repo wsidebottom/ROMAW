@@ -17,6 +17,7 @@
 #define ROMAW_CARBON_FONT_ACCESS_H
 
 #include "internal.h"
+#include "cf_batch.h"
 #include "file_manager_entries.h"
 #include "rsys/resource.h"
 #include "toolbox_vectors.h"
@@ -914,6 +915,66 @@ static int carbon_FMGetNextFont(ROMlib_carbon_ppc_frame* call)
     if (!status)
         font_store32(output, font);
     return font_result(call, status);
+}
+
+static int font_change_activation(ROMlib_carbon_ppc_frame* call, int activating)
+{
+    ROMlib_carbon_reference font_objects;
+    const char* worker = activating ? "FOActivateFonts" : "FODeactivateFonts";
+    const char* name = activating ? "FMActivateFonts" : "FMDeactivateFonts";
+    if (!ROMlib_carbon_load_reference("FontObjects", worker, &font_objects) ||
+        font_objects.code_offset != (activating ? 0xa7b0 : 0xa858) || font_objects.code_size != 0x19db0 ||
+        !font_objects.toc || font_objects.toc_offset != 0x3cc || font_objects.toc_size != 0x77c) {
+        ROMlib_carbon_reference saved;
+        return ROMlib_carbon_load_reference("FontManager", name, &saved) &&
+               ROMlib_carbon_invoke_frame(saved.function, call);
+    }
+
+    const uint32_t* args = call->words;
+    uint32_t domain = 1;
+    if (!(args[3] & 1)) {
+        uint32_t global_domain;
+        const uint32_t toc = US_TO_SYN68K(font_objects.toc);
+        if (!cfp_get(toc - 0x104, &global_domain))
+            return 0;
+        const uint16_t* stored = ROMlib_carbon_guest_memory(global_domain, 2, 0);
+        if (!stored)
+            return 0;
+        uint16_t packed;
+        memcpy(&packed, stored, sizeof packed);
+        domain = CW(packed);
+    }
+
+    /* The lookup and activation share the two original FontObjects lock scopes. */
+    if (!cfp_private(&font_objects, 0x19304, NULL, 0, NULL))
+        return 0;
+    int inner_locked = cfp_private(&font_objects, 0x28, NULL, 0, NULL);
+    uint32_t status = noErr;
+    int ok = inner_locked;
+    if (inner_locked) {
+        _Alignas(16) uint16_t font = 0;
+        const uint32_t lookup[] = {args[0], domain, 0, US_TO_SYN68K(&font)};
+        ok = cfp_private(&font_objects, activating ? 0x8cd4 : 0x8948, lookup, NELEM(lookup), &status);
+        if (ok && !status) {
+            const uint32_t operation[] = {CW(font), args[1], args[2], args[3]};
+            ok = cfp_private(&font_objects, activating ? 0xa18c : 0x1943c, operation, NELEM(operation), &status);
+        }
+        if (!cfp_private(&font_objects, 0x3c, NULL, 0, NULL))
+            ok = 0;
+    }
+    if (!cfp_private(&font_objects, 0x1931c, NULL, 0, NULL))
+        ok = 0;
+    return ok && font_result(call, (int32_t)status);
+}
+
+static int carbon_FMActivateFonts(ROMlib_carbon_ppc_frame* call)
+{
+    return font_change_activation(call, 1);
+}
+
+static int carbon_FMDeactivateFonts(ROMlib_carbon_ppc_frame* call)
+{
+    return font_change_activation(call, 0);
 }
 
 static int carbon_FMGetGeneration(ROMlib_carbon_ppc_frame* call)

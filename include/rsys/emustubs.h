@@ -153,6 +153,7 @@ extern syn68k_addr_t _SysEnvirons(syn68k_addr_t ignoreme, void** ignoreme2);
 extern syn68k_addr_t _HWPriv(syn68k_addr_t ignoreme, void** ignoreme2);
 extern syn68k_addr_t _Microseconds(syn68k_addr_t ignoreme, void** ignoreme2);
 extern syn68k_addr_t _IMVI_IdleUpdate(syn68k_addr_t, void**);
+extern syn68k_addr_t _IMVI_SlpQInstall(syn68k_addr_t, void**);
 extern syn68k_addr_t _PowerDispatch(syn68k_addr_t, void**);
 extern syn68k_addr_t _Gestalt(syn68k_addr_t ignoreme, void** ignoreme2);
 extern syn68k_addr_t _ResourceStub(syn68k_addr_t ignoreme, void** ignoreme2);

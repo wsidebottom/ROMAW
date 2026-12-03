@@ -27,6 +27,107 @@ static int menu_reference_matches(const ROMlib_carbon_reference* ref, uint32 off
            ref->toc_size == 0x10f0c;
 }
 
+typedef struct PACKED {
+    uint32_t generation;
+    uint16_t first_item;
+    uint16_t start_id;
+    uint32_t options;
+    uint16_t item_count;
+    uint16_t reserved;
+} standard_font_menu_property;
+
+_Static_assert(sizeof(standard_font_menu_property) == 16, "Carbon font menu property has a 16-byte ABI");
+
+static int menu_font_generation(const ROMlib_carbon_reference* ref, uint32_t* generation)
+{
+    uint32_t function;
+    if (!cfp_get(US_TO_SYN68K(ref->toc) - 0x2bf0, &function))
+        return 0;
+    *generation = 1;
+    return !function || cfp_private(ref, 0xb6180, NULL, 0, generation);
+}
+
+static int carbon_CreateStandardFontMenu(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_reference_function("CarbonLib", "CreateStandardFontMenu", &ref))
+        return 0;
+    if (!menu_reference_matches(&ref, 0x18568))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    const uint32_t* args = call->words;
+    const uint32_t menu = args[0];
+    uint32_t font_service, options = args[3], before, status;
+    if (!cfp_get(US_TO_SYN68K(ref.toc) - 0x2be8, &font_service) ||
+        !cfp_private(&ref, 0x173d0, &menu, 1, &before))
+        return 0;
+    if (!font_service)
+        options &= ~UINT32_C(1);
+    if (options & 1) {
+        const uint32_t build[] = {menu, (int32_t)(int16_t)args[2], args[4]};
+        if (!cfp_private(&ref, 0x18320, build, NELEM(build), &status))
+            return 0;
+    }
+    else {
+        const uint32_t append[] = {menu, TICK("FONT")};
+        if (!cfp_private(&ref, 0xb2508, append, NELEM(append), NULL) ||
+            !cfp_private(&ref, 0xb1ff8, NULL, 0, &status))
+            return 0;
+    }
+    if (!status) {
+        uint32_t generation, after;
+        if (!menu_font_generation(&ref, &generation) || !cfp_private(&ref, 0x173d0, &menu, 1, &after))
+            return 0;
+        _Alignas(16) standard_font_menu_property property = {
+            CL(generation), CW((uint16_t)(args[1] + 1)), CW((uint16_t)args[2]), CL(options),
+            CW((uint16_t)(after - before)), 0
+        };
+        const uint32_t install[] = {menu, 0, TICK("font"), TICK("fmnu"), sizeof property, US_TO_SYN68K(&property)};
+        if (!cfp_private(&ref, 0xb2808, install, NELEM(install), NULL))
+            return 0;
+    }
+    call->words[0] = status;
+    return 1;
+}
+
+static int carbon_UpdateStandardFontMenu(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_reference_function("CarbonLib", "UpdateStandardFontMenu", &ref))
+        return 0;
+    if (!menu_reference_matches(&ref, 0x18684))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    const uint32_t menu = call->words[0];
+    _Alignas(16) standard_font_menu_property property = {0};
+    const uint32_t fetch[] = {menu, 0, TICK("font"), TICK("fmnu"), sizeof property, 0, US_TO_SYN68K(&property)};
+    uint32_t status;
+    if (!cfp_private(&ref, 0xb27f0, fetch, NELEM(fetch), &status))
+        return 0;
+    if (!status) {
+        uint32_t generation;
+        if (!menu_font_generation(&ref, &generation))
+            return 0;
+        if (generation != CL(property.generation)) {
+            const uint16_t first = CW(property.first_item);
+            const uint32_t remove[] = {menu, (int32_t)(int16_t)first};
+            const int16_t count = (int16_t)CW(property.item_count);
+            for (int32_t i = 0; i < count; ++i) {
+                if (!cfp_private(&ref, 0xb2538, remove, NELEM(remove), NULL))
+                    return 0;
+            }
+            ROMlib_carbon_ppc_frame create = {.words = {
+                menu, (uint16_t)(first - 1), (int32_t)(int16_t)CW(property.start_id), CL(property.options), call->words[1]
+            }, .stack = call->stack};
+            if (!carbon_CreateStandardFontMenu(&create))
+                return 0;
+            status = create.words[0];
+        }
+    }
+    call->words[0] = status;
+    return 1;
+}
+
 static int carbon_CheckMenuItem(ROMlib_carbon_ppc_frame* call)
 {
     ROMlib_carbon_reference ref;
@@ -465,8 +566,10 @@ static int menu_owners(ROMlib_carbon_ppc_frame* call, enum menu_owner_operation 
     if (status)
         return operation == menu_owner_dispose ? carbon_vector_DisposeMenu(call) : menu_result(call, noErr);
 
-    /* The installed toolbox patch clears the per-menu collection records before disposing the handle. */
-    return carbon_vector_DisposeMenu(call) && menu_result(call, noErr);
+    if (operation == menu_owner_dispose)
+        return carbon_vector_DisposeMenu(call) && menu_result(call, noErr);
+    /* The saved cleanup owns the menu definition and the shared per-menu collection records. */
+    return ROMlib_carbon_invoke_frame(reference.function, call);
 }
 
 static int carbon_GetMenuRetainCount(ROMlib_carbon_ppc_frame* call)
@@ -2393,7 +2496,9 @@ static int carbon_GetFontFamilyFromMenuSelection(ROMlib_carbon_ppc_frame* call)
 
     _Alignas(4) uint32_t selection = CL(cfp_toc(&original, 0x7200));
     const uint32_t property[] = {menu, item, TICK("font"), TICK("ffam"), 4, 0, US_TO_SYN68K(&selection)};
-    const int32_t status = carbon_menu_property(menu_get_property, property, 0);
+    uint32_t status;
+    if (!cfp_private(&original, 0xb27f0, property, NELEM(property), &status))
+        return 0;
     const uint32_t packed = CL(selection);
     uint16_t family = packed >> 16;
     if (status) {
@@ -3050,6 +3155,13 @@ CARBON_MENU_ENABLE(MenuHasEnabledItems, menu_has_enabled)
 #define CARBON_MENU_PROPERTY(name, operation, system)                                    \
     static int carbon_##name(ROMlib_carbon_ppc_frame* call)                              \
     {                                                                                    \
+        if (!(system) && call->words[2] == TICK("font") &&                                \
+            (call->words[3] == TICK("fmnu") || call->words[3] == TICK("ffam"))) {           \
+            /* The saved font-menu workers share these properties through CollectionsLib. */ \
+            ROMlib_carbon_reference reference;                                            \
+            if (ROMlib_carbon_probe_reference("CarbonLib", #name, &reference) && reference.function) \
+                return ROMlib_carbon_invoke_frame(reference.function, call);             \
+        }                                                                                \
         call->words[0] = (uint32_t)carbon_menu_property(operation, call->words, system); \
         return 1;                                                                        \
     }

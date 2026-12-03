@@ -18,6 +18,7 @@
 
 #include "cfx_internal.h"
 #include "MemoryMgr.h"
+#include "OSUtil.h"
 #include <stdlib.h>
 
 enum {
@@ -49,6 +50,8 @@ typedef struct url_access_ref {
     int32_t error;
     int16_t file;
     int opened, borrowed, disposed;
+    unsigned type_overridden : 1;
+    unsigned creator_overridden : 1;
     char text[];
 } url_access_ref;
 
@@ -131,6 +134,23 @@ void ROMlib_carbon_url_access_reset(void)
     url_pumping = 0;
 }
 
+static int carbon_URLGetFileInfo(ROMlib_carbon_ppc_frame* call)
+{
+    const uint32_t name = call->words[0], type = call->words[1], creator = call->words[2];
+    const uint8_t* length = name ? ROMlib_carbon_try_guest_memory(name, 1, 0) : NULL;
+    StringPtr filename = length ? ROMlib_carbon_try_guest_memory(name, (size_t)*length + 1, 0) : NULL;
+    if (!filename || (type && !ROMlib_carbon_try_guest_memory(type, 4, 1)) ||
+        (creator && !ROMlib_carbon_try_guest_memory(creator, 4, 1)))
+        return url_result(call, paramErr);
+
+    FInfo info;
+    const OSErr error = GetFInfo(filename, 0, &info);
+    if (error)
+        return url_result(call, error);
+    return (!type || cfp_write(type, CL(info.fdType))) &&
+           (!creator || cfp_write(creator, CL(info.fdCreator))) && url_result(call, noErr);
+}
+
 static int carbon_URLNewReference(ROMlib_carbon_ppc_frame* call)
 {
     const char* url = url_guest_string(call->words[0], url_string_limit);
@@ -168,31 +188,48 @@ static int carbon_URLDisposeReference(ROMlib_carbon_ppc_frame* call)
     return url_result(call, noErr);
 }
 
-static OSErr url_open_file(ROMlib_carbon_ppc_frame* call, url_access_ref* ref)
+static OSErr url_file_spec(ROMlib_carbon_ppc_frame* call, const char* text, FSSpec* spec)
 {
     /* CFURL consumes guest bytes, published below the active stack's alias boundary. */
     ROMlib_carbon_reference saved;
     if (!ROMlib_carbon_load_reference("CoreFoundationLib", "CFURLCreateWithBytes", &saved))
         return fnfErr;
-    const size_t length = strlen(ref->text);
+    const size_t length = strlen(text);
     Ptr input = NewPtr(length);
     if (!input)
         return memFullErr;
-    memcpy(input, ref->text, length);
+    memcpy(input, text, length);
     void* url = ROMlib_carbon_cf_url_create_bytes(0, (const Byte*)input, length, 0x08000100, NULL);
     DisposPtr(input);
     if (!url)
         return fnfErr;
-    _Alignas(128) FSSpec spec = {0};
+
     ROMlib_carbon_ppc_frame convert = *call;
     convert.words[0] = 0;
     convert.words[1] = US_TO_SYN68K(url);
-    convert.words[2] = US_TO_SYN68K(&spec);
+    convert.words[2] = US_TO_SYN68K(spec);
     const int found = ROMlib_cfx_CFGetFSSpecFromURL(&convert) && (uint8_t)convert.words[0];
     ROMlib_carbon_cf_release(url);
-    if (!found)
-        return fnfErr;
+    return found ? noErr : fnfErr;
+}
 
+static void url_read_finder_metadata(url_access_ref* ref, FSSpec* spec)
+{
+    FInfo info;
+    if (!C_FSpGetFInfo(spec, &info)) {
+        if (!ref->type_overridden)
+            ref->type = CL(info.fdType);
+        if (!ref->creator_overridden)
+            ref->creator = CL(info.fdCreator);
+    }
+}
+
+static OSErr url_open_file(ROMlib_carbon_ppc_frame* call, url_access_ref* ref)
+{
+    _Alignas(128) FSSpec spec = {0};
+    OSErr lookup = url_file_spec(call, ref->text, &spec);
+    if (lookup)
+        return lookup;
     int16 encoded_file;
     OSErr error = C_FSpOpenDF(&spec, 1, &encoded_file);
     if (error)
@@ -205,7 +242,174 @@ static OSErr url_open_file(ROMlib_carbon_ppc_frame* call, url_access_ref* ref)
         return error ? error : paramErr;
     }
     ref->size = eof;
+    url_read_finder_metadata(ref, &spec);
     return noErr;
+}
+
+enum { url_replace_existing = 1, url_keep_partial_file = 1 << 12 };
+
+static OSErr url_write_local_file(FSSpec* destination, Ptr contents, LONGINT length, uint32_t flags, uint32_t creator,
+                                uint32_t type)
+{
+    OSErr status = C_FSpCreate(destination, creator, type, -1);
+    const int created = !status;
+    if (status && (status != dupFNErr || !(flags & url_replace_existing)))
+        return status;
+
+    int16_t file;
+    status = C_FSpOpenDF(destination, 2, &file);
+    if (!status) {
+        const int16_t reference = CW(file);
+        LONGINT written = length;
+        if (length) {
+            status = FSWrite(reference, &written, contents);
+            if (!status && written != length)
+                status = ioErr;
+        }
+        if (!status)
+            status = SetEOF(reference, length);
+        const OSErr closed = FSClose(reference);
+        if (!status)
+            status = closed;
+    }
+    if (status && created && !(flags & url_keep_partial_file))
+        C_FSpDelete(destination);
+    return status;
+}
+
+static int carbon_URLDownload(ROMlib_carbon_ppc_frame* call)
+{
+    url_access_ref* ref = url_reference(call->words[0]);
+    if (!ref)
+        return url_original("URLDownload", call, url_invalid_ref);
+    const uint32_t file_address = call->words[1], handle_address = call->words[2], flags = call->words[3];
+    if (((file_address == 0) == (handle_address == 0)) || (flags & ~(uint32_t)(url_replace_existing | url_keep_partial_file)) ||
+        (!file_address && flags) || call->words[4] || ref->opened || ref->borrowed ||
+        (ref->state && ref->state != url_completed))
+        return url_result(call, url_invalid_call);
+
+    FSSpec file;
+    Handle destination = NULL;
+    if (file_address) {
+        const void* spec = ROMlib_carbon_try_guest_memory(file_address, sizeof file, 0);
+        if (!spec)
+            return url_result(call, paramErr);
+        memcpy(&file, spec, sizeof file);
+        if (file.name[0] > sizeof file.name - 1)
+            return url_result(call, paramErr);
+    }
+    else {
+        destination = ROMlib_carbon_try_guest_memory(handle_address, 4, 1);
+        if (!destination)
+            return url_result(call, paramErr);
+    }
+
+    OSErr status = url_open_file(call, ref);
+    if (status)
+        return url_result(call, status);
+    LONGINT length = ref->size;
+    Ptr contents = NewPtr(length ? length : 1);
+    if (!contents) {
+        url_close(ref);
+        return url_result(call, memFullErr);
+    }
+    if (length) {
+        status = FSRead(ref->file, &length, contents);
+        if (!status && (uint32_t)length != ref->size)
+            status = eofErr;
+    }
+    url_close(ref);
+    if (!status) {
+        status = destination ? PtrToXHand(contents, destination, length)
+                             : url_write_local_file(&file, contents, length, flags, ref->creator, ref->type);
+    }
+    DisposPtr(contents);
+    return url_result(call, status);
+}
+
+static int carbon_URLUpload(ROMlib_carbon_ppc_frame* call)
+{
+    url_access_ref* ref = url_reference(call->words[0]);
+    if (!ref)
+        return url_original("URLUpload", call, url_invalid_ref);
+    const uint32_t flags = call->words[2];
+    if ((flags & ~(uint32_t)(url_replace_existing | url_keep_partial_file)) || call->words[3] || ref->opened ||
+        ref->borrowed || (ref->state && ref->state != url_completed))
+        return url_result(call, url_invalid_call);
+
+    const FSSpec* input = call->words[1] ? ROMlib_carbon_try_guest_memory(call->words[1], sizeof *input, 0) : NULL;
+    if (!input || input->name[0] > sizeof input->name - 1)
+        return url_result(call, paramErr);
+    FSSpec source;
+    memcpy(&source, input, sizeof source);
+    _Alignas(128) FSSpec destination = {0};
+    OSErr status = url_file_spec(call, ref->text, &destination);
+    if (status)
+        return url_result(call, status);
+    int16_t file;
+    status = C_FSpOpenDF(&source, 1, &file);
+    if (status)
+        return url_result(call, status);
+
+    LONGINT length = 0;
+    const int16_t reference = CW(file);
+    status = GetEOF(reference, &length);
+    Ptr contents = NULL;
+    if (!status) {
+        if (length < 0) {
+            status = paramErr;
+        }
+        else {
+            contents = NewPtr(length ? length : 1);
+            if (!contents)
+                status = memFullErr;
+        }
+    }
+    if (!status && length) {
+        LONGINT actual = length;
+        status = FSRead(reference, &actual, contents);
+        if (!status && actual != length)
+            status = eofErr;
+    }
+    const OSErr closed = FSClose(reference);
+    if (!status)
+        status = closed;
+    if (!status)
+        url_read_finder_metadata(ref, &source);
+    if (!status)
+        status = url_write_local_file(&destination, contents, length, flags, ref->creator, ref->type);
+    if (contents)
+        DisposPtr(contents);
+    return url_result(call, status);
+}
+
+static int url_simple_transfer(ROMlib_carbon_ppc_frame* call, const char* name, ROMlib_carbon_frame_entry transfer)
+{
+    ROMlib_carbon_reference saved;
+    if (ROMlib_carbon_load_reference("URLAccessLib", name, &saved))
+        return ROMlib_carbon_invoke_frame(saved.function, call);
+    _Alignas(16) uint32_t token = 0;
+    ROMlib_carbon_ppc_frame reference = {.words = {call->words[0], US_TO_SYN68K(&token)}, .stack = call->stack};
+    if (!carbon_URLNewReference(&reference))
+        return 0;
+    if (reference.words[0])
+        return url_result(call, (int32_t)reference.words[0]);
+
+    const uint32_t address = CL(token);
+    call->words[0] = address;
+    const int transferred = transfer(call);
+    ROMlib_carbon_ppc_frame cleanup = {.words = {address}, .stack = call->stack};
+    return carbon_URLDisposeReference(&cleanup) && transferred;
+}
+
+static int carbon_URLSimpleDownload(ROMlib_carbon_ppc_frame* call)
+{
+    return url_simple_transfer(call, "URLSimpleDownload", carbon_URLDownload);
+}
+
+static int carbon_URLSimpleUpload(ROMlib_carbon_ppc_frame* call)
+{
+    return url_simple_transfer(call, "URLSimpleUpload", carbon_URLUpload);
 }
 
 static int carbon_URLOpen(ROMlib_carbon_ppc_frame* call)
@@ -445,17 +649,25 @@ static int carbon_URLSetProperty(ROMlib_carbon_ppc_frame* call)
     if (!property)
         return url_result(call, paramErr);
     uint32_t* word;
-    if (!strcmp(property, "URLFileType"))
+    if (!strcmp(property, "URLFileType")) {
         word = &ref->type;
-    else if (!strcmp(property, "URLFileCreator"))
+    }
+    else if (!strcmp(property, "URLFileCreator")) {
         word = &ref->creator;
+    }
     else if (!strcmp(property, "URLString") || !strcmp(property, "URLResourceSize"))
         return url_result(call, url_readonly_property);
     else
         return url_result(call, url_unknown_property);
     if (call->words[3] != 4 || !call->words[2] || !ROMlib_carbon_try_guest_memory(call->words[2], 4, 0))
         return url_result(call, paramErr);
-    return cfp_get(call->words[2], word) && url_result(call, noErr);
+    if (!cfp_get(call->words[2], word))
+        return 0;
+    if (word == &ref->type)
+        ref->type_overridden = 1;
+    else
+        ref->creator_overridden = 1;
+    return url_result(call, noErr);
 }
 
 #endif

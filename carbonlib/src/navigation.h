@@ -174,6 +174,77 @@ static int carbon_NavGetDefaultDialogCreationOptions(ROMlib_carbon_ppc_frame* ca
     return navigation_result(call, noErr);
 }
 
+static int navigation_translate_reply(ROMlib_carbon_ppc_frame* call, const char* name, int completing_save)
+{
+    const uint32_t reply = call->words[0];
+    const unsigned char* version = reply ? ROMlib_carbon_try_guest_memory(reply, 2, 0) : NULL;
+    if (!version)
+        return navigation_result(call, paramErr);
+
+    ROMlib_carbon_reference saved;
+    if (!ROMlib_carbon_load_reference("NavigationLib.CL", name, &saved))
+        return navigation_result(call, fragLibNotFound);
+    if (saved.code_offset != (completing_save ? 0x303c : 0x2f70) || saved.code_size != 0x7768 || !saved.toc ||
+        saved.toc_offset || saved.toc_size != 0x13bc)
+        return ROMlib_carbon_invoke_frame(saved.function, call);
+
+    const int compatibility_reply = version[0] || version[1];
+    uint32_t raw_status;
+    if (!cfp_private(&saved, 0x14c, NULL, 0, &raw_status))
+        return 0;
+    int16_t status = (int16_t)raw_status;
+    int converted = !status && compatibility_reply;
+    if (converted) {
+        if (!cfp_private(&saved, 0x1c64, &reply, 1, &raw_status))
+            return 0;
+        status = (int16_t)raw_status;
+        converted = !status;
+    }
+
+    int ok = 1;
+    if (!status) {
+        _Alignas(16) unsigned char scope[8] = {0};
+        const uint32_t scope_address = US_TO_SYN68K(scope);
+        if (!cfp_private(&saved, 0x2238, &scope_address, 1, NULL))
+            return 0;
+        uint32_t symbols, entry;
+        const uint32_t toc = US_TO_SYN68K(saved.toc);
+        ok = cfp_get(toc + navigation_symbols_slot, &symbols);
+        if (ok) {
+            const uint32_t lookup[] = {symbols, completing_save ? 13 : 12};
+            const uint32_t arguments[] = {reply, call->words[1]};
+            ok = cfp_private(&saved, 0x4e28, lookup, NELEM(lookup), &entry) &&
+                 cfp_callback(entry, arguments, NELEM(arguments), &raw_status);
+            if (ok) {
+                status = (int16_t)raw_status;
+                if (completing_save && converted && status == -1704)
+                    status = noErr;
+            }
+        }
+        const uint32_t restore[] = {scope_address, UINT32_MAX};
+        if (!cfp_private(&saved, 0x2314, restore, NELEM(restore), NULL))
+            ok = 0;
+    }
+    if (converted) {
+        if (!cfp_private(&saved, 0x1b7c, &reply, 1, &raw_status))
+            ok = 0;
+        else if (!status)
+            status = (int16_t)raw_status;
+    }
+    const uint32_t release_flags = 0;
+    return cfp_private(&saved, 0xac, &release_flags, 1, NULL) && ok && navigation_result(call, status);
+}
+
+static int carbon_NavTranslateFile(ROMlib_carbon_ppc_frame* call)
+{
+    return navigation_translate_reply(call, "NavTranslateFile", 0);
+}
+
+static int carbon_NavCompleteSave(ROMlib_carbon_ppc_frame* call)
+{
+    return navigation_translate_reply(call, "NavCompleteSave", 1);
+}
+
 static int navigation_dispose_descriptor(uint32_t address)
 {
     ROMlib_carbon_ppc_frame arguments = {0};

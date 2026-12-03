@@ -90,6 +90,8 @@ class FrameworksProbe(ValuesProbe):
             "CFEqual",
             "CFRelease",
             "CFArrayGetCount",
+            "CFCopySearchPathForDirectoriesInDomains",
+            "_CFBundleCloseBundleResourceFork",
             "CFArrayGetValueAtIndex",
             "CFStringCreateWithCString",
             "CFStringGetLength",
@@ -1101,6 +1103,9 @@ class FrameworksProbe(ValuesProbe):
             self.call("CFEqual", [self.slot(0x1B00), identifier], side)
             self.p.expect(1, "directory bundle enumeration returns the fixture identifier")
         self.release(copied)
+        search_paths = self.factory("CFCopySearchPathForDirectoriesInDomains", [1, 1, 1], check=False)
+        self.scalar("CFArrayGetCount", [search_paths], 0)
+        self.release(search_paths)
         # Resource numbers are per-open identities. Validate success/close for
         # each side rather than requiring different opens to share a number.
         for side in (0, 1):
@@ -1115,6 +1120,7 @@ class FrameworksProbe(ValuesProbe):
             self.call("CFBundleOpenBundleResourceMap", [bundle], side)
             self.p.emit(0x907E1B00, 0x2C03FFFF, 0x40820008, 0)
             self.call("CFBundleCloseBundleResourceMap", [bundle, self.slot(0x1B00)], side)
+            self.call("_CFBundleCloseBundleResourceFork", [bundle, 0], side)
             self.call("_CFBundleOpenBundleResourceFork", [bundle], side)
             self.p.emit(0x907E1B00, 0x2C03FFFF, 0x40820008, 0)
             self.call("CFBundleCloseBundleResourceMap", [bundle, self.slot(0x1B00)], side)

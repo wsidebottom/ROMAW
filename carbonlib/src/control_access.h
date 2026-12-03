@@ -791,6 +791,59 @@ static int32_t create_custom_control(WindowPtr window, const Rect* bounds, uint3
     return status;
 }
 
+static int control_register_definition(ROMlib_carbon_ppc_frame* call, bool system)
+{
+    const char* name = system ? "RegisterSystemControlDefinition" : "RegisterControlDefinition";
+    const uint32_t offset = system ? 0x6c2a4 : 0x6c1d4;
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_reference_function("CarbonLib", name, &ref))
+        return 0;
+    if (ref.code_offset != offset || ref.code_size != 0xb8fb4 || ref.toc_offset != 0x2f78 ||
+        ref.toc_size != 0x10f0c)
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    const int32_t id = (int16_t)call->words[0];
+    if (!system && id >= 0 && id <= 127) {
+        call->words[0] = (uint32_t)paramErr;
+        return 1;
+    }
+    uint32_t slot, table;
+    if (!cfp_get(US_TO_SYN68K(ref.toc) - 0x56c, &slot) || !cfp_get(slot, &table))
+        return 0;
+    if (!table && (!cfp_private(&ref, 0x7111c, &slot, 1, NULL) || !cfp_get(slot, &table)))
+        return 0;
+    if (!table) {
+        call->words[0] = (uint32_t)memFullErr;
+        return 1;
+    }
+
+    const uint32_t specification = call->words[1];
+    if (!specification) {
+        const uint32_t arguments[] = {table, (uint32_t)id};
+        return cfp_private(&ref, 0x70fc0, arguments, NELEM(arguments), call->words);
+    }
+    const void* definition = ROMlib_carbon_try_guest_memory(specification, 8, 0);
+    uint32_t procedure;
+    if (!definition || !cfp_get(specification + 4, &procedure) || !procedure) {
+        call->words[0] = (uint32_t)paramErr;
+        return 1;
+    }
+    _Alignas(16) uint32_t entry[] = {CL(id), 0, 0, CL(call->words[2])};
+    memcpy(entry + 1, definition, 8);
+    const uint32_t arguments[] = {table, (uint32_t)id, US_TO_SYN68K(entry), sizeof entry};
+    return cfp_private(&ref, 0x70f28, arguments, NELEM(arguments), call->words);
+}
+
+static int carbon_RegisterControlDefinition(ROMlib_carbon_ppc_frame* call)
+{
+    return control_register_definition(call, false);
+}
+
+static int carbon_RegisterSystemControlDefinition(ROMlib_carbon_ppc_frame* call)
+{
+    return control_register_definition(call, true);
+}
+
 static int carbon_CreateCustomControl(ROMlib_carbon_ppc_frame* call)
 {
     const uint32 output = call->words[4];

@@ -50,6 +50,7 @@ CARBON_POWER(FullProcessorSpeed, 0x12, 0x71812, 0)
 CARBON_POWER(SetProcessorSpeed, 0x13, 0x71812, (uint8_t)call->words[0])
 CARBON_POWER(IsProcessorCyclingEnabled, 0x18, 0x71812, 0)
 CARBON_POWER(BatteryCount, 0x1a, 0x71822, 0)
+CARBON_POWER(DelaySystemIdle, 0x25, 0x71822, 0)
 CARBON_POWER(GetBatteryVoltage, 0x1b, 0x71832, (uint16_t)call->words[0])
 CARBON_POWER(GetDimmingTimeout, 0x1d, 0x71812, 0)
 CARBON_POWER(SetDimmingTimeout, 0x1e, 0x71802, (uint8_t)call->words[0])
@@ -90,6 +91,49 @@ CARBON_POWER_RECORD(GetSoundMixerState, 0x29, 1, true)
 CARBON_POWER_RECORD(SetSoundMixerState, 0x2a, 1, false)
 
 #undef CARBON_POWER_RECORD
+
+static int power_sleep_queue(ROMlib_carbon_ppc_frame* call, uint32_t trap_word)
+{
+    const uint32_t record = call->words[0];
+    if (!record || !ROMlib_carbon_try_guest_memory(record, 12, true))
+        return 1;
+    const ROMlib_carbon_ppc_frame arguments = {.words = {record}};
+    uint32_t ignored;
+    return ROMlib_carbon_call_register_vector(0x0628, 0x79802, trap_word, 1, &arguments, &ignored);
+}
+
+static int carbon_SleepQInstall(ROMlib_carbon_ppc_frame* call)
+{
+    return power_sleep_queue(call, 0xa28a);
+}
+
+static int carbon_SleepQRemove(ROMlib_carbon_ppc_frame* call)
+{
+    return power_sleep_queue(call, 0xa48a);
+}
+
+static int carbon_ModemStatus(ROMlib_carbon_ppc_frame* call)
+{
+    const uint32_t address = call->words[0];
+    uint8_t* status = address ? ROMlib_carbon_try_guest_memory(address, 1, true) : NULL;
+    if (!status) {
+        call->words[0] = (uint32_t)paramErr;
+        return 1;
+    }
+    uint32_t modem;
+    if (!power_dispatch(0x0e, 0x71832, 0, &modem))
+        return 0;
+    if (modem) {
+        ROMlib_carbon_reference reference;
+        if (ROMlib_carbon_load_reference("InterfaceLib", "ModemStatus", &reference))
+            return ROMlib_carbon_invoke_frame(reference.function, call);
+        call->words[0] = (uint32_t)-4 /* unimpErr */;
+        return 1;
+    }
+    *status = 1u << 1; /* Reserved bit, set even without a modem. */
+    call->words[0] = noErr;
+    return 1;
+}
 
 static int carbon_GetCPUSpeed(ROMlib_carbon_ppc_frame* call)
 {

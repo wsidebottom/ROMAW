@@ -708,6 +708,7 @@ uint32 ROMlib_resource_map_generation = 1;
 
 /* The consolidated PPC Toolbox app exercises these calls with the real manager. */
 toolstuff_t toolstuff[NTOOLENTRIES];
+osstuff_t osstuff[NOSENTRIES];
 void* tooltraptable[NTOOLENTRIES];
 
 intptr_t CToPascalCall(void* routine, unsigned long flags, ...)

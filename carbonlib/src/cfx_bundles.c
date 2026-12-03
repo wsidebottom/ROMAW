@@ -5,7 +5,8 @@
 
   Classes:   None.
 
-  Functions: ROMlib_cfx_CFBundleCopyBuiltInPlugInsURL, ROMlib_cfx_CFBundleCopyBundleRegionsArray,
+  Functions: ROMlib_cfx_CFBundleCloseBundleResourceFork, ROMlib_cfx_CFBundleCopyBuiltInPlugInsURL,
+             ROMlib_cfx_CFBundleCopyBundleRegionsArray,
              ROMlib_cfx_CFBundleCopyBundleURLForExecutableURL,
              ROMlib_cfx_CFBundleCopyExecutableURLInDirectory,
              ROMlib_cfx_CFBundleCopyInfoDictionaryInResourceFork, ROMlib_cfx_CFBundleCopyInfoPlistURL,
@@ -532,17 +533,31 @@ int ROMlib_cfx_CFBundleGetValueForInfoKey(ROMlib_carbon_ppc_frame* call_frame)
     return CFX_RESULT(result);
 }
 
+static int bundle_select_classic_resource_fork(const ROMlib_carbon_reference* reference)
+{
+    Byte* compatibility = ROMlib_carbon_guest_memory(cfx_address(US_TO_SYN68K(reference->toc), 0x839, 1), 1, 1);
+    if (!compatibility)
+        return 0;
+    if (!*compatibility)
+        *compatibility = 1;
+    return 1;
+}
+
+int ROMlib_cfx_CFBundleCloseBundleResourceFork(ROMlib_carbon_ppc_frame* call_frame)
+{
+    ROMlib_carbon_reference reference;
+    int disposition = cfx_reference("_CFBundleCloseBundleResourceFork", 0x1505c, call_frame, &reference);
+    return disposition == 1 ? bundle_select_classic_resource_fork(&reference) : disposition == 2;
+}
+
 int ROMlib_cfx_CFBundleOpenBundleResourceFork(ROMlib_carbon_ppc_frame* call_frame)
 {
     ROMlib_carbon_reference reference;
     int disposition = cfx_reference("_CFBundleOpenBundleResourceFork", 0x14fc0, call_frame, &reference);
     if (disposition != 1)
         return disposition == 2;
-    Byte* compatibility = ROMlib_carbon_guest_memory(cfx_address(US_TO_SYN68K(reference.toc), 0x839, 1), 1, 1);
-    if (!compatibility)
-        return 0;
-    *compatibility = 1;
-    return CFX_RESULT(ROMlib_cfw_BundleOpenBundleResourceMap(CFX_ARG(0)));
+    return bundle_select_classic_resource_fork(&reference) &&
+           CFX_RESULT(ROMlib_cfw_BundleOpenBundleResourceMap(CFX_ARG(0)));
 }
 
 int ROMlib_cfx_CFBundleURLLooksLikeBundle(ROMlib_carbon_ppc_frame* call_frame)

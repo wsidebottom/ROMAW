@@ -43,17 +43,21 @@ static bool carbon_html_profile(const ROMlib_carbon_reference* reference, uint32
            reference->toc_offset < reference->toc_size && reference->toc_size - reference->toc_offset > 0x73c4;
 }
 
-static int carbon_html_renderer(const ROMlib_carbon_reference* reference, uint32_t renderer, uint32_t* object)
+static int carbon_html_lookup(const ROMlib_carbon_reference* ref, uint32_t handle, uint32_t* entry)
 {
-    *object = 0;
-    if (!renderer || renderer > UINT32_MAX - 4)
+    *entry = 0;
+    if (!handle || handle > UINT32_MAX - 8)
         return 1;
-    _Alignas(16) uint32_t key = CL(renderer);
-    const uint32_t arguments[] = {US_TO_SYN68K(reference->toc) + 0x73c4, US_TO_SYN68K(&key)};
-    uint32_t found;
-    if (!cfp_private(reference, 0x2ae2c, arguments, NELEM(arguments), &found))
-        return 0;
-    return !found || cfp_get(renderer + 4, object);
+    _Alignas(16) uint32_t key = CL(handle);
+    const uint32_t args[] = {US_TO_SYN68K(ref->toc) + 0x73c4, US_TO_SYN68K(&key)};
+    return cfp_private(ref, 0x2ae2c, args, NELEM(args), entry);
+}
+
+static int carbon_html_renderer(const ROMlib_carbon_reference* ref, uint32_t handle, uint32_t* object)
+{
+    uint32_t entry;
+    *object = 0;
+    return carbon_html_lookup(ref, handle, &entry) && (!entry || cfp_get(handle + 4, object));
 }
 
 static const Byte* carbon_html_c_string(uint32_t address, uint32_t* length)
@@ -328,6 +332,173 @@ static int carbon_HRSetGrowboxCutout(ROMlib_carbon_ppc_frame* call)
     return carbon_html_render_flag(call, "HRSetGrowboxCutout", 0x2cc80, 0xdc);
 }
 
+static int carbon_HRScreenConfigurationChanged(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_probe_reference("HTMLRenderingLib.CL", "HRScreenConfigurationChanged", &ref) || !ref.function)
+        return ROMlib_carbon_probe_reference("CarbonLib", "HRScreenConfigurationChanged", &ref) && ref.function &&
+               ROMlib_carbon_invoke_frame(ref.function, call);
+    if (!carbon_html_profile(&ref, 0x2ae84))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    _Alignas(16) Byte graphics_state[0x4c] = {0}, iterator[16] = {0};
+    _Alignas(8) uint32_t current = 0;
+    uint32_t port;
+    if (!cfp_private(&ref, 0x3bcc8, NULL, 0, &port))
+        return 0;
+    const uint32_t state[] = {US_TO_SYN68K(graphics_state), port};
+    if (!cfp_private(&ref, 0x3c4d0, state, NELEM(state), NULL))
+        return 0;
+    const uint32_t traversal[] = {US_TO_SYN68K(iterator), US_TO_SYN68K(ref.toc) + 0x73c4, 0};
+    const uint32_t next[] = {traversal[0], US_TO_SYN68K(&current)};
+    const int acquired = cfp_private(&ref, 0x2afbc, traversal, NELEM(traversal), NULL);
+    int ok = acquired;
+    while (ok) {
+        uint32_t has_entry, renderer;
+        ok = cfp_private(&ref, 0x2af38, next, NELEM(next), &has_entry);
+        if (!ok || !(uint8_t)has_entry)
+            break;
+        const uint32_t entry = CL(current);
+        ok = entry && cfp_get(entry + 4, &renderer) && renderer &&
+             cfp_private(&ref, 0x26bfc, &renderer, 1, NULL);
+    }
+    const uint32_t finish[] = {traversal[0], UINT32_MAX};
+    const uint32_t restore[] = {state[0], UINT32_MAX};
+    const int released = !acquired || cfp_private(&ref, 0x2af5c, finish, NELEM(finish), NULL);
+    const int restored = cfp_private(&ref, 0x3c520, restore, NELEM(restore), NULL);
+    return ok && released && restored;
+}
+
+static int carbon_HRFreeMemory(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_probe_reference("HTMLRenderingLib.CL", "HRFreeMemory", &ref) || !ref.function)
+        return ROMlib_carbon_probe_reference("CarbonLib", "HRFreeMemory", &ref) && ref.function &&
+               ROMlib_carbon_invoke_frame(ref.function, call);
+    if (!carbon_html_profile(&ref, 0x2ae54))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    _Alignas(8) uint32_t remaining = CL(call->words[0]);
+    const uint32_t args[] = {1, US_TO_SYN68K(&remaining)};
+    return cfp_private(&ref, 0x2a190, args, NELEM(args), NULL) && carbon_html_result(call, CL(remaining));
+}
+
+static int carbon_html_method(uint32_t object, uint32_t offset, const uint32_t* arguments, unsigned count,
+                              uint32_t* result)
+{
+    uint32_t table, method;
+    return cfp_get(object + 4, &table) && table && cfp_get(table + offset, &method) && method &&
+           cfp_callback(method, arguments, count, result);
+}
+
+static int carbon_html_configure_port(ROMlib_carbon_ppc_frame* call, bool rectangle)
+{
+    const char* name = rectangle ? "HRSetRenderingRect" : "HRSetGrafPtr";
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_probe_reference("HTMLRenderingLib.CL", name, &ref) || !ref.function)
+        return ROMlib_carbon_probe_reference("CarbonLib", name, &ref) && ref.function &&
+               ROMlib_carbon_invoke_frame(ref.function, call);
+    if (!carbon_html_profile(&ref, rectangle ? 0x2c22c : 0x2bbe0))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    const uint32_t handle = call->words[0], input = call->words[1];
+    uint32_t renderer, graphics, settings, port = input;
+    const Rect* bounds = rectangle && input ? ROMlib_carbon_try_guest_memory(input, sizeof(Rect), 0) : NULL;
+    if (!carbon_html_renderer(&ref, handle, &renderer))
+        return 0;
+    if (!renderer || !input || (rectangle && !bounds))
+        return carbon_html_result(call, paramErr);
+    if (!cfp_get(handle + 8, &graphics) || !graphics)
+        return 0;
+
+    Rect size = {0};
+    if (rectangle) {
+        if (!cfp_get(handle, &settings) || !settings || !carbon_html_method(graphics, 0x18, &graphics, 1, &port))
+            return 0;
+        memcpy(&size, bounds, sizeof size);
+    }
+
+    _Alignas(16) uint32_t saved_port = 0;
+    _Alignas(16) Byte graphics_state[0x4c] = {0};
+    const uint32_t save[] = {US_TO_SYN68K(&saved_port), UINT32_MAX};
+    const uint32_t state[] = {US_TO_SYN68K(graphics_state), port};
+    const uint32_t reset = 0;
+    if (!cfp_private(&ref, 0x3bcf4, save, 1, NULL))
+        return 0;
+    int ok = !rectangle || (cfp_private(&ref, 0x4d768, &port, 1, NULL) &&
+                            cfp_private(&ref, 0x36f50, &reset, 1, NULL));
+    const int have_state = ok && cfp_private(&ref, 0x3c4d0, state, NELEM(state), NULL);
+    ok = have_state && (rectangle || cfp_private(&ref, 0x36f50, &reset, 1, NULL));
+    if (ok && rectangle) {
+        const int32_t left = (int16_t)CW(size.left), top = (int16_t)CW(size.top);
+        const uint32_t move[] = {settings, left, top, 0};
+        const uint32_t resize[] = {settings, (int16_t)CW(size.right) - left, (int16_t)CW(size.bottom) - top, 0};
+        ok = cfp_private(&ref, 0x39dc0, move, NELEM(move), NULL) &&
+             cfp_private(&ref, 0x39a84, resize, NELEM(resize), NULL);
+    }
+    else if (ok) {
+        const uint32_t args[] = {graphics, port};
+        ok = cfp_private(&ref, 0x47270, args, NELEM(args), NULL);
+    }
+    const uint32_t restore[] = {state[0], UINT32_MAX};
+    const int restored_state = !have_state || cfp_private(&ref, 0x3c520, restore, NELEM(restore), NULL);
+    const int restored_port = cfp_private(&ref, 0x3bd74, save, NELEM(save), NULL);
+    return ok && restored_state && restored_port && carbon_html_result(call, noErr);
+}
+
+static int carbon_HRSetGrafPtr(ROMlib_carbon_ppc_frame* call)
+{
+    return carbon_html_configure_port(call, false);
+}
+
+static int carbon_HRSetRenderingRect(ROMlib_carbon_ppc_frame* call)
+{
+    return carbon_html_configure_port(call, true);
+}
+
+static int carbon_HRGetRenderedImageSize32(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_probe_reference("HTMLRenderingLib.CL", "HRGetRenderedImageSize32", &ref) || !ref.function)
+        return ROMlib_carbon_probe_reference("CarbonLib", "HRGetRenderedImageSize32", &ref) && ref.function &&
+               ROMlib_carbon_invoke_frame(ref.function, call);
+    if (!carbon_html_profile(&ref, 0x2e220))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    const uint32_t width = call->words[1], height = call->words[2];
+    const uint32_t handle = call->words[0];
+    uint32_t renderer, graphics, table, method, port;
+    if (!carbon_html_renderer(&ref, handle, &renderer))
+        return 0;
+    if (!renderer || (width && !ROMlib_carbon_try_guest_memory(width, 4, 1)) ||
+        (height && !ROMlib_carbon_try_guest_memory(height, 4, 1)))
+        return carbon_html_result(call, paramErr);
+    if (!cfp_get(handle + 8, &graphics) || !graphics || !cfp_get(graphics + 4, &table) || !table ||
+        !cfp_get(table + 0x18, &method) || !method || !cfp_callback(method, &graphics, 1, &port) ||
+        !cfp_get(renderer + 4, &table) || !table || !cfp_get(table + 0x170, &method) || !method)
+        return 0;
+
+    _Alignas(16) uint32_t saved_port = 0, dimensions[2] = {0};
+    _Alignas(16) Byte graphics_state[0x4c] = {0};
+    const uint32_t save[] = {US_TO_SYN68K(&saved_port), UINT32_MAX};
+    const uint32_t state[] = {US_TO_SYN68K(graphics_state), port};
+    const uint32_t reset = 0;
+    if (!cfp_private(&ref, 0x3bcf4, save, 1, NULL))
+        return 0;
+    int ok = cfp_private(&ref, 0x4d768, &port, 1, NULL) && cfp_private(&ref, 0x36f50, &reset, 1, NULL);
+    const int have_state = ok && cfp_private(&ref, 0x3c4d0, state, NELEM(state), NULL);
+    if (have_state) {
+        const uint32_t measure[] = {renderer, US_TO_SYN68K(dimensions)};
+        ok = cfp_callback(method, measure, NELEM(measure), NULL);
+        const uint32_t restore[] = {state[0], UINT32_MAX};
+        const int restored = cfp_private(&ref, 0x3c520, restore, NELEM(restore), NULL);
+        ok = ok && restored;
+    }
+    const int restored = cfp_private(&ref, 0x3bd74, save, NELEM(save), NULL);
+    return have_state && ok && restored && (!height || cfp_write(height, CL(dimensions[0]))) &&
+           (!width || cfp_write(width, CL(dimensions[1]))) && carbon_html_result(call, noErr);
+}
+
 static int carbon_HRGetRenderedImageSize(ROMlib_carbon_ppc_frame* call)
 {
     Point* size = call->words[1] ? ROMlib_carbon_try_guest_memory(call->words[1], sizeof *size, 1) : NULL;
@@ -418,6 +589,13 @@ static int carbon_html_window_operation(ROMlib_carbon_ppc_frame* call, const cha
     return cfp_private(&reference, worker, call->words, count, &status) && carbon_html_result(call, status);
 }
 
+static int carbon_HRNewReference(ROMlib_carbon_ppc_frame* call)
+{
+    if (!call->words[2] || !call->words[0] || !ROMlib_carbon_try_guest_memory(call->words[0], sizeof(uint32_t), 1))
+        return carbon_html_result(call, paramErr);
+    return carbon_html_window_operation(call, "HRNewReference", 0x2a4c4, 0x2a4c4, 3);
+}
+
 static int carbon_HRNewReferenceInWindow(ROMlib_carbon_ppc_frame* call)
 {
     if (!call->words[0] || !ROMlib_carbon_try_guest_memory(call->words[0], sizeof(uint32_t), 1))
@@ -428,6 +606,300 @@ static int carbon_HRNewReferenceInWindow(ROMlib_carbon_ppc_frame* call)
 static int carbon_HRSetWindowRef(ROMlib_carbon_ppc_frame* call)
 {
     return carbon_html_window_operation(call, "HRSetWindowRef", 0x2e164, 0x2bbe0, 2);
+}
+
+enum carbon_html_display_operation { html_activate, html_deactivate, html_scroll, html_dispose, html_anchor, html_file_path, html_url_path, html_buffer };
+
+static int carbon_html_display(ROMlib_carbon_ppc_frame* call, enum carbon_html_display_operation operation)
+{
+    static const char* const names[] = {"HRActivate", "HRDeactivate", "HRScrollToImageLocation32", "HRDisposeReference", "HRGoToAnchor",
+                                        "HRGoToFile", "HRGoToURL", "HRGoToPtr"};
+    static const uint32_t offsets[] = {0x2bd08, 0x2bea0, 0x2e3b8, 0x2ac98, 0x2d2b0, 0x2cde0, 0x2cf68, 0x2d144};
+    const char* name = names[operation];
+    const bool use_theme = operation == html_activate || operation == html_deactivate;
+    const bool url_navigation = operation == html_url_path;
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_probe_reference("HTMLRenderingLib.CL", name, &ref) || !ref.function)
+        return ROMlib_carbon_probe_reference("CarbonLib", name, &ref) && ref.function &&
+               ROMlib_carbon_invoke_frame(ref.function, call);
+    if (!carbon_html_profile(&ref, offsets[operation]))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    const uint32_t handle = call->words[0];
+    uint32_t entry, renderer, graphics, port;
+    if (!carbon_html_lookup(&ref, handle, &entry))
+        return 0;
+    if (!entry)
+        return carbon_html_result(call, paramErr);
+    if (!cfp_get(handle + 4, &renderer))
+        return 0;
+    if (!cfp_get(handle + 8, &graphics) || !graphics || !carbon_html_method(graphics, 0x18, &graphics, 1, &port))
+        return 0;
+
+    _Alignas(16) uint32_t saved_port = 0, work_port = 0, theme_state = 0;
+    _Alignas(16) Byte graphics_state[0x4c] = {0};
+    const uint32_t saved[] = {US_TO_SYN68K(&saved_port), UINT32_MAX};
+    const uint32_t working[] = {US_TO_SYN68K(&work_port), UINT32_MAX};
+    const uint32_t state[] = {US_TO_SYN68K(graphics_state), port};
+    const uint32_t theme[] = {US_TO_SYN68K(&theme_state), UINT32_MAX};
+    const uint32_t default_theme[] = {theme[0], UINT32_MAX - 1};
+    const uint32_t reset = 0;
+    if (!cfp_private(&ref, 0x3bcf4, saved, 1, NULL))
+        return 0;
+    int have_theme = use_theme && cfp_private(&ref, 0x4a1e0, theme, 1, NULL);
+    int ok = (!use_theme || (have_theme && cfp_private(&ref, 0x4a274, default_theme, NELEM(default_theme), NULL) &&
+                          cfp_private(&ref, 0x4a354, theme, NELEM(theme), NULL))) &&
+             cfp_private(&ref, 0x4d768, &port, 1, NULL) && cfp_private(&ref, 0x36f50, &reset, 1, NULL);
+    const int have_state = ok && cfp_private(&ref, 0x3c4d0, state, NELEM(state), NULL);
+    const int have_working = have_state && cfp_private(&ref, 0x3bcf4, working, 1, NULL);
+    const uint32_t position[] = {renderer, call->words[1], call->words[2], 0};
+    ok = have_working;
+    if (ok && url_navigation) {
+        have_theme = cfp_private(&ref, 0x4a1e0, theme, 1, NULL);
+        ok = have_theme && cfp_private(&ref, 0x4a274, default_theme, NELEM(default_theme), NULL) &&
+             cfp_private(&ref, 0x4a354, theme, NELEM(theme), NULL);
+    }
+    uint32_t status = noErr;
+    if (!ok)
+        ok = 0;
+    else if (operation == html_dispose) {
+        const uint32_t delete_object[] = {graphics, 1};
+        const uint32_t erase_entry[] = {US_TO_SYN68K(ref.toc) + 0x73c4, 1, entry};
+        ok = carbon_html_method(graphics, 8, delete_object, NELEM(delete_object), NULL) &&
+             cfp_private(&ref, 0x2fc24, erase_entry, NELEM(erase_entry), NULL);
+    }
+    else if (operation == html_file_path) {
+        const uint32_t args[] = {renderer, call->words[1], (uint8_t)call->words[2] != 0, (uint8_t)call->words[3] != 0};
+        ok = renderer && cfp_private(&ref, 0x266dc, args, NELEM(args), &status);
+    }
+    else if (url_navigation) {
+        const uint32_t url = call->words[1];
+        uint32_t length;
+        if (renderer && cfp_private(&ref, 0x4b42c, &url, 1, &length)) {
+            const uint32_t args[] = {renderer, url, length, (uint8_t)call->words[2] != 0, 0, 0,
+                                     (uint8_t)call->words[3] != 0};
+            ok = cfp_private(&ref, 0x26794, args, NELEM(args), &status);
+        }
+        else
+            ok = 0;
+    }
+    else if (operation == html_buffer) {
+        const uint32_t args[] = {renderer, call->words[1], call->words[2], call->words[3], call->words[4]};
+        ok = renderer && cfp_private(&ref, 0x2655c, args, NELEM(args), &status);
+    }
+    else if (operation == html_scroll)
+        ok = renderer && cfp_private(&ref, 0x3798c, position, NELEM(position), NULL);
+    else if (operation == html_anchor)
+        ok = renderer && cfp_private(&ref, 0x26b74, position, 2, NULL);
+    else
+        ok = carbon_html_method(graphics, operation == html_activate ? 0xb4 : 0xb8, &graphics, 1, NULL);
+
+    const uint32_t restore_state[] = {state[0], UINT32_MAX};
+    const int restored_url_theme = !url_navigation || !have_theme ||
+                                   cfp_private(&ref, 0x4a214, theme, NELEM(theme), NULL);
+    const int restored_working = !have_working || cfp_private(&ref, 0x3bd74, working, NELEM(working), NULL);
+    const int restored_state = !have_state || cfp_private(&ref, 0x3c520, restore_state, NELEM(restore_state), NULL);
+    const int restored_theme = url_navigation || !have_theme || cfp_private(&ref, 0x4a214, theme, NELEM(theme), NULL);
+    const int restored_port = cfp_private(&ref, 0x3bd74, saved, NELEM(saved), NULL);
+    return ok && restored_url_theme && restored_working && restored_state && restored_theme && restored_port &&
+           carbon_html_result(call, (int16_t)status);
+}
+
+static int carbon_HRActivate(ROMlib_carbon_ppc_frame* call)
+{
+    return carbon_html_display(call, html_activate);
+}
+
+static int carbon_HRDeactivate(ROMlib_carbon_ppc_frame* call)
+{
+    return carbon_html_display(call, html_deactivate);
+}
+
+static int carbon_HRScrollToImageLocation32(ROMlib_carbon_ppc_frame* call)
+{
+    return carbon_html_display(call, html_scroll);
+}
+
+static int carbon_HRDisposeReference(ROMlib_carbon_ppc_frame* call)
+{
+    return carbon_html_display(call, html_dispose);
+}
+
+static int carbon_HRGoToAnchor(ROMlib_carbon_ppc_frame* call)
+{
+    return carbon_html_display(call, html_anchor);
+}
+
+static int carbon_HRGoToFile(ROMlib_carbon_ppc_frame* call)
+{
+    return carbon_html_display(call, html_file_path);
+}
+
+static int carbon_HRGoToURL(ROMlib_carbon_ppc_frame* call)
+{
+    return carbon_html_display(call, html_url_path);
+}
+
+static int carbon_HRGoToPtr(ROMlib_carbon_ppc_frame* call)
+{
+    return carbon_html_display(call, html_buffer);
+}
+
+static int html_event_to_renderer(const ROMlib_carbon_reference* ref, uint32_t handle, uint32_t event,
+                                  bool idle, uint32_t* handled)
+{
+    uint32_t graphics, renderer, port;
+    if (!cfp_get(handle + 8, &graphics) || !graphics || !cfp_get(handle + 4, &renderer) || !renderer ||
+        !carbon_html_method(graphics, 0x18, &graphics, 1, &port))
+        return 0;
+
+    _Alignas(16) Byte graphics_state[0x4c] = {0};
+    _Alignas(16) uint32_t work_port = 0, theme_state = 0;
+    const uint32_t state[] = {US_TO_SYN68K(graphics_state), port};
+    const uint32_t working[] = {US_TO_SYN68K(&work_port), UINT32_MAX};
+    const uint32_t theme[] = {US_TO_SYN68K(&theme_state), UINT32_MAX};
+    const uint32_t default_theme[] = {theme[0], UINT32_MAX - 1};
+    const uint32_t reset = 0;
+
+    int ok = cfp_private(ref, 0x4d768, &port, 1, NULL) &&
+             (idle || cfp_private(ref, 0x36f50, &reset, 1, NULL));
+    const int have_state = ok && cfp_private(ref, 0x3c4d0, state, NELEM(state), NULL);
+    const int have_working = have_state && cfp_private(ref, 0x3bcf4, working, 1, NULL);
+    const int have_theme = have_working && !idle && cfp_private(ref, 0x4a1e0, theme, 1, NULL);
+    const uint32_t args[] = {renderer, event};
+    if (!have_working)
+        ok = 0;
+    else if (idle)
+        ok = cfp_private(ref, 0x36f50, &reset, 1, NULL) &&
+             carbon_html_method(renderer, 0x1f8, args, NELEM(args), NULL);
+    else
+        ok = have_theme && cfp_private(ref, 0x4a274, default_theme, NELEM(default_theme), NULL) &&
+             cfp_private(ref, 0x4a354, theme, NELEM(theme), NULL) &&
+             cfp_private(ref, 0x28364, args, NELEM(args), handled);
+
+    const uint32_t restore_state[] = {state[0], UINT32_MAX};
+    const int restored_theme = !have_theme || cfp_private(ref, 0x4a214, theme, NELEM(theme), NULL);
+    const int restored_port = !have_working || cfp_private(ref, 0x3bd74, working, NELEM(working), NULL);
+    const int restored_state = !have_state || cfp_private(ref, 0x3c520, restore_state, NELEM(restore_state), NULL);
+    return ok && restored_theme && restored_port && restored_state;
+}
+
+static int html_event_visit_renderers(const ROMlib_carbon_reference* ref, uint32_t event, bool idle, uint32_t* handled)
+{
+    _Alignas(16) Byte iterator[16] = {0};
+    _Alignas(8) uint32_t current = 0;
+    const uint32_t traversal[] = {US_TO_SYN68K(iterator), US_TO_SYN68K(ref->toc) + 0x73c4, 0};
+    const uint32_t next[] = {traversal[0], US_TO_SYN68K(&current)};
+    if (!cfp_private(ref, 0x2afbc, traversal, NELEM(traversal), NULL))
+        return 0;
+
+    int ok = 1;
+    while (ok && !(uint8_t)*handled) {
+        uint32_t has_entry;
+        ok = cfp_private(ref, 0x2af38, next, NELEM(next), &has_entry);
+        if (!ok || !(uint8_t)has_entry)
+            break;
+        ok = CL(current) && html_event_to_renderer(ref, CL(current), event, idle, handled);
+    }
+    const uint32_t finish[] = {traversal[0], UINT32_MAX};
+    const int released = cfp_private(ref, 0x2af5c, finish, NELEM(finish), NULL);
+    return ok && released;
+}
+
+static int carbon_HRIsHREvent(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_probe_reference("HTMLRenderingLib.CL", "HRIsHREvent", &ref) || !ref.function)
+        return ROMlib_carbon_probe_reference("CarbonLib", "HRIsHREvent", &ref) && ref.function &&
+               ROMlib_carbon_invoke_frame(ref.function, call);
+    if (!carbon_html_profile(&ref, 0x2aff0))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    const uint32_t event = call->words[0], reset = 0;
+    const Byte* record = event ? ROMlib_carbon_try_guest_memory(event, 16, 0) : NULL;
+    if (!record)
+        return carbon_html_result(call, false);
+
+    _Alignas(16) uint32_t saved_port = 0;
+    const uint32_t saved[] = {US_TO_SYN68K(&saved_port), UINT32_MAX};
+    if (!cfp_private(&ref, 0x3bcf4, saved, 1, NULL))
+        return 0;
+    uint32_t handled = 0;
+    int ok = cfp_private(&ref, 0x36f50, &reset, 1, NULL) &&
+             html_event_visit_renderers(&ref, event, false, &handled);
+    if (ok && !(uint8_t)handled) {
+        uint16_t encoded;
+        memcpy(&encoded, record, sizeof encoded);
+        const uint16_t kind = CW(encoded);
+        if (kind == 1)
+            ok = cfp_private(&ref, 0x2b554, &event, 1, NULL) &&
+                 cfp_private(&ref, 0x2b2b0, &event, 1, &handled);
+        else if (kind == 2)
+            ok = cfp_private(&ref, 0x2b4ec, &event, 1, &handled);
+        else if (kind == 15 && record[2] == 0xfa)
+            ok = cfp_private(&ref, 0x2b554, &event, 1, &handled);
+        else if (kind == 0 || (kind >= 9 && kind < 23 && kind != 15) || kind > 23) {
+            _Alignas(16) Byte available[16] = {0};
+            const uint32_t args[] = {0, US_TO_SYN68K(available)};
+            ok = cfp_private(&ref, 0x4ebc0, args, NELEM(args), NULL) &&
+                 cfp_private(&ref, 0x2b554, args + 1, 1, NULL) &&
+                 html_event_visit_renderers(&ref, event, true, &handled);
+        }
+    }
+    const int restored = cfp_private(&ref, 0x3bd74, saved, NELEM(saved), NULL);
+    return ok && restored && carbon_html_result(call, (uint8_t)handled);
+}
+
+static int carbon_HRDraw(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_probe_reference("HTMLRenderingLib.CL", "HRDraw", &ref) || !ref.function)
+        return ROMlib_carbon_probe_reference("CarbonLib", "HRDraw", &ref) && ref.function &&
+               ROMlib_carbon_invoke_frame(ref.function, call);
+    if (!carbon_html_profile(&ref, 0x2c038))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    const uint32_t handle = call->words[0], region = call->words[1];
+    uint32_t renderer, graphics, port;
+    if (!carbon_html_renderer(&ref, handle, &renderer))
+        return 0;
+    if (!renderer)
+        return carbon_html_result(call, paramErr);
+    if (!cfp_get(handle + 8, &graphics) || !graphics || !carbon_html_method(graphics, 0x18, &graphics, 1, &port))
+        return 0;
+
+    _Alignas(16) uint32_t saved_port = 0, work_port = 0, theme_state = 0;
+    _Alignas(16) Byte graphics_state[0x4c] = {0};
+    const uint32_t saved[] = {US_TO_SYN68K(&saved_port), UINT32_MAX};
+    const uint32_t working[] = {US_TO_SYN68K(&work_port), UINT32_MAX};
+    const uint32_t state[] = {US_TO_SYN68K(graphics_state), port};
+    const uint32_t theme[] = {US_TO_SYN68K(&theme_state), UINT32_MAX};
+    const uint32_t default_theme[] = {theme[0], UINT32_MAX - 1};
+    const uint32_t reset = 0;
+    if (!cfp_private(&ref, 0x3bcf4, saved, 1, NULL))
+        return 0;
+    int ok = cfp_private(&ref, 0x4d768, &port, 1, NULL) && cfp_private(&ref, 0x36f50, &reset, 1, NULL);
+    const int have_state = ok && cfp_private(&ref, 0x3c4d0, state, NELEM(state), NULL);
+    const int have_working = have_state && cfp_private(&ref, 0x3bcf4, working, 1, NULL);
+    const int have_theme = have_working && cfp_private(&ref, 0x4a1e0, theme, 1, NULL);
+    uint32_t pending;
+    ok = have_theme && cfp_private(&ref, 0x4a274, default_theme, NELEM(default_theme), NULL) &&
+         cfp_private(&ref, 0x4a354, theme, NELEM(theme), NULL) &&
+         carbon_html_method(graphics, 0xac, &graphics, 1, NULL) &&
+         cfp_private(&ref, 0x26fd0, &renderer, 1, &pending);
+    if (ok && (uint8_t)pending)
+        ok = carbon_html_method(renderer, 0x110, &renderer, 1, NULL);
+    const uint32_t draw[] = {graphics, region};
+    if (ok)
+        ok = carbon_html_method(graphics, 0x10c, draw, NELEM(draw), NULL);
+
+    const uint32_t restore_state[] = {state[0], UINT32_MAX};
+    const int restored_theme = !have_theme || cfp_private(&ref, 0x4a214, theme, NELEM(theme), NULL);
+    const int restored_working = !have_working || cfp_private(&ref, 0x3bd74, working, NELEM(working), NULL);
+    const int restored_state = !have_state || cfp_private(&ref, 0x3c520, restore_state, NELEM(restore_state), NULL);
+    const int restored_port = cfp_private(&ref, 0x3bd74, saved, NELEM(saved), NULL);
+    return ok && restored_theme && restored_working && restored_state && restored_port &&
+           carbon_html_result(call, noErr);
 }
 
 static int carbon_HRDrawInPort(ROMlib_carbon_ppc_frame* call)

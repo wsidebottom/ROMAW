@@ -3295,6 +3295,7 @@ static int16 power_timer_preference(power_timer_preference_t* timer, syn68k_addr
 
 static QHdr power_disk_queue;
 static QHdr power_state_queue;
+static QHdr power_sleep_queue;
 
 static bool power_queue_next(syn68k_addr_t address, unsigned extent, uint16 type, syn68k_addr_t* next)
 {
@@ -3398,6 +3399,14 @@ static void power_notify_state_changes(uint32 changes)
     }
     EM_D0 = saved_result;
     free(pending);
+}
+
+STUB(IMVI_SlpQInstall)
+{
+    const bool install = EM_D1 == 0xa28a;
+    if (install || EM_D1 == 0xa48a)
+        power_queue_change(&power_sleep_queue, EM_A0, 12, 16, install);
+    RTS();
 }
 
 STUB(PowerDispatch)
@@ -3526,6 +3535,10 @@ STUB(PowerDispatch)
             EM_D0 = paramErr;
         break;
     }
+    case 0x25: /* DelaySystemIdle */
+        ROMlib_power_note_activity(ROMlib_power_overall_activity, CL(Ticks_UL.u));
+        EM_D0 = noErr;
+        break;
     case 0x28: {
         /* ActivityInfo contains a short followed by a two-byte-aligned long. */
         const unsigned activity = EM_A0 && syn68k_memory_span(EM_A0, 6) ? READUW(EM_A0) : ROMlib_power_activity_count;

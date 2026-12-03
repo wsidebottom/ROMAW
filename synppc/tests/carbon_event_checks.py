@@ -1563,6 +1563,53 @@ def event_sections(probe):
         probe.call("DisposeWindow", [other])
         probe.call("DisposeWindow", [window])
 
+    def event_hot_keys():
+        target, first, second = scratch + 136, scratch + 140, scratch + 144
+        probe.call("GetApplicationEventTarget")
+        p.nonzero("get a target for Carbon hot keys")
+        save_word(target)
+        for key, token in ((0x7A, first), (0x78, second)):
+            arguments = [key, 0x100, 0x726F6D77, key, probe.slot(target), 0, probe.ptr(token)]
+            require("RegisterEventHotKey", arguments)
+            p.emit(0x807E0000 | token)
+            p.nonzero("register a hot key and return its token")
+            require("RegisterEventHotKey", arguments, -9878)
+        require("UnregisterEventHotKey", [probe.slot(first)])
+        arguments = [0x78, 0x100, 0x726F6D77, 0x78, probe.slot(target), 0, probe.ptr(first)]
+        require("RegisterEventHotKey", arguments, -9878)
+        require("UnregisterEventHotKey", [probe.slot(second)])
+        require("RegisterEventHotKey", arguments)
+        require("UnregisterEventHotKey", [probe.slot(first)])
+
+    def bundle_prelocator():
+        locator = probe.far_raw(struct.pack(">IIII", 6, 0, 0x10203040, 0x50607080))
+        require("ConvertBundlePreLocator", [locator])
+        for offset, expected in ((0, 5), (8, 0x10203040), (12, 0x50607080)):
+            probe.arguments([locator], 0)
+            p.emit(0x80630000 | offset)
+            p.expect(expected, "bundle prelocator conversion preserves its locator payload")
+        require("ConvertBundlePreLocator", [locator], -50)
+
+    def toolbox_object_classes():
+        event_types = probe.raw(struct.pack(">II", 0x726F6D77, 1))
+        parent_out, child_out = scratch + 136, scratch + 140
+        parent_id, child_id = scratch + 144, scratch + 148
+        for label, slot in ((b"org.romaw.test.parent\0", parent_id), (b"org.romaw.test.child\0", child_id)):
+            probe.call("CFStringCreateWithCString", [0, probe.far_raw(label), 0])
+            p.nonzero("create a Toolbox class identifier")
+            save_word(slot)
+        parent_args = [probe.slot(parent_id), 0, 1, event_types, 0, 0, probe.ptr(parent_out)]
+        child_args = [probe.slot(child_id), probe.slot(parent_out), 1, event_types, 0, 0, probe.ptr(child_out)]
+        require("RegisterToolboxObjectClass", parent_args)
+        require("RegisterToolboxObjectClass", parent_args, -1001)
+        require("RegisterToolboxObjectClass", child_args)
+        require("UnregisterToolboxObjectClass", [probe.slot(parent_out)], -1003)
+        require("UnregisterToolboxObjectClass", [probe.slot(child_out)])
+        require("UnregisterToolboxObjectClass", [probe.slot(parent_out)])
+        require("UnregisterToolboxObjectClass", [probe.slot(parent_out)], -1000)
+        for slot in (parent_id, child_id):
+            probe.call("CFRelease", [probe.slot(slot)])
+
     def classic_wait():
         event_offset = scratch + 152
         event = probe.ptr(event_offset)
@@ -1570,6 +1617,12 @@ def event_sections(probe):
             require("WaitNextEvent", [0, event, 0, 0], side=side)
             p.emit(0xA07E0000 | event_offset)
             p.expect(0, "zero-mask wait returns a null event")
+
+        for name, arguments in (("__GetNextEvent", [0, event]), ("__WaitNextEvent", [0, event, 0, 0])):
+            for side in (0, 1):
+                require(name, arguments, side=side)
+                p.emit(0xA07E0000 | event_offset)
+                p.expect(0, name + " returns a null event for an empty mask")
 
         probe.load_oracle_vector(probe.names.index("WaitNextEvent"), 12)
         p.emit(0x818C0004, 0x816CF148, 0x818CF150)
@@ -2113,6 +2166,9 @@ def event_sections(probe):
     probe.section("Carbon floating window visibility and activation", window_activation)
     if not probe.original_only:
         probe.section("Classic window metadata and title preferences", window_compatibility)
+    probe.section("Carbon event hot key registration", event_hot_keys)
+    probe.section("Carbon bundle prelocator conversion", bundle_prelocator)
+    probe.section("Carbon Toolbox object class lifecycle", toolbox_object_classes)
     probe.section("Carbon classic event wait and delegate bookkeeping", classic_wait)
     probe.section("Carbon event conversion, masks and classic dispatch", classic_conversion)
     probe.section("Carbon event targets and handler chains", handlers)

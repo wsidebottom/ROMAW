@@ -1162,6 +1162,9 @@ PUBLIC int ROMlib_component_service(unsigned selector, const uint32* a, uint32* 
         *result = instance_id ? noErr : -3000;
         break;
     }
+    case 32: /* Native registrations are concrete components. */
+        *result = component_find(a[0]) ? a[0] : 0;
+        break;
     case 33:
     case 46: {
         uint32* output = selector == 46 ? component_pointer(a[2]) : NULL;
@@ -1215,6 +1218,7 @@ static const struct {
                       {28, "CaptureComponent", "444"},
                       {29, "UncaptureComponent", "24"},
                       {30, "SetDefaultComponent", "242"},
+                      {32, "ResolveComponentAlias", "44"},
                       {33, "OpenDefaultComponent", "444"},
                       {41, "GetComponentIconSuite", "244"},
                       {44, "GetComponentTypeModSeed", "44"},

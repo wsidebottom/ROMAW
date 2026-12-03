@@ -255,6 +255,8 @@ MENU_STRUCTURE_APIS = (
     "_ScrollMenuImage",
     "AppendResMenu",
     "InsertFontResMenu",
+    "CreateStandardFontMenu",
+    "UpdateStandardFontMenu",
     "InsertIntlResMenu",
     "CallMenuDef",
     "GetMenuType",
@@ -272,6 +274,7 @@ APPEARANCE_STATE_APIS = (
     "GetThemeSoundMask",
     "AreThemeSoundsEnabled",
     "GetThemeSoundPanningSpread",
+    "RecordAnimationTimeout",
     "SetThemeSoundPanningSpread",
     "SetThemeSoundMask",
     "SetThemeSoundsEnabled",
@@ -350,7 +353,7 @@ TEXTENSION_SUPPORT = (
 )
 
 
-def vector_cases(header="toolbox_vectors.h", count=406):
+def vector_cases(header="toolbox_vectors.h", count=415):
     source = (ROOT / "carbonlib/src" / header).read_text()
     rows = []
     for name, address, info, result in re.findall(
@@ -368,7 +371,7 @@ def vector_cases(header="toolbox_vectors.h", count=406):
     return rows
 
 
-def register_cases(header="toolbox_vectors.h", count=47):
+def register_cases(header="toolbox_vectors.h", count=49):
     source = (ROOT / "carbonlib/src" / header).read_text()
     rows = []
     for name, address, info, trap, result in re.findall(
@@ -1066,17 +1069,43 @@ def direct_upps(probe, entries):
         probe.call("DisposeComponentFunctionUPP", [probe.slot(0x1D04)], 1 - side)
 
 
+# These re-exports have no saved PowerPC implementation in this fixture.
+UNAVAILABLE_VECTOR_ORACLES = {
+    "RequestVolumeNotification",
+    "DeclineVolumeNotification",
+    "SetLabel",
+    "NMInstall",
+    "NMRemove",
+    "RebuildKeybdMenu",
+}
+
+
 def toolbox_sections(probe, rows, registers, constructors, disposers, invocations, borrowed, mixed):
     install_vector_targets(probe)
     probe.section(
         "Patched Toolbox vectors",
-        lambda: patched_vectors(probe, [row for row in rows if row["name"] not in MENU_ITEM_VECTORS]),
+        lambda: patched_vectors(
+            probe,
+            [
+                row
+                for row in rows
+                if row["name"] not in MENU_ITEM_VECTORS
+                and row["name"] not in UNAVAILABLE_VECTOR_ORACLES
+            ],
+        ),
     )
     if not probe.original_only:
         # This fixture does not include the saved AppearanceLib menu services.
         probe.section(
             "Patched Menu Manager item vectors",
             lambda: patched_vectors(probe, [row for row in rows if row["name"] in MENU_ITEM_VECTORS], sides=(0,)),
+        )
+    if not probe.original_only:
+        probe.section(
+            "Patched private Toolbox vectors",
+            lambda: patched_vectors(
+                probe, [row for row in rows if row["name"] in UNAVAILABLE_VECTOR_ORACLES], sides=(0,)
+            ),
         )
     probe.section("Installed 68K region traps", lambda: region_operations(probe))
     probe.section("Installed graphics and resource traps", lambda: graphics_and_resources(probe))
@@ -1087,7 +1116,17 @@ def toolbox_sections(probe, rows, registers, constructors, disposers, invocation
     probe.section("UPP allocation and disposal", lambda: routine_descriptors(probe, constructors, disposers))
     probe.section("Pascal UPP invocation", lambda: upp_invocations(probe, invocations))
     probe.section("C and register-based UPP invocation", lambda: mixed_upp_invocations(probe, mixed))
-    probe.section("Register-based trap vectors", lambda: register_vectors(probe, registers))
+    probe.section(
+        "Register-based trap vectors",
+        lambda: register_vectors(probe, [row for row in registers if row["name"] not in UNAVAILABLE_VECTOR_ORACLES]),
+    )
+    if not probe.original_only:
+        probe.section(
+            "Register-based notification trap vectors",
+            lambda: register_vectors(
+                probe, [row for row in registers if row["name"] in UNAVAILABLE_VECTOR_ORACLES], sides=(0,)
+            ),
+        )
     probe.section("Installed Memory Manager traps", lambda: installed_memory_traps(probe))
     probe.section("Borrowed PowerPC UPPs", lambda: direct_upps(probe, borrowed))
 
@@ -1703,9 +1742,10 @@ def file_cases():
         for name, trap, selector in re.findall(r"^CARBON_FILE_PB\((\w+), (0x\w+), (-1|0x\w+), \w+\)$", source, re.M)
     ]
     native_names = set(re.findall(r"^CARBON_FILE_\w+\((\w+),", source, re.M)) | {"FSMakeFSSpec", "PBWaitIOComplete"}
-    if len(parameter_blocks) != 113 or len(native_names) != 147:
+    if len(parameter_blocks) != 116 or len(native_names) != 150:
         raise ValueError("Incomplete Carbon File Manager table")
-    return parameter_blocks, native_names
+    extended_catalog = [("PBGetXCatInfoSync", 0xA260, 0x3A), ("PBGetXCatInfoAsync", 0xA660, 0x3A)]
+    return parameter_blocks + extended_catalog, native_names | {name for name, _, _ in extended_catalog}
 
 
 def fsref_cases():
@@ -3699,6 +3739,47 @@ def manager_operations(probe):
     p.emit(0x807E0000 | (scratch + 8))
     p.expect(0xFFFE0007, "LLastClick writes a Cell through the CFM result pointer")
     probe.call("LDispose", [slot(scratch)])
+    _, finder_addresses = probe.raw(struct.pack(">4I", 0x6E756C6C, 0, 0x6E756C6C, 0))
+    _, finder_status = probe.raw(bytes(4))
+    probe.call("GetFinderAddress", [ptr(finder_addresses)], side=1)
+    p.emit(0x907E0000 | finder_status)
+    probe.call("GetFinderAddress", [ptr(finder_addresses + 8)])
+    p.emit(0x809E0000 | finder_status)
+    p.equal("Finder process lookup returns the same result through both implementations")
+    probe.call("AEDisposeDesc", [ptr(finder_addresses)])
+    probe.call("AEDisposeDesc", [ptr(finder_addresses + 8)])
+    _, nib_slots = probe.raw(bytes(8))
+    probe.call("CFStringCreateWithCString", [0, probe.raw(b"ROMAWMissingNibFixture\0"), 0])
+    p.nonzero("create the resource name for a missing Nib")
+    p.emit(0x907E0000 | nib_slots)
+    probe.call("CreateNibReference", [slot(nib_slots), ptr(nib_slots + 4)])
+    p.expect(-10960, "report a missing Nib resource in the main bundle")
+    probe.call("CreateNibReferenceWithCFBundle", [0, slot(nib_slots), ptr(nib_slots + 4)])
+    p.expect(-10960, "report a missing Nib resource when no bundle is available")
+    probe.call("CFRelease", [slot(nib_slots)])
+    probe.call("DisposeNibReference", [0])
+    for constructor in ("CreateWindowFromNib", "CreateMenuFromNib", "CreateMenuBarFromNib"):
+        p.emit(0x38600001, 0x907E0000 | (nib_slots + 4))
+        probe.call(constructor, [0, 0, ptr(nib_slots + 4)])
+        p.expect(-50, "reject a null Nib reference")
+        p.emit(0x807E0000 | (nib_slots + 4))
+        p.expect(0, "clear the object output on failure")
+    probe.call("SetMenuBarFromNib", [0, 0])
+    p.expect(-50, "reject a null Nib reference without replacing the menu bar")
+    standard_list = probe.raw(struct.pack(">2I", 1, 0))
+    invalid_list = probe.raw(struct.pack(">2I", 99, 0))
+    for definition, expected in ((invalid_list, -50), (standard_list, 0)):
+        probe.call(
+            "CreateCustomList",
+            [view, bounds, 0x000A001E, definition, slot(scratch + 12), 0, 0, 0, 0, ptr(scratch)]
+        )
+        p.expect(expected, "create a standard list or reject the unknown list definition")
+        p.emit(0x807E0000 | scratch)
+        if expected:
+            p.expect(0, "clear the output for an unknown list definition")
+        else:
+            p.nonzero("return the standard list handle through the stack-passed output argument")
+            probe.call("LDispose", [slot(scratch)])
 
     probe.call("NewIconSuite", [ptr(scratch)])
     p.expect(0, "NewIconSuite allocates a suite")
@@ -4079,6 +4160,18 @@ def classic_utility_operations(probe):
         p.emit(0x807E0000 | (base + 4))
         p.expect(0x00000068, name + " preserves the trailing guard byte")
 
+    _, mp_initialized = probe.raw(bytes(4))
+    probe.call("_MPIsFullyInitialized")
+    p.emit(0x907E0000 | mp_initialized)
+    probe.call("_MPIsFullyInitialized", side=1)
+    p.emit(0x809E0000 | mp_initialized)
+    p.equal("both implementations report the same Multiprocessing Services initialization state")
+    _, mp_versions = probe.raw(bytes([0xA5]) * 32)
+    for side in (0, 1):
+        probe.call("_MPLibraryVersion", [0, *(probe.ptr(mp_versions + side * 16 + i * 4) for i in range(4))], side)
+    for i in range(4):
+        p.emit(0x807E0000 | (mp_versions + i * 4), 0x809E0000 | (mp_versions + 16 + i * 4))
+        p.equal("both implementations populate the same Multiprocessing Services version fields")
     expected("MPProcessors", [], 1)
     expected("MPProcessorsScheduled", [], 1)
     # Publish the same guest RAM function twice after changing its immediate.
@@ -4309,6 +4402,8 @@ FONT_CATALOG_APIS = (
     "FMResetFontIterator",
     "FMDisposeFontIterator",
     "FMGetNextFont",
+    "FMActivateFonts",
+    "FMDeactivateFonts",
     "FMGetGeneration",
     "FMGetFontFamilyGeneration",
 )
@@ -4386,6 +4481,9 @@ def font_catalog_operations(probe):
     checked("FMGetNextFont", [ptr(0), ptr(72)])
     same(68, 72, "reset reproduces the first catalog face")
 
+    for name in ("FMActivateFonts", "FMDeactivateFonts"):
+        probe.call(name, [0, 0, 0, 1])
+        p.expect(-50, name + " rejects a null font file specification")
     probe.call("FMGetGeneration", [])
     p.nonzero("resource font catalog has a generation")
     p.emit(0x907E0000 | (base + 84))
@@ -6160,6 +6258,10 @@ def sound_manager_operations(probe):
         p.expect(value, "compression info records real encoded and decoded packet geometry")
     probe.call("SpeechManagerVersion", [])
     p.expect(0x01508000, "preserve the complete four-byte speech manager version")
+    probe.call("StopSpeechAt", [0, 0])
+    p.expect(-3000, "immediate speech stop rejects a null channel")
+    probe.call("StopSpeechAt", [0, 3])
+    p.expect(-50, "speech stop rejects an invalid boundary selector")
     sound_output_operations(probe)
     sound_preference_operations(probe)
 
@@ -6183,6 +6285,12 @@ def sound_output_operations(probe):
     checked("GetSoundOutputInfo", [0, hardware_volume, probe.ptr(base + 4)], "save the default device gain")
     checked("GetSoundOutputInfo", [0, hardware_mute, probe.ptr(base + 8)], "save the default device mute state")
     checked("SetSoundOutputInfo", [0, hardware_volume, probe.ptr(base + 20)], "apply over-unity hardware gain")
+    checked("SoundManagerGetInfo", [hardware_volume, probe.ptr(base + 16)], "read the shared hardware gain")
+    probe.arguments([probe.slot(base + 16)], 0)
+    p.expect(0x01200040, "Sound Manager reads the default output device gain")
+    checked("SoundManagerSetInfo", [hardware_mute, probe.ptr(base + 24)], "mute via the Sound Manager")
+    verify(hardware_mute, 0x0001A5A5)
+    checked("SoundManagerSetInfo", [hardware_mute, probe.ptr(base + 8)], "restore mute via the Sound Manager")
     verify(int.from_bytes(b"ssiz", "big"), 0x0008A5A5)
     verify(int.from_bytes(b"chan", "big"), 0x0001A5A5)
     checked("SetSoundOutputInfo", [0, hardware_mute, probe.ptr(base + 24)], "mute the default output device")
@@ -6442,12 +6550,23 @@ def power_activity_operations(probe):
     probe.call("TickCount")
     p.emit(0x809E0000 | (saved + 4), 0x7C032000)
     p.emit(0x41820000 | ((poll - len(p.code)) * 4 & 0xFFFF))
+    check_status("DelaySystemIdle", [])
+    check_status("GetLastActivity", [overall])
+    p.emit(0x807E0000 | (overall[1] + 2), 0x809E0000 | (saved + 4), 0x7C632050)
+    p.nonzero("DelaySystemIdle advances the overall timer")
     probe.call("IdleUpdate")
     p.emit(0x809E0000 | (saved + 4), 0x7C632050)
     p.nonzero("IdleUpdate advances the overall timer")
     check_status("GetLastActivity", [disk])
     p.emit(0x807E0000 | (disk[1] + 2), 0x809E0000 | (saved + 4))
     p.equal("overall activity preserves the last disk timestamp")
+    modem = probe.far_raw(bytes.fromhex("A5BEEF00"))
+    check_status("ModemStatus", [modem])
+    probe.arguments([modem], 0)
+    p.emit(0x80630000)
+    p.expect(0x02BEEF00, "ModemStatus reports absent hardware and preserves adjacent bytes")
+    check_status("ModemStatus", [0], -50)
+
     check_status("UpdateSystemActivity", [255], -50)
     check_status("GetLastActivity", [invalid], -50)
     check_status("GetLastActivity", [0], -50)
@@ -6510,6 +6629,20 @@ def power_activity_operations(probe):
         p.expect(0, "removing a power queue record clears its link")
         check_status(remove, [first], -1)
         check_status(remove, [second])
+
+    sleep_record = struct.pack(">IHIH", 0, 16, 0, 0)
+    first, second = probe.far_raw(sleep_record), probe.far_raw(sleep_record)
+    probe.call("SleepQInstall", [first])
+    probe.call("SleepQInstall", [second])
+    probe.call("SleepQInstall", [first])
+    probe.arguments([first, second], 0)
+    p.emit(0x80630000)
+    p.equal("sleep queue preserves insertion order across duplicate registration")
+    probe.call("SleepQRemove", [first])
+    probe.arguments([first], 0)
+    p.emit(0x80630000)
+    p.expect(0, "sleep queue removal clears the record link")
+    probe.call("SleepQRemove", [second])
 
     callback = probe.far_raw(bytes(8))
     p.routines.append((callback[1], [0x90830010, 0x4E800020]))  # Store stateBits in pmUser.
@@ -6732,6 +6865,8 @@ def navigation_operations(probe):
     p.emit(0x809E0000 | (carbon + 28))
     p.equal("NavLibraryVersion restores the current resource map")
     probe.call("UseResFile", [probe.slot(legacy + 28)])
+    call("NavTranslateFile", [0, 0], -50)
+    call("NavCompleteSave", [0, 0], -50)
     call("NavGetDefaultDialogOptions", [0], -50)
     call("NavGetDefaultDialogOptions", [probe.ptr(options)])
     word(options + 2, 0xE4, "legacy options select classic dialog defaults")
@@ -7150,6 +7285,7 @@ def url_access_operations(probe, destination):
     call("HRGetHTMLRenderingLibVersion", [probe.ptr(base + 24)])
     word(24, 0x010A8000, "HRGetHTMLRenderingLibVersion writes the companion version record")
     call("HRGetHTMLRenderingLibVersion", [0], -50)
+    call("HRNewReference", [probe.ptr(base + 24), int.from_bytes(b"html", "big"), 0], -50)
 
     probe.call("CFStringCreateWithCString", [0, probe.far_raw(b"https://example.invalid/a/b/\0"), 0])
     p.nonzero("create the HTML URL base string")
@@ -7210,7 +7346,104 @@ def url_access_operations(probe, destination):
     probe.call("CFRelease", [cf_path])
     probe.call("CFRelease", [cf_url])
 
+    _, download_slot = probe.raw(bytes(4))
+    destination_handle = probe.slot(download_slot)
+    probe.call("NewHandle", [1])
+    p.nonzero("allocate a destination for synchronous URL Access transfers")
+    p.emit(0x907E0000 | download_slot)
+    classic_path = FrameworksProbe.hfs_path(source).encode("ascii")
+    filename = probe.far_raw(bytes([len(classic_path)]) + classic_path)
+    call("URLGetFileInfo", [filename, probe.ptr(base + 24), probe.ptr(base + 28)])
+    finder_info = probe.far_raw(bytes(16))
+    finder_spec = probe.far_raw(bytes(70))
+    probe.call("FSMakeFSSpec", [0, 0, filename, finder_spec])
+    p.expect(0, "File Manager resolves the source pathname")
+    probe.call("FSpGetFInfo", [finder_spec, finder_info])
+    p.expect(0, "File Manager reads the source Finder information")
+    probe.arguments([finder_info], 0)
+    p.emit(0x80830000, 0x807E0000 | (base + 24))
+    p.equal("URLGetFileInfo agrees with the File Manager on Finder type")
+    probe.arguments([finder_info], 0)
+    p.emit(0x80830004, 0x807E0000 | (base + 28))
+    p.equal("URLGetFileInfo agrees with the File Manager on Finder creator")
+    call("URLGetFileInfo", [0, probe.ptr(base + 24), probe.ptr(base + 28)], -50)
+    call("URLSimpleDownload", [text, 0, destination_handle, 0, 0, 0])
+    probe.call("GetHandleSize", [destination_handle])
+    p.expect(16388, "URLSimpleDownload resizes the destination to the file length")
+    probe.arguments([destination_handle], 0)
+    p.emit(0x80630000, 0x80630000)
+    p.expect(0x48454144, "URLSimpleDownload copies the start of the file")
+
     call("URLNewReference", [text, probe.ptr(base)])
+    call("URLDownload", [url_ref, 0, destination_handle, 0, 0, 0])
+    probe.arguments([destination_handle], 0)
+    p.emit(0x80630000, 0x80634000)
+    p.expect(0x5441494C, "URLDownload copies the complete file through the final chunk")
+    file_name = b"URL download result"
+    pascal_name = probe.raw(bytes([len(file_name)]) + file_name)
+    file_spec = probe.far_raw(bytes(70))
+    _, file_words = probe.raw(bytes(8))
+    _, finder_info = probe.raw(bytes(16))
+    creator_name = probe.far_raw(b"URLFileCreator\0")
+    creator_bytes = probe.far_raw(b"RMAW")
+    call("URLSetProperty", [url_ref, file_type, type_bytes, 4])
+    call("URLSetProperty", [url_ref, creator_name, creator_bytes, 4])
+    call("FSMakeFSSpec", [probe.slot(0x1FC0), probe.slot(0x1F42), pascal_name, file_spec], -43)
+    call("URLDownload", [url_ref, file_spec, 0, 0, 0, 0])
+    call("URLDownload", [url_ref, file_spec, 0, 0, 0, 0], -48)
+    call("URLDownload", [url_ref, file_spec, 0, 1, 0, 0])
+    call("FSpOpenDF", [file_spec, 1, probe.ptr(file_words)])
+    p.emit(0xA87E0000 | file_words, 0x907E0000 | (file_words + 4))
+    call("GetEOF", [probe.slot(file_words + 4), probe.ptr(file_words)])
+    p.emit(0x807E0000 | file_words)
+    p.expect(16388, "the replaced download has the complete file length")
+    call("FSClose", [probe.slot(file_words + 4)])
+
+    upload_name = b"URL upload result"
+    upload_path = probe.far_raw(FrameworksProbe.hfs_path(destination / upload_name.decode("ascii")).encode("ascii") + b"\0")
+    upload_pascal = probe.raw(bytes([len(upload_name)]) + upload_name)
+    upload_spec = probe.far_raw(bytes(70))
+    _, upload_slots = probe.raw(bytes(20))
+    upload_cf_path, upload_cf_url, upload_cf_string, upload_text, upload_ref = (
+        probe.slot(upload_slots + offset) for offset in (0, 4, 8, 12, 16)
+    )
+    probe.call("CFStringCreateWithCString", [0, upload_path, 0x08000100])
+    p.nonzero("create the upload destination path")
+    p.emit(0x907E0000 | upload_slots)
+    probe.call("CFURLCreateWithFileSystemPath", [0, upload_cf_path, 1, 0])
+    p.nonzero("create the upload destination URL")
+    p.emit(0x907E0000 | (upload_slots + 4))
+    probe.call("CFURLGetString", [upload_cf_url])
+    p.nonzero("serialize the upload destination")
+    p.emit(0x907E0000 | (upload_slots + 8))
+    probe.call("NewPtr", [1024])
+    p.nonzero("allocate a buffer for the upload URL")
+    p.emit(0x907E0000 | (upload_slots + 12))
+    probe.call("CFStringGetCString", [upload_cf_string, upload_text, 1024, 0x08000100])
+    p.expect(1, "copy the upload URL to guest memory")
+    probe.call("CFRelease", [upload_cf_url])
+    probe.call("CFRelease", [upload_cf_path])
+    call("URLSimpleUpload", [upload_text, file_spec, 0, 0, 0])
+    call("URLNewReference", [upload_text, probe.ptr(upload_slots + 16)])
+    call("URLUpload", [upload_ref, file_spec, 0, 0, 0], -48)
+    call("URLUpload", [upload_ref, file_spec, 1, 0, 0])
+    call("URLDisposeReference", [upload_ref])
+    probe.call("DisposePtr", [upload_text])
+    call("FSMakeFSSpec", [probe.slot(0x1FC0), probe.slot(0x1F42), upload_pascal, upload_spec])
+    call("FSpGetFInfo", [upload_spec, probe.ptr(finder_info)])
+    p.emit(0x807E0000 | finder_info)
+    p.expect(0x54455854, "the uploaded file inherits the Finder type from the downloaded source")
+    p.emit(0x807E0000 | (finder_info + 4))
+    p.expect(0x524D4157, "the uploaded file inherits the Finder creator from the downloaded source")
+    call("FSpOpenDF", [upload_spec, 1, probe.ptr(file_words)])
+    p.emit(0xA87E0000 | file_words, 0x907E0000 | (file_words + 4))
+    call("GetEOF", [probe.slot(file_words + 4), probe.ptr(file_words)])
+    p.emit(0x807E0000 | file_words)
+    p.expect(16388, "the uploaded file contains the full source length")
+    call("FSClose", [probe.slot(file_words + 4)])
+    call("FSpDelete", [upload_spec])
+    call("FSpDelete", [file_spec])
+    probe.call("DisposeHandle", [destination_handle])
     probe.call("DisposePtr", [text])
     state(0)
     call("URLGetPropertySize", [url_ref, url_name, probe.ptr(base + 8)])
@@ -8632,6 +8865,13 @@ def atsui_glyph_queries(probe, style, layout):
     ptr, slot = probe.ptr, probe.slot
     _, base = probe.raw(bytes(64))
     _, vectors = probe.raw(bytes([0xA5]) * 168)
+    _, matrices = probe.raw(bytes(108))
+    justification = probe.raw(bytes(20))
+    _, justification_status = probe.raw(bytes(8))
+    _, pass_status = probe.raw(bytes(16))
+    bidi_text = probe.raw(struct.pack(">5H", 0xD83D, 0xDE00, 0x0041, 0x05D0, 0x0042))
+    _, bidi_vectors = probe.raw((struct.pack(">I", 2) + bytes(80)) * 2)
+    _, bidi_words = probe.raw(struct.pack(">2I", 0x123456, 0x123456))
     _, baselines = probe.raw(bytes([0xA5]) * 256)
     _, metrics = probe.raw(bytes([0xA5]) * 224)
     _, conversions = probe.raw(bytes(224))
@@ -8649,6 +8889,17 @@ def atsui_glyph_queries(probe, style, layout):
         p.expect(0, "duplicate the style attribute group")
         p.emit(0x807E0000 | group)
         p.nonzero("the caller owns a returned style group")
+        probe.call("ATSGetStyleTransform", [slot(group), ptr(matrices)], side)
+        p.expect(0, "read the existing style transform")
+        probe.call("ATSSetStyleTransform", [ptr(matrices), slot(group)], 1 - side)
+        p.expect(0, "accept a matrix read by the other implementation")
+        probe.call("ATSGetStyleTransform", [slot(group), ptr(matrices + 36)], 1 - side)
+        p.expect(0, "read the transform after updating the attribute checksums")
+        for offset in range(0, 36, 4):
+            p.emit(0x807E0000 | (matrices + offset), 0x809E0000 | (matrices + 36 + offset))
+            p.equal("round-trip every word of the style transform")
+        probe.call("ATSGetStyleTransform", [0, ptr(matrices + 72)], side)
+        p.expect(-50, "reject a null style group and write the default transform")
         conversion = conversions + side * 112
         records, table = conversion + 0x34, conversion + 0x24
         probe.arguments([ptr(records), ptr(table), slot(group)], 0)
@@ -8679,6 +8930,65 @@ def atsui_glyph_queries(probe, style, layout):
         p.emit(0x907E0000 | (base + 0x34 + side * 4))
         probe.call("ATSUGetNativeCurveType", [style, ptr(base + 8 + 4 * side)], side)
         p.emit(0x907E0000 | (base + 0x10 + side * 4))
+        bidi_vector = ptr(bidi_vectors + side * 84)
+        direction = bidi_words + side * 4
+        probe.call("ATSCalculateBiDiLevels", [bidi_vector, bidi_text, 2, 2, 5, ptr(direction)], side)
+        p.expect(0, "calculate paragraph levels across a surrogate pair and mixed-direction text")
+        probe.call("ATSClearGlyphVector", [bidi_vector], side)
+        p.expect(0, "release the calculated levels")
+        if side:
+            p.emit(0x807E0000 | bidi_words, 0x809E0000 | direction)
+            p.equal("both implementations report the same paragraph direction")
+        vector = vectors + side * 84
+        probe.call("ATSInitializeGlyphVector", [2, 1, ptr(vector)], side)
+        p.expect(0, "allocate a two-element glyph vector")
+        p.emit(0x807E0000 | (vector + 4))
+        p.expect(2, "store glyph vector capacity")
+        p.emit(0x807E0000 | (vector + 8))
+        p.expect(32, "round the glyph record size to a multiple of four bytes")
+        probe.call("ATSGrowGlyphVector", [3, ptr(vector)], 1 - side)
+        p.expect(0, "grow a glyph vector owned by the other implementation")
+        p.emit(0x807E0000 | (vector + 4))
+        p.expect(5, "add the requested number of slots to the capacity")
+        probe.call("ATSDrawGlyphs", [0, 0, 0], side)
+        p.expect(-50, "reject a null glyph vector when drawing")
+        p.emit(0x3C600102, 0x907E0000 | (vector + 0x14))
+        probe.call("ATSApplyDevicePositioning", [ptr(vector), 0, 0, 0, 0, 0], side)
+        p.expect(0, "skip device positioning when the glyph vector flag is set")
+        p.emit(0x3C600002, 0x907E0000 | (vector + 0x14))
+        probe.call("ATSApplyJustification", [ptr(vector), justification, 0], side)
+        p.emit(0x907E0000 | (justification_status + 4 * side))
+        if side:
+            p.emit(0x807E0000 | justification_status, 0x809E0000 | (justification_status + 4))
+            p.equal("empty glyph justification agrees with the saved implementation")
+        probe.call("ATSLayoutText", [ptr(vector), 0, 0, 0, 0, 0], side)
+        p.expect(0, "skip the text layout passes when the glyph vector is empty")
+        probe.call("ATSApplyPositions", [ptr(vector), justification], side)
+        p.emit(0x907E0000 | (justification_status + 4 * side))
+        if side:
+            p.emit(0x807E0000 | justification_status, 0x809E0000 | (justification_status + 4))
+            p.equal("empty glyph positioning agrees with the saved implementation")
+        for index, (name, args) in enumerate(
+            (
+                ("ATSApplyMorph", [ptr(vector), 0]),
+                ("ATSApplyKerning", [ptr(vector)]),
+                ("ATSApplyTracking", [ptr(vector)]),
+                ("ATSApplyBaselines", [ptr(vector), justification]),
+            )
+        ):
+            probe.call(name, args, side)
+            if side:
+                p.emit(0x809E0000 | (pass_status + 4 * index))
+                p.equal(name + " agrees with the saved implementation for an empty vector")
+            else:
+                p.emit(0x907E0000 | (pass_status + 4 * index))
+        probe.call("ATSClearGlyphVector", [ptr(vector)], 1 - side)
+        p.expect(0, "clear a glyph vector owned by the other implementation")
+        for offset in range(0, 84, 4):
+            p.emit(0x807E0000 | (vector + offset))
+            p.expect(0, "clear every word of the glyph vector")
+        probe.call("ATSClearGlyphVector", [0], side)
+        p.expect(-50, "reject a null glyph vector")
         probe.call("ATSULoadGlyphVector", [layout, 0xFFFF, 0, 0, 0, ptr(vectors + side * 84)], side)
         p.expect(-8792, "reject a line outside the layout")
         probe.call("ATSULoadGlyphVector", [layout, 0, 0, 0, 0, ptr(vectors + side * 84)], side)
@@ -11115,6 +11425,13 @@ def data_browser_control_operations(probe, cases):
         )
         p.expect(0, "store custom control initialization item " + tag.decode())
     store(result, 0)
+    probe.call("RegisterControlDefinition", [127, probe.ptr(spec), 0])
+    p.expect(-50, "applications cannot register a reserved control definition ID")
+    for name, definition_id in (("RegisterControlDefinition", -4096), ("RegisterSystemControlDefinition", -4095)):
+        probe.call(name, [definition_id, probe.ptr(spec), 0])
+        p.expect(0, name + " registers the control definition")
+        probe.call(name, [definition_id, 0, 0])
+        p.expect(0, name + " with a null specification removes the definition")
     args = [window, bounds, probe.ptr(spec), probe.slot(collection), probe.ptr(base + 0xB4)]
     probe.call("CreateCustomControl", args)
     p.expect(0, "create a custom control with initialization data")
@@ -12528,6 +12845,36 @@ def menu_structure_operations(probe):
         probe.call("DisposeMenu", [slot(0)])
     equal(48, 52, "script-filtered font insertion sees the same loaded resources")
 
+    for side in (0, 1):
+        new_menu(8574, 0)
+        probe.call("AppendMenu", [slot(0), label])
+        expect("CreateStandardFontMenu", [slot(0), 1, 9100, 0, 0], side=side)
+        expect("GetMenuItemPropertySize", [slot(0), 0, 0x666F6E74, 0x666D6E75, ptr(56)], side=1 - side)
+        p.emit(0x807E0000 | (base + 56))
+        p.expect(16, "publish the classic font menu generation record")
+        probe.call("CountMenuItems", [slot(0)])
+        store(48)
+        expect("UpdateStandardFontMenu", [slot(0), 0], side=1 - side)
+        probe.call("CountMenuItems", [slot(0)])
+        store(52)
+        equal(48, 52, "an unchanged font generation keeps the current menu entries")
+        _, font_property = probe.raw(bytes(16))
+        property_key = [slot(0), 0, 0x666F6E74, 0x666D6E75]
+        property_output = [*property_key, 16, ptr(56), probe.ptr(font_property)]
+        expect("GetMenuItemProperty", property_output, side=side)
+        p.emit(0x807E0000 | font_property)
+        store(60)
+        p.emit(0x68630001, 0x907E0000 | font_property)
+        expect("SetMenuItemProperty", [*property_key, 16, probe.ptr(font_property)], side=side)
+        expect("UpdateStandardFontMenu", [slot(0), 0], side=1 - side)
+        expect("GetMenuItemProperty", property_output, side=side)
+        p.emit(0x807E0000 | font_property, 0x809E0000 | (base + 60))
+        p.equal("a stale font menu record is rebuilt with the current generation")
+        probe.call("CountMenuItems", [slot(0)])
+        store(52)
+        equal(48, 52, "rebuilding keeps the non-font item and replaces the font block")
+        probe.call("DisposeMenu", [slot(0)])
+
     probe.call("GetMenuBar")
     p.nonzero("copy the current menu bar before testing duplication")
     store(44)
@@ -13271,6 +13618,10 @@ def component_operations(probe):
         probe.call("RegisterComponent", [entry, descriptor, 0, 0, 0, 0])
         p.nonzero("register a guest component")
         store(offset)
+    for component in (first, second):
+        probe.call("ResolveComponentAlias", [component])
+        p.emit(0x809E0000 | component[1])
+        p.equal("a concrete component resolves to its registered token")
     probe.call("GetComponentListModSeed")
     p.emit(0x809E0000 | (base + 36), 0x38840002)
     p.equal("component registration advances the list modification seed")
@@ -13559,6 +13910,21 @@ def make_atsui_probe(destination):
         "ATSURightwardCursorPosition",
         "ATSULeftwardCursorPosition",
         "ATSUBreakLine",
+        "ATSInitializeGlyphVector",
+        "ATSGrowGlyphVector",
+        "ATSDrawGlyphs",
+        "ATSApplyDevicePositioning",
+        "ATSApplyJustification",
+        "ATSApplyPositions",
+        "ATSApplyMorph",
+        "ATSApplyKerning",
+        "ATSApplyTracking",
+        "ATSApplyBaselines",
+        "ATSLayoutText",
+        "ATSCalculateBiDiLevels",
+        "ATSClearGlyphVector",
+        "ATSGetStyleTransform",
+        "ATSSetStyleTransform",
         "ATSULoadGlyphVector",
         "ATSUConvertCharToGlyphs",
         "ATSUGlyphGetCurvePaths",
@@ -15719,6 +16085,20 @@ def appearance_state_operations(probe):
         p.emit(0xA07E0000 | (base + 12), 0xA09E0000 | (base + 8))
         p.equal("the native manager observes the restored " + style)
 
+    globals_record = probe.far_raw(bytes(0x2AC))
+    animation = probe.far_raw(bytes(0x78))
+    _, saved_globals = probe.raw(bytes(4))
+    probe.arguments([globals_record, animation], 0)
+    p.emit(0x808002B6, 0x909E0000 | saved_globals)
+    probe.arguments([globals_record, animation], 0)
+    p.emit(0x908302A8, 0x906002B6)
+    probe.call("RecordAnimationTimeout")
+    probe.arguments([animation], 0)
+    p.emit(0x80830074, 0x80600000 | 0x16A, 0x7C632050)
+    p.emit(0x809E0000 | saved_globals, 0x908002B6)
+    p.emit(0x2803003C, 0x38600000, 0x41810008, 0x38600001)
+    p.expect(1, "record a deadline within one second of the current tick")
+
     for getter in ("GetThemeSoundMask", "GetThemeSoundPanningSpread"):
         probe.call(getter, [saved], side=1)
         p.expect(0, "read the saved Appearance sound preference")
@@ -16189,6 +16569,15 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
         native_names.add("AEPrintDescToHandle")
         native_names.update(("AEGetArray", "AEPutArray"))
     toolbox_registry_entries = (
+        "CreateCustomList",
+        "CreateNibReference",
+        "CreateNibReferenceWithCFBundle",
+        "DisposeNibReference",
+        "CreateWindowFromNib",
+        "CreateMenuFromNib",
+        "CreateMenuBarFromNib",
+        "SetMenuBarFromNib",
+        "GetFinderAddress",
         "InstallTBInstanceDefinitionDirect",
         "InstallTBInstanceDefinition",
         "FindDefinitionFromTBInstance",
@@ -16225,6 +16614,13 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
         native_names.update(
             (
                 "CreateCustomControl",
+                "RegisterControlDefinition",
+                "RegisterSystemControlDefinition",
+                "ConvertBundlePreLocator",
+                "RegisterEventHotKey",
+                "UnregisterEventHotKey",
+                "RegisterToolboxObjectClass",
+                "UnregisterToolboxObjectClass",
                 "GetControlClickActivation",
                 "HandleControlSetCursor",
                 "HandleControlContextualMenuClick",
@@ -16327,6 +16723,8 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
                 "MPBlockClear",
                 "MPBlockCopy",
                 "MPDataToCode",
+                "_MPIsFullyInitialized",
+                "_MPLibraryVersion",
                 "MPProcessors",
                 "MPProcessorsScheduled",
                 "SetEventMask",
@@ -16426,6 +16824,8 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
                 "NavLoad",
                 "NavUnload",
                 "NavLibraryVersion",
+                "NavTranslateFile",
+                "NavCompleteSave",
                 "NavServicesCanRun",
                 "LMGetSysMap",
                 "LMSetSysMap",
@@ -16494,6 +16894,7 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
                 "CallComponentFunctionWithStorage",
                 "CallComponentFunctionWithStorageProcInfo",
                 "CallComponentDispatch",
+                "ResolveComponentAlias",
                 "GetComponentPublicResource",
                 "GetComponentPublicIndString",
                 "GetComponentIconSuite",
@@ -16510,13 +16911,16 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
         native_names.update(name for name, _, _ in typed_messages)
         native_names.update(("ICStart", "ICStop"))
         native_names.add("DelegateComponentCall")
+        native_names.update(("StopSpeechAt", "SoundManagerGetInfo", "SoundManagerSetInfo", "DelaySystemIdle"))
         native_names.update(MP_SYNC_FUNCTIONS)
         native_names.update(("GetSCSIDiskModeAddress", "SetSCSIDiskModeAddress", "GetSoundMixerState", "SetSoundMixerState"))
         native_names.update(("HardDiskQInstall", "HardDiskQRemove", "PMgrStateQInstall", "PMgrStateQRemove"))
+        native_names.update(("SleepQInstall", "SleepQRemove", "ModemStatus"))
         native_names.update(("PMSelectorCount", "GetWUTime", "SetWUTime", "DisableWUTime"))
         native_names.update(
             (
                 "HRGetHTMLRenderingLibVersion",
+                "HRNewReference",
                 "HRUtilCreateFullCFURL",
                 "HRUtilCreateFullURL",
                 "HRUtilGetFSRefFromURL",
@@ -16616,6 +17020,7 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
         rows = vector_cases()
         if not original_only:
             native_names.update(MENU_ITEM_VECTORS)
+        native_names.update(UNAVAILABLE_VECTOR_ORACLES)
         registers = register_cases()
         constructors, disposers, invocations = upp_cases()
         borrowed = direct_upp_cases()
@@ -16664,8 +17069,13 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
         )
         menu_commands = re.findall(r"^CARBON_MENU_(?:COMMAND|TEXT)\((\w+),", menu_entries, re.M) if file_entries else []
         probe = ToolboxProbe(
-            [row for row in rows if row["name"] not in MENU_ITEM_VECTORS]
-            + registers
+            [
+                row
+                for row in rows
+                if row["name"] not in MENU_ITEM_VECTORS
+                and row["name"] not in UNAVAILABLE_VECTOR_ORACLES
+            ]
+            + [row for row in registers if row["name"] not in UNAVAILABLE_VECTOR_ORACLES]
             + upp_rows
             + math_rows
             + collection_oracles
@@ -16683,6 +17093,14 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
                     + window_property_names(ROOT)
                     + list(toolbox_registry_entries)
                     + [
+                        "GetMenuItemProperty",
+                        "SetMenuItemProperty",
+                        "RemoveMenuItemProperty",
+                        "GetMenuItemPropertyAttributes",
+                        "ChangeMenuItemPropertyAttributes",
+                        "GetMenuItemPropertySize",
+                        "_MPIsFullyInitialized",
+                        "_MPLibraryVersion",
                         "CheckMenuItem",
                         "EqualRgn",
                         "GetWindowBounds",

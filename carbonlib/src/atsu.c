@@ -18,6 +18,7 @@
 #include "cfx_internal.h"
 
 #include <stdlib.h>
+#include <string.h>
 
 enum {
     invalid_offset = -8792,
@@ -2646,12 +2647,473 @@ static int layout_operation(enum ats_operation op, const ROMlib_carbon_reference
     }
 }
 
+static int initialize_glyph_vector(const char* name, const ROMlib_carbon_reference* ref, ROMlib_carbon_ppc_frame* call)
+{
+    const uint32_t count = call->words[0], payload = call->words[1], address = call->words[2];
+    if (!address)
+        return atsu_result(call, invalid_offset);
+    unsigned char* vector = ROMlib_carbon_guest_memory(address, 0x54, 1);
+    if (!vector || payload > UINT32_MAX - 31)
+        return atsu_fallback(name, call);
+    const uint32_t stride = (payload + 31) & ~UINT32_C(3);
+    if (count > UINT32_MAX / stride)
+        return atsu_fallback(name, call);
+
+    memset(vector, 0, 0x54);
+    const uint32_t sizes[] = {count * stride, 0x28, count};
+    uint32_t allocations[NELEM(sizes)] = {0};
+    unsigned allocated = 0;
+    for (; allocated < NELEM(sizes); ++allocated) {
+        const uint32_t arguments[] = {sizes[allocated], 1};
+        if (!atsu_worker(ref, 0x65b4, arguments, NELEM(arguments), &allocations[allocated]))
+            break;
+    }
+    if (allocated != NELEM(sizes) || !allocations[0] || !allocations[1] || !allocations[2]) {
+        int released = 1;
+        for (unsigned i = 0; i < allocated; ++i) {
+            if (allocations[i] && !atsu_worker(ref, 0x6138, allocations + i, 1, NULL))
+                released = 0;
+        }
+        return released && allocated == NELEM(sizes) && atsu_result(call, memFullErr);
+    }
+    atsu_write(vector + 4, count, 4);
+    atsu_write(vector + 8, stride, 4);
+    atsu_write(vector + 0xc, allocations[0], 4);
+    atsu_write(vector + 0x10, allocations[2], 4);
+    atsu_write(vector + 0x14, 0x20000, 4);
+    atsu_write(vector + 0x1c, allocations[1], 4);
+    return atsu_result(call, noErr);
+}
+
+static int grow_glyph_vector(const char* name, const ROMlib_carbon_reference* ref, ROMlib_carbon_ppc_frame* call)
+{
+    const uint32_t extra = call->words[0], address = call->words[1];
+    if (!address)
+        return atsu_result(call, paramErr);
+    if (!extra)
+        return atsu_result(call, noErr);
+    unsigned char* vector = ROMlib_carbon_guest_memory(address, 0x54, 1);
+    if (!vector)
+        return atsu_fallback(name, call);
+
+    const uint32_t capacity = atsu_read(vector + 4, 4);
+    const uint32_t stride = atsu_read(vector + 8, 4);
+    const uint32_t records = atsu_read(vector + 0xc, 4);
+    const uint32_t levels = atsu_read(vector + 0x10, 4);
+    if (!stride || extra > UINT32_MAX - capacity || capacity + extra > (UINT32_MAX - 8) / stride)
+        return atsu_fallback(name, call);
+    const uint32_t new_capacity = capacity + extra;
+    const uint32_t new_size = new_capacity * stride;
+    uint32_t old_size;
+    if (!atsu_worker(ref, 0x30980, &records, 1, &old_size)) /* ATSSupport:ATSGetBlockSize */
+        return 0;
+    if (old_size > new_size)
+        return atsu_fallback(name, call);
+
+    uint32_t grown_records, grown_levels = 0;
+    const uint32_t record_growth[] = {records, new_size};
+    const uint32_t level_growth[] = {levels, new_capacity};
+    if (!atsu_worker(ref, 0x30998, record_growth, NELEM(record_growth), &grown_records)) /* ATSSupport:ATSGrow */
+        return 0;
+    if (levels && !atsu_worker(ref, 0x30998, level_growth, NELEM(level_growth), &grown_levels))
+        return 0;
+
+    /* The original publishes each successful growth even if its other allocation fails. */
+    if (grown_records) {
+        atsu_write(vector + 4, new_capacity, 4);
+        atsu_write(vector + 0xc, grown_records, 4);
+        const uint32_t clear[] = {grown_records + old_size, new_size - old_size};
+        if (!atsu_worker(ref, 0x30920, clear, NELEM(clear), NULL)) /* CarbonLib:BlockZero */
+            return 0;
+    }
+    if (grown_levels) {
+        atsu_write(vector + 0x10, grown_levels, 4);
+        const uint32_t clear[] = {grown_levels + capacity, extra};
+        if (!atsu_worker(ref, 0x30920, clear, NELEM(clear), NULL))
+            return 0;
+    }
+    return atsu_result(call, grown_records && grown_levels ? noErr : memFullErr);
+}
+
+static int style_transform(const ROMlib_carbon_reference* ref, ROMlib_carbon_ppc_frame* call, int setting)
+{
+    enum { transform_size = 36, missing_transform = -8796 };
+    const uint32_t matrix_address = call->words[setting ? 0 : 1];
+    const uint32_t group = call->words[setting ? 1 : 0];
+    if (!matrix_address)
+        return atsu_result(call, paramErr);
+    void* matrix = ROMlib_carbon_guest_memory(matrix_address, transform_size, 1);
+    if (!matrix)
+        return 0;
+
+    uint32_t strike = 0, transform = 0;
+    const uint32_t find_strike[] = {group, 0x7374726b, 0}; /* 'strk' */
+    if (group && !atsu_worker(ref, 0x30860, find_strike, NELEM(find_strike), &strike))
+        return 0;
+    const uint32_t find_transform[] = {strike, 0x7472616e, 0}; /* 'tran' */
+    if (strike && !atsu_worker(ref, 0x30860, find_transform, NELEM(find_transform), &transform))
+        return 0;
+    if (!transform) {
+        uint32_t identity;
+        if (!cfp_get(atsu_toc_address(ref, -0x360), &identity))
+            return 0;
+        const void* default_matrix = ROMlib_carbon_guest_memory(identity, transform_size, 0);
+        if (!default_matrix)
+            return 0;
+        memmove(matrix, default_matrix, transform_size);
+        return atsu_result(call, group ? missing_transform : paramErr);
+    }
+
+    void* attribute = ROMlib_carbon_guest_memory(transform + 8, transform_size, setting);
+    if (!attribute)
+        return 0;
+    if (setting) {
+        memmove(attribute, matrix, transform_size);
+        /* Changing a nested attribute invalidates both checksums. */
+        if (!atsu_worker(ref, 0x30a58, &strike, 1, NULL) || !atsu_worker(ref, 0x30a58, &group, 1, NULL))
+            return 0;
+    }
+    else {
+        memmove(matrix, attribute, transform_size);
+    }
+    return atsu_result(call, noErr);
+}
+
+static int draw_glyph_vector(const ROMlib_carbon_reference* ref, ROMlib_carbon_ppc_frame* call)
+{
+    const uint32_t* args = call->words;
+    if (!args[0])
+        return atsu_result(call, paramErr);
+    uint32_t count, status;
+    if (!cfp_get(args[0], &count))
+        return 0;
+    _Alignas(16) uint32_t origin[] = {CL(args[1]), CL(args[2])};
+    const uint32_t draw[] = {args[0], 0, count, US_TO_SYN68K(origin), 0};
+    return atsu_worker(ref, 0x6e64, draw, NELEM(draw), &status) && atsu_result(call, (int32_t)status);
+}
+
+static int apply_device_positioning(const ROMlib_carbon_reference* ref, ROMlib_carbon_ppc_frame* call)
+{
+    const uint32_t* args = call->words;
+    uint32_t flags, status;
+    if (!cfp_get(args[0] + 0x14, &flags))
+        return 0;
+    if (flags & 0x01000000)
+        return atsu_result(call, noErr);
+
+    _Alignas(16) uint32_t positioning_scratch[2] = {0};
+    const uint32_t position[] = {args[0], args[2], 1, US_TO_SYN68K(positioning_scratch)};
+    return atsu_worker(ref, 0x30428, position, NELEM(position), &status) && atsu_result(call, (int32_t)status);
+}
+
+static int apply_justification(const ROMlib_carbon_reference* ref, ROMlib_carbon_ppc_frame* call)
+{
+    uint32_t constant_address, default_spacing, status;
+    if (!cfp_get(atsu_toc_address(ref, -0x2b0), &constant_address) || !cfp_get(constant_address, &default_spacing))
+        return 0;
+    const uint32_t* args = call->words;
+    const uint32_t justify[] = {args[0], args[1], 0, default_spacing, 0, 0, args[2]};
+    return atsu_worker(ref, 0x30950, justify, NELEM(justify), &status) && atsu_result(call, (int32_t)status);
+}
+
+static int apply_layout_pass(enum ats_operation operation, const char* name, ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference core;
+    if (!ROMlib_carbon_probe_reference("LayoutCore.CL", "LLCApplyPositions", &core) || core.code_offset != 0x9d48 ||
+        core.code_size != 0x109d8 || !core.toc || core.toc_offset != 0x10c || core.toc_size != 0x978)
+        return atsu_fallback(name, call);
+
+    const uint32_t vector_address = call->words[0];
+    unsigned char* vector = ROMlib_carbon_guest_memory(vector_address, 0x54, 1);
+    if (!vector)
+        return atsu_fallback(name, call);
+
+    enum {
+        cache_first = 4,
+        cache_second = 8,
+        cache_count = 0x10,
+        temporary = 0x18,
+        morph_options = 0x1c,
+        positioning_options = 0x20
+    };
+    _Alignas(16) unsigned char state[0x68] = {0};
+    const uint32_t state_address = US_TO_SYN68K(state);
+    const uint32_t cache = atsu_read(vector + 0x18, 4);
+    if (cache && operation == ats_apply_morph) {
+        const uint32_t cache_slot = vector_address + 0x18;
+        if (!atsu_worker(&core, 0x10694, &cache_slot, 1, NULL))
+            return 0;
+    }
+    else if (cache) {
+        uint32_t reusable;
+        const uint32_t restore[] = {vector_address + 0x18, state_address};
+        if (!atsu_worker(&core, 0x1046c, &cache, 1, &reusable) ||
+            (reusable && !atsu_worker(&core, 0x103c4, restore, NELEM(restore), NULL)))
+            return 0;
+    }
+    atsu_write(state, vector_address, 4);
+    atsu_write(state + 0x4e, 0, 4); /* Pass flags are reset even when the cache is restored. */
+    if (operation == ats_apply_morph)
+        atsu_write(state + morph_options, call->words[1], 4);
+    if (operation == ats_apply_positions || operation == ats_apply_baselines)
+        atsu_write(state + positioning_options, call->words[1], 4);
+
+    uint32_t status;
+    if (!atsu_worker(&core, 0xfef0, &state_address, 1, &status))
+        return 0;
+    if (!status && operation != ats_apply_positions) {
+        const uint32_t prepare[] = {state_address, 0};
+        if (!atsu_worker(&core, 0xf548, prepare, NELEM(prepare), &status))
+            return 0;
+        if (!status) {
+            if (operation == ats_apply_morph) {
+                _Alignas(16) uint32_t morph_result = 0;
+                const uint32_t morph[] = {state_address, US_TO_SYN68K(&morph_result)};
+                if (!atsu_worker(&core, 0x979c, morph, NELEM(morph), &status))
+                    return 0;
+            }
+            else {
+                const uint32_t passes[] = {0xd25c, 0xd40c, 0xd5b0}; /* Kerning, tracking, baselines. */
+                if (!atsu_worker(&core, passes[operation - ats_apply_kerning], &state_address, 1, &status))
+                    return 0;
+            }
+        }
+        const uint32_t scratch = atsu_read(state + temporary, 4);
+        if (!atsu_worker(&core, 0xa2d4, &scratch, 1, NULL))
+            return 0;
+    }
+    else if (!status) {
+        if (!atsu_worker(&core, 0xfc0c, &state_address, 1, &status))
+            return 0;
+        if (!status) {
+            if (!atsu_worker(&core, 0x10258, &state_address, 1, NULL))
+                return 0;
+            const uint32_t passes[] = {0xd25c, 0xd40c, 0xd5b0, 0xd738};
+            for (unsigned i = 0; i < NELEM(passes) && !status; ++i) {
+                if (!atsu_worker(&core, passes[i], &state_address, 1, &status))
+                    return 0;
+            }
+            if (status && !atsu_worker(&core, 0x102c0, &state_address, 1, NULL))
+                return 0;
+        }
+        const uint32_t scratch = atsu_read(state + temporary, 4);
+        if (!atsu_worker(&core, 0xa2d4, &scratch, 1, NULL))
+            return 0;
+    }
+
+    const uint32_t second = atsu_read(state + cache_second, 4);
+    const uint32_t release[] = {second, atsu_read(state + cache_count, 2)};
+    if (!atsu_worker(&core, 0x10074, release, NELEM(release), NULL))
+        return 0;
+    if (status) {
+        const uint32_t first = atsu_read(state + cache_first, 4);
+        if (!atsu_worker(&core, 0xa2d4, &first, 1, NULL) || !atsu_worker(&core, 0xa2d4, &second, 1, NULL))
+            return 0;
+    }
+    else {
+        uint32_t updated;
+        if (!atsu_worker(&core, 0x10328, &state_address, 1, &updated))
+            return 0;
+        atsu_write(vector + 0x18, updated, 4);
+    }
+    return atsu_result(call, (int32_t)status);
+}
+
+static int layout_glyph_vector(const ROMlib_carbon_reference* ref, ROMlib_carbon_ppc_frame* call)
+{
+    const uint32_t* args = call->words;
+    uint32_t count;
+    if (!cfp_get(args[0], &count))
+        return 0;
+    if (!count)
+        return atsu_result(call, noErr);
+
+    enum { reduced_options = 0x40000000, prepared_for_layout = 0x08000000 };
+    unsigned char* vector = ROMlib_carbon_guest_memory(args[0], 0x54, 1);
+    if (!vector)
+        return 0;
+    _Alignas(16) unsigned char options[20] = {0};
+    if (args[5]) {
+        const void* supplied = ROMlib_carbon_guest_memory(args[5], sizeof options, 0);
+        if (!supplied)
+            return 0;
+        if (atsu_read(vector + 0x14, 4) & reduced_options) {
+            memcpy(options, supplied, 4);
+            memcpy(options + 16, (const unsigned char*)supplied + 16, 4);
+        }
+        else {
+            memcpy(options, supplied, sizeof options);
+        }
+    }
+
+    uint32_t default_address, default_spacing;
+    if (!cfp_get(atsu_toc_address(ref, -0x2b0), &default_address) || !cfp_get(default_address, &default_spacing))
+        return 0;
+    const uint32_t prepare[] = {args[0], atsu_read(options + 16, 4)};
+    const uint32_t levels[] = {args[0], args[1], args[2], args[3], args[4], US_TO_SYN68K(options + 16)};
+    uint32_t status;
+    if (!atsu_worker(ref, 0x6e1c, prepare, NELEM(prepare), NULL) ||
+        !atsu_worker(ref, 0x303f8, levels, NELEM(levels), &status))
+        return 0;
+    if (!status) {
+        atsu_write(vector + 0x14, atsu_read(vector + 0x14, 4) | prepared_for_layout, 4);
+        const uint32_t layout[] = {args[0], US_TO_SYN68K(options), 0, default_spacing};
+        if (!atsu_worker(ref, 0x30938, layout, NELEM(layout), &status)) /* LayoutCore.CL:LLCLayoutText */
+            return 0;
+    }
+    uint32_t translated;
+    return atsu_worker(ref, 0x6a7c, &status, 1, &translated) && atsu_result(call, (int32_t)translated);
+}
+
+static int bidi_high_surrogate(uint32_t unit)
+{
+    return unit >= 0xd800 && unit <= 0xdbff;
+}
+
+static int bidi_low_surrogate(uint32_t unit)
+{
+    return unit >= 0xdc00 && unit <= 0xdfff;
+}
+
+static uint32_t bidi_previous(const unsigned char* text, uint32_t index)
+{
+    if (index) {
+        --index;
+        if (index && bidi_low_surrogate(atsu_read(text + index * 2, 2)) &&
+            bidi_high_surrogate(atsu_read(text + (index - 1) * 2, 2)))
+            --index;
+    }
+    return index;
+}
+
+static uint32_t bidi_next(const unsigned char* text, uint32_t index, uint32_t length)
+{
+    if (index < length) {
+        const uint32_t first = atsu_read(text + index * 2, 2);
+        ++index;
+        if (index < length && bidi_high_surrogate(first) && bidi_low_surrogate(atsu_read(text + index * 2, 2)))
+            ++index;
+    }
+    return index;
+}
+
+static int bidi_boundary(const unsigned char* table, uint32_t unit)
+{
+    uint8_t value = table[unit >> 8];
+    if (value >= 128)
+        value = table[(256 - (unsigned)value) * 256 + (unit & 255)];
+    const uint8_t bidi_class = value & 0x9f;
+    return bidi_class == 8 || bidi_class == 9;
+}
+
+static int calculate_bidi_levels(const char* name, const ROMlib_carbon_reference* ref, ROMlib_carbon_ppc_frame* call)
+{
+    const uint32_t* args = call->words;
+    uint32_t count;
+    if (!cfp_get(args[0], &count))
+        return 0;
+    if (!count)
+        return atsu_result(call, noErr);
+    const uint32_t offset = args[2], run_length = args[3], text_length = args[4];
+    if (text_length > (UINT32_MAX - args[1]) / 2 || offset >= text_length || run_length > text_length - offset)
+        return atsu_fallback(name, call);
+    unsigned char* vector = ROMlib_carbon_guest_memory(args[0], 0x54, 1);
+    const unsigned char* text = ROMlib_carbon_guest_memory(args[1], text_length * 2, 0);
+    const unsigned char* classes = ROMlib_carbon_guest_memory(atsu_toc_address(ref, 0x1118), 129 * 256, 0);
+    void* direction_word = ROMlib_carbon_guest_memory(args[5], 4, 1);
+    if (!vector || !text || !classes || !direction_word)
+        return atsu_fallback(name, call);
+
+    uint32_t start = offset;
+    while (start && !bidi_boundary(classes, atsu_read(text + start * 2, 2)))
+        start = bidi_previous(text, start);
+    const uint32_t last = bidi_previous(text, text_length);
+    uint32_t end = bidi_previous(text, offset + run_length);
+    while (end < last && !bidi_boundary(classes, atsu_read(text + end * 2, 2)))
+        end = bidi_next(text, end, text_length);
+    end = bidi_next(text, end, text_length);
+    if (end < start)
+        return atsu_fallback(name, call);
+
+    uint32_t system_direction;
+    if (!atsu_worker(ref, 0x30a28, NULL, 0, &system_direction)) /* CarbonLib:GetSysDirection */
+        return 0;
+    const uint32_t rtl = system_direction != 0;
+    atsu_write(direction_word, 0x80000000 | (rtl << 24) | (atsu_read(direction_word, 4) & 0x00ffffff), 4);
+    const uint32_t paragraph[] = {args[1] + start * 2, end - start, rtl};
+    uint32_t levels;
+    if (!atsu_worker(ref, 0x1c56c, paragraph, NELEM(paragraph), &levels))
+        return 0;
+
+    enum { implicit_left_to_right = 0x10000000 };
+    const uint32_t flags = atsu_read(vector + 0x14, 4);
+    if (levels) {
+        if (!cfp_move(levels, levels + (offset - start), count))
+            return 0;
+        atsu_write(vector + 0x10, levels, 4);
+        atsu_write(vector + 0x14, flags & ~UINT32_C(0x10000000), 4);
+        return atsu_result(call, noErr);
+    }
+    const uint32_t state = atsu_read(vector + 0x2c, 4);
+    if (!rtl) {
+        atsu_write(vector + 0x10, 0, 4);
+        atsu_write(vector + 0x14, flags | implicit_left_to_right, 4);
+        atsu_write(vector + 0x2c, state | 0x04000000, 4);
+        return atsu_result(call, noErr);
+    }
+    atsu_write(vector + 0x14, flags & ~UINT32_C(0x10000000), 4);
+    atsu_write(vector + 0x2c, state | 0x02000000, 4);
+    const uint32_t allocate[] = {count, 1};
+    if (!atsu_worker(ref, 0x65b4, allocate, NELEM(allocate), &levels))
+        return 0;
+    if (!levels)
+        return atsu_result(call, memFullErr);
+    void* output = ROMlib_carbon_guest_memory(levels, count, 1);
+    if (!output)
+        return 0;
+    atsu_write(vector + 0x10, levels, 4);
+    memset(output, 1, count);
+    return atsu_result(call, noErr);
+}
+
 int ROMlib_carbon_atsu(enum ats_operation operation, const char* name, uint32_t reference_offset,
                        ROMlib_carbon_ppc_frame* call)
 {
     ROMlib_carbon_reference ref;
     if (!atsu_profile(name, reference_offset, &ref))
         return atsu_fallback(name, call);
+    if (operation == ats_calculate_bidi_levels)
+        return calculate_bidi_levels(name, &ref, call);
+    if (operation == ats_layout_glyph_vector)
+        return layout_glyph_vector(&ref, call);
+    if (operation >= ats_apply_positions && operation <= ats_apply_baselines)
+        return apply_layout_pass(operation, name, call);
+    if (operation == ats_draw_glyph_vector)
+        return draw_glyph_vector(&ref, call);
+    if (operation == ats_apply_device_positioning)
+        return apply_device_positioning(&ref, call);
+    if (operation == ats_apply_justification)
+        return apply_justification(&ref, call);
+    if (operation == ats_initialize_glyph_vector)
+        return initialize_glyph_vector(name, &ref, call);
+    if (operation == ats_set_style_transform || operation == ats_get_style_transform)
+        return style_transform(&ref, call, operation == ats_set_style_transform);
+    if (operation == ats_grow_glyph_vector)
+        return grow_glyph_vector(name, &ref, call);
+    if (operation == ats_clear_glyph_vector) {
+        enum { glyph_vector_size = 0x54 };
+        const uint32_t address = call->words[0];
+        if (!address)
+            return atsu_result(call, paramErr);
+        void* vector = ROMlib_carbon_guest_memory(address, glyph_vector_size, 1);
+        if (!vector)
+            return atsu_fallback(name, call);
+        uint32_t status;
+        if (!atsu_worker(&ref, 0x309c8, &address, 1, &status)) /* LayoutCore.CL:LLCFreeGlyphRecs */
+            return 0;
+        memset(vector, 0, glyph_vector_size);
+        return atsu_result(call, (int32_t)status);
+    }
     if (operation == ats_convert_characters)
         return convert_characters_to_glyphs(&ref, call);
     if (operation == ats_get_curve_paths)

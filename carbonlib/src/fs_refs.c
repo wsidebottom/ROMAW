@@ -1964,6 +1964,52 @@ int ROMlib_carbon_exchange_files(ROMlib_carbon_ppc_frame* call, bool objects)
     return 1;
 }
 
+int ROMlib_carbon_find_folder_extended(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_reference_function("CarbonLib", "FindFolderExtended", &ref))
+        return 0;
+    if (ref.code_offset != 0x65c64 || ref.code_size != 0xb8fb4 || !ref.toc || ref.toc_offset != 0x2f78 ||
+        ref.toc_size != 0x10f0c)
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    const uint32_t flag = cfp_toc(&ref, (uint32_t)-0x5e4);
+    const uint32_t slot = cfp_toc(&ref, (uint32_t)-0x5e0);
+    Byte* initialized = flag ? ROMlib_carbon_try_guest_memory(flag, 1, 1) : NULL;
+    if (!initialized || !slot)
+        return 0;
+    uint32_t delegate;
+    if (*initialized) {
+        if (!cfp_get(slot, &delegate))
+            return 0;
+    }
+    else {
+        const uint32_t names = cfp_toc(&ref, (uint32_t)-0x12c);
+        const uint32_t lookup[] = {names, names + 0x1a};
+        if (!names || !cfp_private(&ref, 0x55c5c, lookup, NELEM(lookup), &delegate) || !cfp_write(slot, delegate))
+            return 0;
+        *initialized = 1;
+    }
+    if (!delegate)
+        return fs_result(call, -4);
+
+    _Alignas(8) uint16_t volume = 0;
+    const uint32_t normalize[] = {(int32_t)(int16_t)call->words[0], US_TO_SYN68K(&volume)};
+    uint32_t status;
+    if (!cfp_private(&ref, 0x65b04, normalize, NELEM(normalize), &status))
+        return 0;
+    if (status) {
+        call->words[0] = status;
+        return 1;
+    }
+
+    uint32_t arguments[7];
+    memcpy(arguments, call->words, sizeof arguments);
+    arguments[0] = (int32_t)(int16_t)CW(volume);
+    arguments[2] = (uint8_t)arguments[2];
+    return cfp_callback(delegate, arguments, NELEM(arguments), &call->words[0]);
+}
+
 int ROMlib_carbon_fs_ref(ROMlib_carbon_ppc_frame* call, enum carbon_fs_operation operation)
 {
     const uint32_t* words = call->words;
