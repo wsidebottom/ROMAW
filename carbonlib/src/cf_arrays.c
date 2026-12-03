@@ -2,7 +2,7 @@
   File:      cf_arrays.c
 
   Summary:   Array control flow, callback dispatch and factory layout from CoreFoundation 1.4. CFStorage traversal,
-             deque rebalancing and sorting share the original runtime.
+             and deque rebalancing share the original runtime. Sorting uses the guest comparator.
 
   Classes:   None.
 
@@ -99,8 +99,8 @@ static int array_slot(const ROMlib_carbon_reference* reference, uint32 array, ui
         *slot = storage + 4 + ((uint32)*first + index) * 4;
         return 1;
     }
-    uint32 arguments[] = {storage, index, 0};
-    return cfp_private(reference, 0x4ad4c, arguments, 3, slot);
+    *slot = ROMlib_cfc_storage_index(reference, storage, index, 0, NULL);
+    return *slot != 0;
 }
 
 static int array_value(const ROMlib_carbon_reference* reference, uint32 array, uint32 index, uint32* value)
@@ -329,8 +329,7 @@ static int array_replace(const ROMlib_carbon_reference* reference, uint32 array,
         }
         if (inserted) {
             if ((cfp_read(array + 4) & 3) == 3) {
-                uint32 arguments[] = {cfp_read(array + 12), location, inserted, temporary};
-                if (!cfp_private(reference, 0x4b1d8, arguments, 4, NULL))
+                if (!ROMlib_cfc_storage_transfer(reference, cfp_read(array + 12), location, inserted, temporary, 1))
                     return 0;
             }
             else {
@@ -567,6 +566,60 @@ void ROMlib_cfarray_append_array(uint32 array, uint32 source, uint32 location, u
     }
 }
 
+static int array_compare_at(uint32 values, uint32 first, uint32 second, uint32 comparator, uint32 context,
+                            int32* order)
+{
+    uint32 arguments[3], result;
+    arguments[2] = context;
+    if (!cfp_get(values + first * 4, &arguments[0]) || !cfp_get(values + second * 4, &arguments[1]) ||
+        !cfp_callback(comparator, arguments, NELEM(arguments), &result))
+        return 0;
+    *order = (int32)result;
+    return 1;
+}
+
+static int array_swap_at(uint32 values, uint32 first, uint32 second)
+{
+    uint32 left, right;
+    return cfp_get(values + first * 4, &left) && cfp_get(values + second * 4, &right) &&
+           cfp_write(values + first * 4, right) && cfp_write(values + second * 4, left);
+}
+
+static int array_sift_down(uint32 values, uint32 root, uint32 length, uint32 comparator, uint32 context)
+{
+    while (root < length / 2) {
+        uint32 child = root * 2 + 1;
+        int32 order;
+        if (child + 1 < length) {
+            if (!array_compare_at(values, child, child + 1, comparator, context, &order))
+                return 0;
+            if (order < 0)
+                ++child;
+        }
+        if (!array_compare_at(values, root, child, comparator, context, &order))
+            return 0;
+        if (order >= 0)
+            break;
+        if (!array_swap_at(values, root, child))
+            return 0;
+        root = child;
+    }
+    return 1;
+}
+
+static int array_sort_range(uint32 values, uint32 length, uint32 comparator, uint32 context)
+{
+    for (uint32 parent = length / 2; parent; --parent)
+        if (!array_sift_down(values, parent - 1, length, comparator, context))
+            return 0;
+    while (length > 1) {
+        --length;
+        if (!array_swap_at(values, 0, length) || !array_sift_down(values, 0, length, comparator, context))
+            return 0;
+    }
+    return 1;
+}
+
 void ROMlib_cfarray_sort(uint32 array, uint32 location, uint32 length, uint32 comparator, uint32 context)
 {
     ROMlib_carbon_reference reference;
@@ -581,7 +634,6 @@ void ROMlib_cfarray_sort(uint32 array, uint32 location, uint32 length, uint32 co
         cfp_failure("Native Carbon CFArray sort length overflow");
         return;
     }
-    _Alignas(16) uint32 callback_context[2] = {CL(comparator), CL(context)};
     _Alignas(1024) uint32 local[256];
     uint32 values, allocator = 0, storage = 0;
     int allocated = mode == 3 && length > NELEM(local);
@@ -597,20 +649,12 @@ void ROMlib_cfarray_sort(uint32 array, uint32 location, uint32 length, uint32 co
                 return;
             }
         }
-        uint32 copy[] = {storage, location, length, values};
-        if (!cfp_private(&reference, 0x4b048, copy, 4, NULL))
-            return;
     }
     else if (!array_slot(&reference, array, location, &values))
         return;
-    uint32 sort[] = {values, length, 4, cfp_toc(&reference, 0x48c), US_TO_SYN68K(callback_context)};
-    if (!cfp_private(&reference, 0x4e960, sort, 5, NULL))
-        return;
-    if (mode == 3) {
-        uint32 copy[] = {storage, location, length, values};
-        if (!cfp_private(&reference, 0x4b1d8, copy, 4, NULL))
-            return;
-    }
+    if (mode != 3 || ROMlib_cfc_storage_transfer(&reference, storage, location, length, values, 0))
+        if (array_sort_range(values, length, comparator, context) && mode == 3)
+            ROMlib_cfc_storage_transfer(&reference, storage, location, length, values, 1);
     if (allocated) {
         uint32 release[] = {allocator, values};
         cfp_call("CFAllocatorDeallocate", release, 2, NULL);

@@ -361,6 +361,9 @@ class ValuesProbe:
             if not capacity:
                 for index in range(260):
                     self.mutate("CFArrayAppendValue", [array, index])
+                self.mutate("CFArraySortValues", [array, 0, 266, self.ptr(0x1F00), 0])
+                self.scalar("CFArrayGetFirstIndexOfValue", [array, 0, 1, 0], 0)
+                self.scalar("CFArrayGetFirstIndexOfValue", [array, 265, 1, 259], 265)
                 for index in range(145):
                     self.mutate("CFArrayRemoveValueAtIndex", [array, 0])
             self.release(array)

@@ -1,7 +1,7 @@
 /*+===================================================================
   File:      cfc_storage.c
 
-  Summary:   Native CFStorage cache, range copying and iteration; original balanced-node workers remain dependencies.
+  Summary:   Native CFStorage tree reads, range copying and iteration with saved node mutation workers.
 
   Classes:   None.
 
@@ -19,7 +19,7 @@
 
 static int storage_size(uint32 object, uint32* size)
 {
-    if (!cfp_get(object + 8, size))
+    if (!object || object > UINT32_MAX - 44 || !cfp_get(object + 8, size))
         return 0;
     if (!*size || *size > INT32_MAX)
         return cfp_failure("Native Carbon CFStorage requires a positive value size");
@@ -31,7 +31,61 @@ static int storage_invalidate(uint32 object)
     return cfp_write(object + 20, 0) && cfp_write(object + 12, 0) && cfp_write(object + 16, 0);
 }
 
-static uint32 storage_index(const ROMlib_carbon_reference* reference, uint32 object, uint32 index, uint32 output,
+/* Each branch has up to three child pointers. Lengths are in bytes, and
+   the cached range is local to the chosen leaf until descent finishes. */
+static int storage_find_leaf(const ROMlib_carbon_reference* reference, uint32 object, uint32 offset,
+                             uint32* start, uint32* length, uint32* result)
+{
+    uint32 node = object + 24;
+    *start = 0;
+    for (unsigned depth = 0; depth < 32; ++depth) {
+        uint32 span;
+        const Byte* leaf = ROMlib_carbon_guest_memory(node + 4, 1, 0);
+        if (!leaf || !cfp_get(node, &span))
+            return 0;
+        if (offset >= span)
+            return cfp_failure("Native Carbon CFStorage index is outside its node");
+        if (*leaf) {
+            uint32 capacity, values;
+            if (!cfp_get(node + 8, &capacity) || !cfp_get(node + 12, &values))
+                return 0;
+            if (capacity < span || !values) {
+                const uint32 arguments[] = {object, node, span, 0};
+                if (!cfp_private(reference, 0x49b4c, arguments, NELEM(arguments), NULL) ||
+                    !cfp_get(node + 12, &values))
+                    return 0;
+            }
+            if (!values || values > UINT32_MAX - offset)
+                return cfp_failure("Native Carbon CFStorage leaf could not supply its values");
+            *length = span;
+            *result = values + offset;
+            return 1;
+        }
+
+        uint32 child = 0;
+        for (unsigned i = 0; i < 3; ++i) {
+            uint32 candidate, size;
+            if (!cfp_get(node + 8 + i * 4, &candidate))
+                return 0;
+            if (!candidate)
+                break;
+            if (!cfp_get(candidate, &size))
+                return 0;
+            if (offset < size) {
+                child = candidate;
+                break;
+            }
+            offset -= size;
+            *start += size;
+        }
+        if (!child || child > UINT32_MAX - 20)
+            return cfp_failure("Native Carbon CFStorage branch has no matching child");
+        node = child;
+    }
+    return cfp_failure("Native Carbon CFStorage tree exceeds its depth limit");
+}
+
+uint32 ROMlib_cfc_storage_index(const ROMlib_carbon_reference* reference, uint32 object, uint32 index, uint32 output,
                             uint32* native_range)
 {
     uint32 start, count, size, bytes, result;
@@ -45,12 +99,10 @@ static uint32 storage_index(const ROMlib_carbon_reference* reference, uint32 obj
     else {
         if (!cfc_product(index, size, &bytes))
             return 0;
-        _Alignas(16) uint32 range[2] = {0, 0};
-        uint32 arguments[] = {object, object + 24, bytes, US_TO_SYN68K(range)};
-        if (!cfp_private(reference, 0x49ca0, arguments, 4, &result))
+        if (!storage_find_leaf(reference, object, bytes, &start, &count, &result))
             return 0;
-        start = CL(range[0]) / size;
-        count = CL(range[1]) / size;
+        start /= size;
+        count /= size;
         uint32 displacement;
         if (index < start || !cfc_product(index - start, size, &displacement) || !cfp_write(object + 12, start) ||
             !cfp_write(object + 16, count) || !cfp_write(object + 20, result - displacement))
@@ -106,7 +158,7 @@ uint32 ROMlib_cfc_CFStorageGetValueAtIndex(uint32 object, uint32 index, uint32 r
     ROMlib_carbon_reference reference;
     uint32 arguments[] = {object, index, range}, result = 0;
     if (cfp_reference("CFStorageGetValueAtIndex", 0x4ad4c, arguments, 3, &reference, &result))
-        result = storage_index(&reference, object, index, range, NULL);
+        result = ROMlib_cfc_storage_index(&reference, object, index, range, NULL);
     return result;
 }
 
@@ -177,28 +229,29 @@ void ROMlib_cfc_CFStorageDeleteValues(uint32 object, uint32 location, uint32 len
     storage_invalidate(object);
 }
 
-static void storage_transfer(const ROMlib_carbon_reference* reference, uint32 object, uint32 location, uint32 length,
+int ROMlib_cfc_storage_transfer(const ROMlib_carbon_reference* reference, uint32 object, uint32 location, uint32 length,
                              uint32 buffer, int replace)
 {
     uint32 size;
     if (!storage_size(object, &size))
-        return;
+        return 0;
     while ((int32)length > 0) {
         _Alignas(16) uint32 range[2] = {0, 0};
-        uint32 pointer = storage_index(reference, object, location, 0, range);
+        uint32 pointer = ROMlib_cfc_storage_index(reference, object, location, 0, range);
         uint32 start = range[0], count = range[1];
         if (!pointer || location < start || location - start >= count) {
             cfp_failure("Native Carbon CFStorage transfer made no progress");
-            return;
+            return 0;
         }
         uint32 chunk = MIN(length, count - (location - start)), bytes;
         if (!cfc_product(chunk, size, &bytes) ||
             !cfp_move(replace ? pointer : buffer, replace ? buffer : pointer, bytes))
-            return;
+            return 0;
         buffer += bytes;
         location += chunk;
         length -= chunk;
     }
+    return 1;
 }
 
 void ROMlib_cfc_CFStorageGetValues(uint32 object, uint32 location, uint32 length, uint32 output)
@@ -206,7 +259,7 @@ void ROMlib_cfc_CFStorageGetValues(uint32 object, uint32 location, uint32 length
     ROMlib_carbon_reference reference;
     uint32 arguments[] = {object, location, length, output}, ignored = 0;
     if (cfp_reference("CFStorageGetValues", 0x4b048, arguments, 4, &reference, &ignored))
-        storage_transfer(&reference, object, location, length, output, 0);
+        ROMlib_cfc_storage_transfer(&reference, object, location, length, output, 0);
 }
 
 void ROMlib_cfc_CFStorageReplaceValues(uint32 object, uint32 location, uint32 length, uint32 input)
@@ -214,7 +267,7 @@ void ROMlib_cfc_CFStorageReplaceValues(uint32 object, uint32 location, uint32 le
     ROMlib_carbon_reference reference;
     uint32 arguments[] = {object, location, length, input}, ignored = 0;
     if (cfp_reference("CFStorageReplaceValues", 0x4b1d8, arguments, 4, &reference, &ignored))
-        storage_transfer(&reference, object, location, length, input, 1);
+        ROMlib_cfc_storage_transfer(&reference, object, location, length, input, 1);
 }
 
 void ROMlib_cfc_CFStorageApplyFunction(uint32 object, uint32 location, uint32 length, uint32 procedure, uint32 context)
@@ -226,7 +279,7 @@ void ROMlib_cfc_CFStorageApplyFunction(uint32 object, uint32 location, uint32 le
         return;
     while ((int32)length > 0) {
         _Alignas(16) uint32 range[2] = {0, 0};
-        uint32 pointer = storage_index(&reference, object, location, 0, range);
+        uint32 pointer = ROMlib_cfc_storage_index(&reference, object, location, 0, range);
         uint32 start = range[0], count = range[1];
         if (!pointer || location < start || location - start >= count) {
             cfp_failure("Native Carbon CFStorage iteration made no progress");

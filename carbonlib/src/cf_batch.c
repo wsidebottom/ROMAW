@@ -35,12 +35,46 @@ int cfp_reference(const char* name, uint32 offset, const uint32* arguments, unsi
     return 0;
 }
 
+static int cfp_try_scalar_query(const ROMlib_carbon_reference* reference, uint32 object, uint32* result)
+{
+    if (!object || object > UINT32_MAX - 24 || reference->code_size != 0x5dee0 || reference->toc_offset ||
+        !reference->toc || reference->toc_size != 0x72a8)
+        return 0;
+
+    unsigned field;
+    switch (reference->code_offset) {
+    case 0x1bd6c: /* CFArrayGetCount */
+    case 0x1e590: /* CFDataGetLength */
+        field = 8;
+        break;
+    case 0x1e598: /* CFDataGetBytePtr */
+    case 0x1e5a0: /* CFDataGetMutableBytePtr */
+        field = 20;
+        break;
+    case 0x53394: /* CFGetTypeID */
+        field = 4;
+        break;
+    default:
+        return 0;
+    }
+    const void* memory = ROMlib_carbon_try_guest_memory(object + field, 4, 0);
+    if (!memory)
+        return 0;
+    uint32 value;
+    memcpy(&value, memory, sizeof value);
+    value = CL(value);
+    *result = field == 4 ? (value >> 8) & 0xff : value;
+    return 1;
+}
+
 int cfp_call(const char* name, const uint32* arguments, unsigned count, uint32* result)
 {
     ROMlib_carbon_reference reference;
     if (!ROMlib_carbon_reference_function("CoreFoundationLib", name, &reference))
         return 0;
     if (count == 1 && arguments) {
+        if (result && cfp_try_scalar_query(&reference, arguments[0], result))
+            return 1;
         const int retain = !strcmp(name, "CFRetain");
         if ((retain || (!result && !strcmp(name, "CFRelease"))) &&
             ROMlib_carbon_cf_try_inline_reference(&reference, retain, arguments[0])) {
@@ -48,6 +82,11 @@ int cfp_call(const char* name, const uint32* arguments, unsigned count, uint32* 
                 *result = arguments[0];
             return 1;
         }
+    }
+    else if (arguments) {
+        const int allocated = ROMlib_carbon_cf_try_system_allocation(&reference, arguments, count, result);
+        if (allocated)
+            return allocated > 0;
     }
     return ROMlib_carbon_invoke_callback(reference.function, arguments, count, result);
 }

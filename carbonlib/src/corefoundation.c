@@ -97,10 +97,11 @@ static int cf_heap_call(const ROMlib_carbon_reference* reference, unsigned slot,
 
 /* System allocator workers in 1.4 share this tagged layout with pointers
    handed to saved PPC functions. The Memory Manager still owns both heaps. */
-static void* cf_system_allocate(const ROMlib_carbon_reference* reference, LONGINT size)
+static int cf_system_allocate_checked(const ROMlib_carbon_reference* reference, LONGINT size, void** allocation)
 {
+    *allocation = NULL;
     if (size <= 0 || size > INT32_MAX - 4)
-        return NULL;
+        return 1;
     const uint32 extent = size + 4;
     uint32 base = 0, tag = cf_heap_ptr_tag;
     if (extent < 32768) {
@@ -108,29 +109,39 @@ static void* cf_system_allocate(const ROMlib_carbon_reference* reference, LONGIN
         uint32 previous;
         if (!cf_heap_call(reference, cf_heap_get_zone, NULL, 0, &previous) ||
             !cf_heap_call(reference, cf_heap_set_zone, &zone, 1, NULL))
-            return NULL;
+            return 0;
         const int allocated = cf_heap_call(reference, cf_heap_new_ptr, &extent, 1, &base);
         if (!cf_heap_call(reference, cf_heap_set_zone, &previous, 1, NULL) || !allocated)
-            return NULL;
+            return 0;
     }
     if (!base) {
         _Alignas(8) OSErr error = noErr;
         const uint32 arguments[] = {extent, US_TO_SYN68K(&error)};
         uint32 handle;
-        if (!cf_heap_call(reference, cf_heap_temp_new_handle, arguments, 2, &handle) || !handle ||
-            !cf_heap_call(reference, cf_heap_lock_handle, &handle, 1, NULL))
-            return NULL;
+        if (!cf_heap_call(reference, cf_heap_temp_new_handle, arguments, 2, &handle))
+            return 0;
+        if (!handle)
+            return 1;
+        if (!cf_heap_call(reference, cf_heap_lock_handle, &handle, 1, NULL))
+            return 0;
         const void* master = ROMlib_carbon_guest_memory(handle, 4, 0);
         if (!master)
-            return NULL;
+            return 0;
         base = cf_word(master, 0);
         tag = cf_heap_handle_tag;
     }
     void* block = base ? ROMlib_carbon_guest_memory(base, extent, 1) : NULL;
     if (!block)
-        return NULL;
+        return 0;
     cf_store_word(block, 0, tag);
-    return (Byte*)block + 4;
+    *allocation = (Byte*)block + 4;
+    return 1;
+}
+
+static void* cf_system_allocate(const ROMlib_carbon_reference* reference, LONGINT size)
+{
+    void* allocation;
+    return cf_system_allocate_checked(reference, size, &allocation) ? allocation : NULL;
 }
 
 static int cf_system_block(const void* pointer, uint32* base, uint32* tag)
@@ -155,6 +166,37 @@ static int cf_system_dispose(const ROMlib_carbon_reference* reference, uint32 ba
                cf_heap_call(reference, cf_heap_dispose_handle, &handle, 1, NULL);
     }
     return 1;
+}
+
+/* Report an unhandled allocator separately from a failure after dispatch.
+   In particular, a null result from a system allocation must not retry. */
+int ROMlib_carbon_cf_try_system_allocation(const ROMlib_carbon_reference* reference, const uint32* args,
+                                           unsigned count, uint32* result)
+{
+    const int allocate = count == 3 && cf_reference_is_14(reference, 0x1752c);
+    const int deallocate = count == 2 && !result && cf_reference_is_14(reference, 0x17694);
+    if ((!allocate && !deallocate) || !args[0])
+        return 0;
+
+    const void* allocator = ROMlib_carbon_try_guest_memory(args[0], 48, 0);
+    ROMlib_carbon_reference system;
+    if (!allocator || !cf_system_callback(allocator, cf_word(allocator, allocate ? 32 : 40),
+                                          allocate ? 0x125c : 0x126c, allocate ? 0x16ee4 : 0x16fcc, &system))
+        return 0;
+    if (allocate) {
+        void* pointer;
+        if (!cf_system_allocate_checked(&system, (LONGINT)args[1], &pointer))
+            return -1;
+        if (result)
+            *result = US_TO_SYN68K_CHECK0(pointer);
+        return 1;
+    }
+    if (!args[1])
+        return 1;
+    const void* header = args[1] >= 4 ? ROMlib_carbon_try_guest_memory(args[1] - 4, 4, 0) : NULL;
+    if (!header)
+        return 0;
+    return cf_system_dispose(&system, args[1] - 4, cf_word(header, 0)) ? 1 : -1;
 }
 
 static void* cf_system_reallocate(const ROMlib_carbon_reference* reference, void* pointer, LONGINT size)
