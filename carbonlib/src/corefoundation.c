@@ -470,6 +470,27 @@ static int cf_overflow(const void* toc, const void* object, const char* operatio
 /* The 1.4 retain/release lock helpers at 0x1a98c/0x1a990 are no-ops.
    Header counts are the low 15 bits of the upper halfword, plus one;
    bit 31 selects the real dictionary's additional groups of 32768. */
+/* The 1.4 retain/release lock wrappers are empty. Handles whose inline
+   count crosses the overflow boundary still need the shared dictionary. */
+static int cf_adjust_inline_count(void* object, int retain)
+{
+    const uint32 info = cf_word(object, 4);
+    const uint32 count = info >> 16;
+    if ((retain && !((count + 1) & 0x7fff)) || (!retain && (!count || count == 0x8000)))
+        return 0;
+    const uint32 updated = retain ? count + 1 : count - 1;
+    cf_store_word(object, 4, (updated << 16) | (info & 0xffff));
+    return 1;
+}
+
+int ROMlib_carbon_cf_try_inline_reference(const ROMlib_carbon_reference* reference, int retain, uint32 address)
+{
+    if (!address || !cf_reference_is_14(reference, retain ? 0x533e4 : 0x53488))
+        return 0;
+    void* object = ROMlib_carbon_try_guest_memory(address, 8, 1);
+    return object && cf_adjust_inline_count(object, retain);
+}
+
 void* ROMlib_carbon_cf_retain(void* object)
 {
     if (!object)
@@ -483,14 +504,12 @@ void* ROMlib_carbon_cf_retain(void* object)
         return ROMlib_carbon_invoke_callback(reference.function, &argument, 1, &result) ? SYN68K_TO_US_CHECK0(result)
                                                                                         : NULL;
     }
-    uint32 count = (cf_word(object, 4) >> 16) + 1;
-    if (!(count & 0x7fff)) {
-        if (!cf_overflow(reference.toc, object, "CFDictionaryGetValue", 0, &result) ||
-            !cf_overflow(reference.toc, object, "CFDictionarySetValue", result + 1, NULL))
-            return NULL;
-        count = 0x8000;
-    }
-    cf_store_word(object, 4, (count << 16) | (cf_word(object, 4) & 0xffff));
+    if (cf_adjust_inline_count(object, 1))
+        return object;
+    if (!cf_overflow(reference.toc, object, "CFDictionaryGetValue", 0, &result) ||
+        !cf_overflow(reference.toc, object, "CFDictionarySetValue", result + 1, NULL))
+        return NULL;
+    cf_store_word(object, 4, 0x80000000 | (cf_word(object, 4) & 0xffff));
     return object;
 }
 
@@ -566,25 +585,22 @@ void ROMlib_carbon_cf_release(void* object)
         ROMlib_carbon_invoke_callback(reference.function, &argument, 1, NULL);
         return;
     }
-    uint32 count = cf_word(object, 4) >> 16;
-    if (count) {
-        if (count == 0x8000) {
-            uint32 high;
-            if (!cf_overflow(reference.toc, object, "CFDictionaryGetValue", 0, &high))
+    if (cf_adjust_inline_count(object, 0))
+        return;
+    if (cf_word(object, 4) >> 16) {
+        uint32 high, count;
+        if (!cf_overflow(reference.toc, object, "CFDictionaryGetValue", 0, &high))
+            return;
+        if (high == 1) {
+            if (!cf_overflow(reference.toc, object, "CFDictionaryRemoveValue", 0, NULL))
                 return;
-            if (high == 1) {
-                if (!cf_overflow(reference.toc, object, "CFDictionaryRemoveValue", 0, NULL))
-                    return;
-                count = 0x7fff;
-            }
-            else {
-                if (!cf_overflow(reference.toc, object, "CFDictionarySetValue", high - 1, NULL))
-                    return;
-                count = 0xffff;
-            }
+            count = 0x7fff;
         }
-        else
-            --count;
+        else {
+            if (!cf_overflow(reference.toc, object, "CFDictionarySetValue", high - 1, NULL))
+                return;
+            count = 0xffff;
+        }
         cf_store_word(object, 4, (count << 16) | (cf_word(object, 4) & 0xffff));
         return;
     }

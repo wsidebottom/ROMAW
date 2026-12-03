@@ -193,6 +193,15 @@ def event_sections(probe):
                 check_word(scratch + 28, index + 1, "saved lookup can read every entry after a native rotation")
             probe.call("ReleaseEvent", [event], side=1)
 
+        large_data = probe.far_raw(b"POOL" + bytes(4092))
+        create(scratch)
+        event = probe.slot(scratch)
+        require("SetEventParameter", [event, name, kind, 4096, large_data])
+        check_parameter(event, b"POOL", 4096, 1)
+        require("SetEventParameter", [event, name, kind, 5, probe.ptr(data)], side=1)
+        check_parameter(event, b"ABCDE", 5, 0)
+        probe.call("ReleaseEvent", [event])
+
         require("CreateEvent", [0, event_class, 1, 0, 0, 0x100, probe.ptr(scratch)], -50)
         check_word(scratch, 0, "invalid attributes clear output")
         require("SetEventParameter", [0, name, kind, 0, 0], -50)

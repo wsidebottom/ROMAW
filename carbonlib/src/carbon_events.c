@@ -65,6 +65,23 @@ static int global_word(const ROMlib_carbon_reference* ref, int field, uint32_t* 
     return toc_pointer(ref, field, &address) && cfp_get(address, value);
 }
 
+static int event_pool_allocate(const ROMlib_carbon_reference* ref, uint32_t size, uint32_t* address);
+static int event_pool_free(const ROMlib_carbon_reference* ref, uint32_t address);
+
+static int event_pool_allocate_callback(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    uint32_t address;
+    return ROMlib_carbon_reference_function("CarbonLib", "CreateEvent", &ref) &&
+           event_pool_allocate(&ref, call->words[0], &address) && result_word(call, address);
+}
+
+static int event_pool_free_callback(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    return ROMlib_carbon_reference_function("CarbonLib", "CreateEvent", &ref) && event_pool_free(&ref, call->words[0]);
+}
+
 /* CarbonLib 1.4 keeps a CFAllocatorRef and classic callback descriptors
    in this fragment's TOC. Share them with saved event objects. */
 static int event_allocator(const ROMlib_carbon_reference* ref, uint32_t* allocator)
@@ -74,8 +91,11 @@ static int event_allocator(const ROMlib_carbon_reference* ref, uint32_t* allocat
         return 0;
     if (*allocator)
         return 1;
-    if (!global_word(ref, -0x2e40, &parent) || !toc_pointer(ref, -0xccc, &allocate) ||
-        !toc_pointer(ref, -0xcc8, &deallocate))
+    if (!global_word(ref, -0x2e40, &parent))
+        return 0;
+    if ((!ROMlib_carbon_native_ppc_callback("CarbonEventPoolAllocate", event_pool_allocate_callback, &allocate) ||
+         !ROMlib_carbon_native_ppc_callback("CarbonEventPoolFree", event_pool_free_callback, &deallocate)) &&
+        (!toc_pointer(ref, -0xccc, &allocate) || !toc_pointer(ref, -0xcc8, &deallocate)))
         return 0;
     _Alignas(64) uint32_t context[9] = {0};
     context[5] = CL(allocate);
@@ -98,6 +118,138 @@ static int event_pool_free(const ROMlib_carbon_reference* ref, uint32_t address)
            (span || cfp_private(ref, 0xb21a8, &header, 1, NULL));
 }
 
+struct event_pool {
+    uint32_t chunks_slot, cache_slot, cache_end_slot;
+};
+
+static int event_pool_standalone(const ROMlib_carbon_reference* ref, uint32_t size, uint32_t* address)
+{
+    uint32_t block;
+    if (!cfp_private(ref, 0xb2178, &size, 1, &block))
+        return 0;
+    if (block && (block > UINT32_MAX - 4 || !cfp_write(block, 0)))
+        return 0;
+    *address = block ? block + 4 : 0;
+    return 1;
+}
+
+/* A pool chunk has two words (next chunk and byte size), followed by
+   signed block spans that include their own four-byte headers. */
+static int event_pool_take(const struct event_pool* pool, uint32_t block, uint32_t end, uint32_t size,
+                           uint32_t* next, uint32_t* address)
+{
+    uint32_t header;
+    if (end < block || end - block < 4 || !cfp_get(block, &header))
+        return cfp_failure("Invalid Carbon event pool block");
+    const uint32_t span = (int32_t)header < 0 ? 0u - header : header;
+    if (!span) {
+        *next = end;
+        return 1;
+    }
+    if ((span & 3) || span > end - block)
+        return cfp_failure("Invalid Carbon event pool span");
+    *next = block + span;
+    if ((int32_t)header < 0)
+        return 1;
+    if (!cfp_write(pool->cache_slot, 0))
+        return 0;
+
+    /* Merge adjacent free spans before deciding whether to split. The saved
+       implementation places a split allocation at the high end. */
+    while (*next < end) {
+        uint32_t adjacent;
+        if (end - *next < 4 || !cfp_get(*next, &adjacent))
+            return cfp_failure("Invalid Carbon event pool boundary");
+        if ((int32_t)adjacent <= 0)
+            break;
+        if ((adjacent & 3) || adjacent > end - *next)
+            return cfp_failure("Invalid Carbon event pool span");
+        *next += adjacent;
+    }
+    const uint32_t available = *next - block;
+    if (available < size)
+        return available == span || cfp_write(block, available);
+    if (available - size >= 8) {
+        const uint32_t remaining = available - size;
+        const uint32_t allocated = block + remaining;
+        if (!cfp_write(block, remaining) || !cfp_write(allocated, 0u - size) ||
+            !cfp_write(pool->cache_end_slot, end) || !cfp_write(pool->cache_slot, block))
+            return 0;
+        *address = allocated + 4;
+        return 1;
+    }
+    if (!cfp_write(block, 0u - available))
+        return 0;
+    *address = block + 4;
+    return 1;
+}
+
+static int event_pool_allocate(const ROMlib_carbon_reference* ref, uint32_t size, uint32_t* address)
+{
+    *address = 0;
+    if (size >= 0x7ffffff1)
+        return 1;
+    const uint32_t required = ((size + 3) & ~3u) + 4;
+    uint32_t threshold;
+    if (!global_word(ref, -0xce4, &threshold))
+        return 0;
+    if (required >= threshold)
+        return event_pool_standalone(ref, required, address);
+
+    struct event_pool pool;
+    uint32_t cached, span, end, next;
+    if (!toc_pointer(ref, -0xcd8, &pool.chunks_slot) || !toc_pointer(ref, -0xcd4, &pool.cache_slot) ||
+        !toc_pointer(ref, -0xcdc, &pool.cache_end_slot) || !cfp_get(pool.cache_slot, &cached))
+        return 0;
+    if (cached) {
+        if (!cfp_get(cached, &span))
+            return 0;
+        if ((int32_t)span >= (int32_t)required) {
+            if (!cfp_get(pool.cache_end_slot, &end) || !event_pool_take(&pool, cached, end, required, &next, address))
+                return 0;
+            if (*address)
+                return 1;
+        }
+    }
+
+    uint32_t head, chunk;
+    if (!cfp_get(pool.chunks_slot, &head))
+        return 0;
+    chunk = head;
+    uint32_t slow = head;
+    bool advance_slow = false;
+    while (chunk) {
+        if (chunk > UINT32_MAX - 8 || !cfp_get(chunk + 4, &span) || span < 8 || span > UINT32_MAX - chunk)
+            return cfp_failure("Invalid Carbon event pool chunk");
+        end = chunk + span;
+        for (uint32_t block = chunk + 8; block < end; block = next) {
+            if (!event_pool_take(&pool, block, end, required, &next, address))
+                return 0;
+            if (*address)
+                return 1;
+        }
+        if (!cfp_get(chunk, &chunk) || (advance_slow && !cfp_get(slow, &slow)))
+            return 0;
+        advance_slow = !advance_slow;
+        if (chunk && chunk == slow)
+            return cfp_failure("Cyclic Carbon event pool chunk list");
+    }
+
+    uint32_t chunk_size;
+    if (!global_word(ref, -0xce0, &chunk_size))
+        return 0;
+    if (chunk_size < required + 8 || chunk_size > INT32_MAX)
+        return event_pool_standalone(ref, required, address);
+    if (!cfp_private(ref, 0xb2178, &chunk_size, 1, &chunk))
+        return 0;
+    if (!chunk)
+        return event_pool_standalone(ref, required, address);
+    if (chunk > UINT32_MAX - chunk_size || !cfp_write(chunk, head) || !cfp_write(chunk + 4, chunk_size) ||
+        !cfp_write(chunk + 8, chunk_size - 8) || !cfp_write(pool.chunks_slot, chunk))
+        return cfp_failure("Invalid Carbon event pool allocation");
+    return event_pool_take(&pool, chunk + 8, chunk + chunk_size, required, &next, address);
+}
+
 static int toc_float(const ROMlib_carbon_reference* ref, int slot, uint32_t offset, float* value)
 {
     uint32_t address, bits;
@@ -109,10 +261,16 @@ static int toc_float(const ROMlib_carbon_reference* ref, int slot, uint32_t offs
 
 static int event_key(const ROMlib_carbon_reference* ref, uint32_t* key)
 {
-    uint32_t initialized;
-    if (!global_word(ref, -0xf74, &initialized))
+    uint32_t initialized, initialized_slot, key_slot, ticks;
+    if (!toc_pointer(ref, -0xf74, &initialized_slot) || !cfp_get(initialized_slot, &initialized) ||
+        !toc_pointer(ref, -0xf70, &key_slot))
         return 0;
-    return initialized ? global_word(ref, -0xf70, key) : cfp_private(ref, 0x3381c, NULL, 0, key);
+    if (initialized)
+        return cfp_get(key_slot, key);
+    if (!cfp_private(ref, 0xb10f8, NULL, 0, &ticks))
+        return 0;
+    *key = (ticks ^ 0x766f6173u) | 1;
+    return cfp_write(key_slot, *key) && cfp_write(initialized_slot, 1);
 }
 
 static int unmask_event(const ROMlib_carbon_reference* ref, uint32_t event, uint32_t* object, uint32_t* key)
@@ -174,12 +332,40 @@ static int read_event_clock(const ROMlib_carbon_reference* ref, uint64_t* bits)
     return 1;
 }
 
-static int allocate_event(uint32_t allocator, uint32_t* object)
+/* The saved allocator may already exist before a native event API runs.
+   Check both live callbacks before using its pool directly. */
+static int event_uses_saved_pool(const ROMlib_carbon_reference* ref, uint32_t allocator)
+{
+    uint32_t saved, allocate, deallocate;
+    if (!allocator || !global_word(ref, -0xcd0, &saved) || allocator != saved ||
+        !toc_pointer(ref, -0xccc, &allocate) || !toc_pointer(ref, -0xcc8, &deallocate))
+        return 0;
+    const Byte* object = ROMlib_carbon_try_guest_memory(allocator, 48, 0);
+    return object && load_word(object, 32) == allocate && load_word(object, 40) == deallocate;
+}
+
+static int event_allocate_storage(const ROMlib_carbon_reference* ref, uint32_t allocator, uint32_t size,
+                                  uint32_t* address)
+{
+    if (event_uses_saved_pool(ref, allocator))
+        return event_pool_allocate(ref, size, address);
+    const uint32_t arguments[] = {allocator, size, 0};
+    return cfp_call("CFAllocatorAllocate", arguments, NELEM(arguments), address);
+}
+
+static int event_free_storage(const ROMlib_carbon_reference* ref, uint32_t allocator, uint32_t address)
+{
+    if (event_uses_saved_pool(ref, allocator))
+        return event_pool_free(ref, address);
+    const uint32_t arguments[] = {allocator, address};
+    return cfp_call("CFAllocatorDeallocate", arguments, NELEM(arguments), NULL);
+}
+
+static int allocate_event(const ROMlib_carbon_reference* ref, uint32_t allocator, uint32_t* object)
 {
     if (!cfp_call("CFRetain", &allocator, 1, NULL))
         return 0;
-    const uint32_t arguments[] = {allocator, event_size, 0};
-    if (!cfp_call("CFAllocatorAllocate", arguments, 3, object))
+    if (!event_allocate_storage(ref, allocator, event_size, object))
         return 0;
     return *object || cfp_call("CFRelease", &allocator, 1, NULL);
 }
@@ -211,7 +397,7 @@ static int parameter_find(uint32_t node, uint32_t name, uint32_t* found)
     return 1;
 }
 
-static int parameter_dispose(uint32_t allocator, uint32_t slot, unsigned depth)
+static int parameter_dispose(const ROMlib_carbon_reference* ref, uint32_t allocator, uint32_t slot, unsigned depth)
 {
     uint32_t node;
     if (!cfp_get(slot, &node))
@@ -220,14 +406,14 @@ static int parameter_dispose(uint32_t allocator, uint32_t slot, unsigned depth)
         return 1;
     if (depth == parameter_tree_limit)
         return ROMlib_carbon_report_failure("Carbon event parameter tree exceeds its depth limit");
-    const uint32_t arguments[] = {allocator, node};
-    return parameter_dispose(allocator, node, depth + 1) &&
-           parameter_dispose(allocator, node + 4, depth + 1) &&
-           cfp_call("CFAllocatorDeallocate", arguments, NELEM(arguments), NULL) &&
+    return parameter_dispose(ref, allocator, node, depth + 1) &&
+           parameter_dispose(ref, allocator, node + 4, depth + 1) &&
+           event_free_storage(ref, allocator, node) &&
            cfp_write(slot, 0);
 }
 
-static int parameter_copy(uint32_t allocator, uint32_t source, uint32_t slot, unsigned depth, uint32_t* status)
+static int parameter_copy(const ROMlib_carbon_reference* ref, uint32_t allocator, uint32_t source, uint32_t slot,
+                          unsigned depth, uint32_t* status)
 {
     if (!source)
         return 1;
@@ -246,9 +432,8 @@ static int parameter_copy(uint32_t allocator, uint32_t source, uint32_t slot, un
 
     Byte metadata[parameter_data - parameter_balance];
     memcpy(metadata, header + parameter_balance, sizeof metadata);
-    const uint32_t arguments[] = {allocator, size + parameter_data, 0};
     uint32_t address;
-    if (!cfp_call("CFAllocatorAllocate", arguments, NELEM(arguments), &address))
+    if (!event_allocate_storage(ref, allocator, size + parameter_data, &address))
         return 0;
     if (!address) {
         *status = memFullErr;
@@ -261,16 +446,15 @@ static int parameter_copy(uint32_t allocator, uint32_t source, uint32_t slot, un
     memcpy(destination + parameter_balance, metadata, sizeof metadata);
     if (!cfp_write(slot, address) || (size && !cfp_move(address + parameter_data, source + parameter_data, size)))
         return 0;
-    return parameter_copy(allocator, left, address, depth + 1, status) &&
-           (*status || parameter_copy(allocator, right, address + 4, depth + 1, status));
+    return parameter_copy(ref, allocator, left, address, depth + 1, status) &&
+           (*status || parameter_copy(ref, allocator, right, address + 4, depth + 1, status));
 }
 
-static int dispose_event(uint32_t address, Byte* object)
+static int dispose_event(const ROMlib_carbon_reference* ref, uint32_t address, Byte* object)
 {
     const uint32_t allocator = load_word(object, event_allocator_field);
-    const uint32_t storage[] = {allocator, address};
-    return parameter_dispose(allocator, address + event_parameters_field, 0) &&
-           cfp_call("CFAllocatorDeallocate", storage, 2, NULL) && cfp_call("CFRelease", &allocator, 1, NULL);
+    return parameter_dispose(ref, allocator, address + event_parameters_field, 0) &&
+           event_free_storage(ref, allocator, address) && cfp_call("CFRelease", &allocator, 1, NULL);
 }
 
 static int create_event(const ROMlib_carbon_reference* ref, ROMlib_carbon_ppc_frame* call)
@@ -290,7 +474,7 @@ static int create_event(const ROMlib_carbon_reference* ref, ROMlib_carbon_ppc_fr
         (!allocator && !event_allocator(ref, &allocator)))
         return 0;
     uint32_t address;
-    if (!allocate_event(allocator, &address))
+    if (!allocate_event(ref, allocator, &address))
         return 0;
     if (!address)
         return result_word(call, memFullErr);
@@ -308,7 +492,7 @@ static int create_event(const ROMlib_carbon_reference* ref, ROMlib_carbon_ppc_fr
     return cfp_write(output, address ^ key) && result_word(call, noErr);
 }
 
-static int copy_event(uint32_t key, const Byte* source,
+static int copy_event(const ROMlib_carbon_reference* ref, uint32_t key, const Byte* source,
                       ROMlib_carbon_ppc_frame* call)
 {
     /* A custom allocator may run guest callbacks. Snapshot the source before
@@ -317,7 +501,7 @@ static int copy_event(uint32_t key, const Byte* source,
     memcpy(snapshot, source, sizeof snapshot);
     const uint32_t allocator = load_word(snapshot, event_allocator_field);
     uint32_t address;
-    if (!allocate_event(allocator, &address))
+    if (!allocate_event(ref, allocator, &address))
         return 0;
     if (!address)
         return result_word(call, 0);
@@ -332,11 +516,11 @@ static int copy_event(uint32_t key, const Byte* source,
     store_word(destination, event_allocator_field, allocator);
 
     uint32_t status = noErr;
-    if (!parameter_copy(allocator, load_word(snapshot, event_parameters_field), address + event_parameters_field,
+    if (!parameter_copy(ref, allocator, load_word(snapshot, event_parameters_field), address + event_parameters_field,
                         0, &status))
         return 0;
     if (status)
-        return dispose_event(address, destination) && result_word(call, 0);
+        return dispose_event(ref, address, destination) && result_word(call, 0);
     return result_word(call, address ^ key);
 }
 
@@ -359,7 +543,7 @@ static int event_lifetime(const ROMlib_carbon_reference* ref, uint32_t address, 
     else if (owners) {
         store_word(object, event_retains_field, owners - 1);
         if (owners == 1)
-            return dispose_event(address, object);
+            return dispose_event(ref, address, object);
     }
     ROMlib_carbon_compare_and_swap(1, 0, lock);
     if (retaining && (!owners || owners == UINT32_MAX))
@@ -458,7 +642,7 @@ static int parameter_install(uint32_t slot, uint32_t name, uint32_t address,
     return 1;
 }
 
-static int set_parameter(uint32_t address, const Byte* object,
+static int set_parameter(const ROMlib_carbon_reference* ref, uint32_t address, const Byte* object,
                          ROMlib_carbon_ppc_frame* call)
 {
     const uint32_t data = call->words[4], size = call->words[3], name = call->words[1];
@@ -469,9 +653,8 @@ static int set_parameter(uint32_t address, const Byte* object,
     if (size && !ROMlib_carbon_guest_memory(data, size, 0))
         return 0;
     const uint32_t allocator = load_word(object, event_allocator_field);
-    const uint32_t arguments[] = {allocator, size + parameter_data, 0};
     uint32_t node;
-    if (!cfp_call("CFAllocatorAllocate", arguments, NELEM(arguments), &node))
+    if (!event_allocate_storage(ref, allocator, size + parameter_data, &node))
         return 0;
     if (!node)
         return result_word(call, memFullErr);
@@ -490,9 +673,7 @@ static int set_parameter(uint32_t address, const Byte* object,
     int grew = 0;
     if (!parameter_install(address + event_parameters_field, name, node, 0, &replaced, &grew))
         return 0;
-    const uint32_t release[] = {allocator, replaced};
-    return (!replaced || cfp_call("CFAllocatorDeallocate", release, NELEM(release), NULL)) &&
-           result_word(call, noErr);
+    return (!replaced || event_free_storage(ref, allocator, replaced)) && result_word(call, noErr);
 }
 
 static int get_parameter(const ROMlib_carbon_reference* ref, const Byte* object, ROMlib_carbon_ppc_frame* call)
@@ -556,7 +737,7 @@ static int event_record_access(const ROMlib_carbon_reference* ref, enum carbon_e
         return 0;
     switch (operation) {
     case event_copy:
-        return copy_event(key, object, call);
+        return copy_event(ref, key, object, call);
     case event_read_word:
         return result_word(call, load_word(object, field));
     case event_read_time:
@@ -569,7 +750,7 @@ static int event_record_access(const ROMlib_carbon_reference* ref, enum carbon_e
     case event_release:
         return event_lifetime(ref, address, object, call, operation == event_retain);
     case event_set_parameter:
-        return set_parameter(address, object, call);
+        return set_parameter(ref, address, object, call);
     case event_get_parameter:
         return get_parameter(ref, object, call);
     default:
@@ -1472,7 +1653,7 @@ static int queue_iterator_open(const ROMlib_carbon_reference* ref, uint32_t opaq
         return 0;
     if (!queue)
         return 1;
-    if (!cfp_private(ref, 0x49238, &size, 1, &address))
+    if (!event_pool_allocate(ref, size, &address))
         return 0;
     if (!address)
         return 1;
@@ -3628,12 +3809,12 @@ static int toolbox_class_registration(const ROMlib_carbon_reference* ref, ROMlib
 
     const uint32_t entry_size = 36, event_size = (uint32_t)size;
     uint32_t event_copy = 0, name = 0;
-    if (!cfp_private(ref, 0x49238, &entry_size, 1, &entry))
+    if (!event_pool_allocate(ref, entry_size, &entry))
         return 0;
     if (!entry)
         return result_word(call, memFullErr);
     const uint32_t copy_name[] = {allocator, key};
-    int ok = cfp_private(ref, 0x49238, &event_size, 1, &event_copy);
+    int ok = event_pool_allocate(ref, event_size, &event_copy);
     if (ok && event_copy)
         ok = cfp_private(ref, 0xb6690, copy_name, NELEM(copy_name), &name);
     if (!ok || !event_copy || !name) {

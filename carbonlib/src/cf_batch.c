@@ -38,8 +38,18 @@ int cfp_reference(const char* name, uint32 offset, const uint32* arguments, unsi
 int cfp_call(const char* name, const uint32* arguments, unsigned count, uint32* result)
 {
     ROMlib_carbon_reference reference;
-    return ROMlib_carbon_reference_function("CoreFoundationLib", name, &reference) &&
-           ROMlib_carbon_invoke_callback(reference.function, arguments, count, result);
+    if (!ROMlib_carbon_reference_function("CoreFoundationLib", name, &reference))
+        return 0;
+    if (count == 1 && arguments) {
+        const int retain = !strcmp(name, "CFRetain");
+        if ((retain || (!result && !strcmp(name, "CFRelease"))) &&
+            ROMlib_carbon_cf_try_inline_reference(&reference, retain, arguments[0])) {
+            if (result)
+                *result = arguments[0];
+            return 1;
+        }
+    }
+    return ROMlib_carbon_invoke_callback(reference.function, arguments, count, result);
 }
 
 int cfp_private(const ROMlib_carbon_reference* reference, uint32 offset, const uint32* arguments, unsigned count,

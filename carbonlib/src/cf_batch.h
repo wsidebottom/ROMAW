@@ -26,6 +26,7 @@
 
 int cfp_reference(const char* name, uint32 offset, const uint32* arguments, unsigned count,
                   ROMlib_carbon_reference* reference, uint32* result);
+int ROMlib_carbon_cf_try_inline_reference(const ROMlib_carbon_reference* reference, int retain, uint32 address);
 int cfp_call(const char* name, const uint32* arguments, unsigned count, uint32* result);
 int cfp_private(const ROMlib_carbon_reference* reference, uint32 offset, const uint32* arguments, unsigned count,
                 uint32* result);
