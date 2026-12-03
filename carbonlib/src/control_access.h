@@ -278,6 +278,24 @@ static int carbon_control_icon_transform(ROMlib_carbon_ppc_frame* call)
                                                            (Byte*)&transform, NULL, ROMLIB_CONTROL_WRITE));
 }
 
+static int set_control_title(const ROMlib_carbon_reference* ref, uint32_t control, uint32_t string, uint32_t* status)
+{
+    _Alignas(256) Str255 title = {0};
+    uint32_t encoding;
+    if (!cfp_encode_pascal(ref, string, title, &encoding))
+        return 0;
+    if (encoding == UINT32_MAX) {
+        void* object = string ? ROMlib_carbon_guest_memory(string, 1, 0) : NULL;
+        if (!object || !ROMlib_carbon_cf_string_pascal(object, title, sizeof title, ROMlib_cfstring_system_encoding())) {
+            *status = -4960;
+            return 1;
+        }
+    }
+    const uint32_t args[] = {control, US_TO_SYN68K(title)};
+    *status = noErr;
+    return cfp_import(ref, 0xb66f0, "InterfaceLib", "SetControlTitle", args, NELEM(args), NULL);
+}
+
 static int carbon_control_title(ROMlib_carbon_ppc_frame* call, bool copy)
 {
     const char* name = copy ? "CopyControlTitleAsCFString" : "SetControlTitleWithCFString";
@@ -307,22 +325,14 @@ static int carbon_control_title(ROMlib_carbon_ppc_frame* call, bool copy)
         if (!ROMlib_carbon_guest_memory(argument, 4, 1))
             return 0;
         uint32_t encoding;
-        if (!cfp_private(&ref, 0xb66d8, (const uint32_t[]){control, buffer}, 2, NULL) ||
+        if (!cfp_import(&ref, 0xb66d8, "InterfaceLib", "GetControlTitle", (const uint32_t[]){control, buffer}, 2, NULL) ||
             !cfp_private(&ref, 0xb4368, NULL, 0, &encoding))
             return 0;
         const uint32_t title = ROMlib_cfstring_pascal(0, buffer, encoding);
         return cfp_write(argument, title) && carbon_control_result(call, title ? noErr : title_conversion_error);
     }
-    uint32_t encoding;
-    if (!cfp_private(&ref, 0x3374c, (const uint32_t[]){argument, buffer}, 2, &encoding))
-        return 0;
-    if (encoding == UINT32_MAX) {
-        void* string = argument ? ROMlib_carbon_guest_memory(argument, 1, 0) : NULL;
-        if (!string || !ROMlib_carbon_cf_string_pascal(string, text, sizeof text, ROMlib_cfstring_system_encoding()))
-            return carbon_control_result(call, title_conversion_error);
-    }
-    return cfp_private(&ref, 0xb66f0, (const uint32_t[]){control, buffer}, 2, NULL) &&
-           carbon_control_result(call, noErr);
+    uint32_t status;
+    return set_control_title(&ref, control, argument, &status) && carbon_control_result(call, status);
 }
 
 static int carbon_SetControlTitleWithCFString(ROMlib_carbon_ppc_frame* call)
@@ -1012,8 +1022,8 @@ struct builtin_control_options {
 static int control_pascal_text(const ROMlib_carbon_reference* ref, uint32_t text, Str255 buffer)
 {
     uint32_t encoding;
-    return cfp_private(ref, 0xb69c0, NULL, 0, &encoding) &&
-           cfp_private(ref, 0xb64f8, (uint32_t[]){text, US_TO_SYN68K(buffer), sizeof(Str255), encoding}, 4, NULL);
+    return cfp_import(ref, 0xb69c0, "CoreFoundationLib", "CFStringGetSystemEncoding", NULL, 0, &encoding) &&
+           cfp_import(ref, 0xb64f8, "CoreFoundationLib", "CFStringGetPascalString", (uint32_t[]){text, US_TO_SYN68K(buffer), sizeof(Str255), encoding}, 4, NULL);
 }
 
 static bool control_tab_icon(const Byte* tab, uint16_t* icon)
@@ -1048,7 +1058,7 @@ static int configure_control_tabs(const ROMlib_carbon_reference* ref, uint32_t c
         if (text && !control_pascal_text(ref, CL(text), info.title))
             return 0;
         const uint32_t args[] = {control, (int16_t)(index + 1), TICK("tabi"), sizeof info, US_TO_SYN68K(&info)};
-        if (!cfp_private(ref, 0xb69d8, args, NELEM(args), NULL))
+        if (!cfp_import(ref, 0xb69d8, "AppearanceLib", "SetControlData", args, NELEM(args), NULL))
             return 0;
     }
     return 1;
@@ -1083,10 +1093,11 @@ static int create_builtin_control(ROMlib_carbon_ppc_frame* call, const char* nam
     }
 
     uint32_t title = cfp_read(US_TO_SYN68K(ref.toc) - 0x120);
-    _Alignas(8) Str255 pascal_title = {0};
+    _Alignas(256) Str255 pascal_title = {0};
     if (options->title_at_creation && options->title) {
         title = US_TO_SYN68K(pascal_title);
-        if (!cfp_private(&ref, 0x3374c, (uint32_t[]){options->title, title}, 2, NULL))
+        uint32_t encoding;
+        if (!cfp_encode_pascal(&ref, options->title, pascal_title, &encoding))
             return 0;
     }
     const uint32_t arguments[] = {call->words[0],   call->words[1],      title, 0, options->value, options->minimum,
@@ -1097,37 +1108,39 @@ static int create_builtin_control(ROMlib_carbon_ppc_frame* call, const char* nam
     if (!control)
         return carbon_control_result(call, memFullErr);
 
-    if (options->font_style && !cfp_private(&ref, 0xb69a8, (uint32_t[]){control, options->font_style}, 2, NULL))
+    if (options->font_style && !cfp_import(&ref, 0xb69a8, "AppearanceLib", "SetControlFontStyle", (uint32_t[]){control, options->font_style}, 2, NULL))
         return 0;
     if (options->text) {
         const uint32_t buffer = US_TO_SYN68K(pascal_title);
         if (!control_pascal_text(&ref, options->text, pascal_title) ||
-            !cfp_private(&ref, 0xb69d8, (uint32_t[]){control, 0, TICK("text"), pascal_title[0], buffer + 1}, 5, NULL))
+            !cfp_import(&ref, 0xb69d8, "AppearanceLib", "SetControlData", (uint32_t[]){control, 0, TICK("text"), pascal_title[0], buffer + 1}, 5, NULL))
             return 0;
     }
     if (tabs && !configure_control_tabs(&ref, control, tabs, options->tab_count))
         return 0;
-    if (options->title && !options->title_at_creation &&
-        !cfp_private(&ref, 0xb36c0, (uint32_t[]){control, options->title}, 2, NULL))
-        return 0;
-    if (options->set_range && (!cfp_private(&ref, 0xb69f0, (uint32_t[]){control, options->lower_bound}, 2, NULL) ||
-                               !cfp_private(&ref, 0xb6a08, (uint32_t[]){control, options->upper_bound}, 2, NULL)))
+    if (options->title && !options->title_at_creation) {
+        uint32_t ignored_status;
+        if (!set_control_title(&ref, control, options->title, &ignored_status))
+            return 0;
+    }
+    if (options->set_range && (!cfp_import(&ref, 0xb69f0, "ControlsLib", "SetControl32BitMinimum", (uint32_t[]){control, options->lower_bound}, 2, NULL) ||
+                               !cfp_import(&ref, 0xb6a08, "ControlsLib", "SetControl32BitMaximum", (uint32_t[]){control, options->upper_bound}, 2, NULL)))
         return 0;
     if ((options->set_value || options->set_range) &&
-        !cfp_private(&ref, 0xb6978, (uint32_t[]){control, options->initial_value}, 2, NULL))
+        !cfp_import(&ref, 0xb6978, "ControlsLib", "SetControl32BitValue", (uint32_t[]){control, options->initial_value}, 2, NULL))
         return 0;
-    if (options->set_view_size && !cfp_private(&ref, 0xb6a20, (uint32_t[]){control, options->view_size}, 2, NULL))
+    if (options->set_view_size && !cfp_import(&ref, 0xb6a20, "ControlsLib", "SetControlViewSize", (uint32_t[]){control, options->view_size}, 2, NULL))
         return 0;
-    if (options->set_action && !cfp_private(&ref, 0xb6a38, (uint32_t[]){control, options->action}, 2, NULL))
+    if (options->set_action && !cfp_import(&ref, 0xb6a38, "InterfaceLib", "SetControlAction", (uint32_t[]){control, options->action}, 2, NULL))
         return 0;
     if (options->data_size) {
         _Alignas(8) Byte data[2] = {options->data_size == 1 ? options->data : options->data >> 8, options->data};
         const uint32_t address = options->data_address ? options->data_address : US_TO_SYN68K(data);
         const uint32_t arguments[] = {control, 0, options->data_tag, options->data_size, address};
-        if (!cfp_private(&ref, 0xb69d8, arguments, NELEM(arguments), NULL))
+        if (!cfp_import(&ref, 0xb69d8, "AppearanceLib", "SetControlData", arguments, NELEM(arguments), NULL))
             return 0;
     }
-    return cfp_private(&ref, 0xb6990, (uint32_t[]){control, 1, 0}, 3, NULL) && carbon_control_result(call, noErr);
+    return cfp_import(&ref, 0xb6990, "AppearanceLib", "SetControlVisibility", (uint32_t[]){control, 1, 0}, 3, NULL) && carbon_control_result(call, noErr);
 }
 
 #define BUILTIN_CONTROL(name, offset, output, ...)                            \

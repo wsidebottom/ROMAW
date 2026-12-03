@@ -6,7 +6,7 @@
 
   Classes:   None.
 
-  Functions: cfp_call, cfp_callback, cfp_clear, cfp_collection, cfp_failure, cfp_get, cfp_get_port, cfp_handle_data, cfp_move, cfp_native_frame, cfp_private, cfp_read, cfp_reference,
+  Functions: cfp_call, cfp_callback, cfp_clear, cfp_collection, cfp_encode_pascal, cfp_failure, cfp_get, cfp_get_port, cfp_handle_data, cfp_import, cfp_move, cfp_native_frame, cfp_private, cfp_read, cfp_reference,
              cfp_set_port, cfp_toc, cfp_write
 
   Origin:    Existing repository source in packages/carbonlib/src; original attribution and provenance comments are
@@ -62,6 +62,35 @@ int cfp_native_frame(ROMlib_carbon_frame_entry entry, const uint32_t* args, unsi
         return 0;
     if (result)
         *result = request.words[0];
+    return 1;
+}
+
+int cfp_import(const ROMlib_carbon_reference* ref, uint32 offset, const char* library,
+               const char* name, const uint32* arguments, unsigned count, uint32* result)
+{
+    const ROMlib_carbon_export* entry = ROMlib_carbon_find_library_export(library, name, 2);
+    if (!entry || entry->signature != ROMLIB_CARBON_PPC_FRAME)
+        return cfp_private(ref, offset, arguments, count, result);
+    /* A native entry may delegate to a saved frame on some inputs. Give it
+       a real PowerPC call boundary, including space for spilled arguments. */
+    uint32_t callback;
+    if (!ROMlib_carbon_native_ppc_callback(name, (ROMlib_carbon_frame_entry)entry->function, &callback))
+        return cfp_private(ref, offset, arguments, count, result);
+    return cfp_callback(callback, arguments, count, result);
+}
+
+int cfp_encode_pascal(const ROMlib_carbon_reference* ref, uint32_t string, Byte text[256], uint32_t* encoding)
+{
+    _Alignas(8) uint32_t length = 0, script_encoding = CL(UINT32_MAX);
+    text[0] = 0;
+    const uint32_t args[] = {string, US_TO_SYN68K(text + 1), 255, US_TO_SYN68K(&length),
+                             US_TO_SYN68K(&script_encoding)};
+    uint32_t status;
+    if (!cfp_private(ref, 0xb4380, args, NELEM(args), &status))
+        return 0;
+    if (!status)
+        text[0] = CL(length);
+    *encoding = CL(script_encoding);
     return 1;
 }
 

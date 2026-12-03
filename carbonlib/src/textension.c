@@ -69,6 +69,30 @@ static int txn_saved(const char* name, ROMlib_carbon_ppc_frame* call)
            ROMlib_carbon_invoke_frame(carbon.function, call);
 }
 
+static int txn_allocate(const ROMlib_carbon_reference* ref, uint32_t size, uint32_t* result)
+{
+    const uint32_t mode = cfp_toc(ref, (uint32_t)-0x19c);
+    const Byte* disabled = txn_memory(mode, 0, 1, 0);
+    if (!disabled)
+        return cfp_private(ref, 0x3e1c0, &size, 1, result);
+    if (*disabled || !size || size >= UINT32_MAX - 10) {
+        *result = 0;
+        return 1;
+    }
+    const uint32_t allocate[] = {cfp_toc(ref, (uint32_t)-0x368), size};
+    return cfp_private(ref, 0x5ddbc, allocate, NELEM(allocate), result);
+}
+
+static int txn_dispose(const ROMlib_carbon_reference* ref, uint32_t object)
+{
+    const uint32_t mode = cfp_toc(ref, (uint32_t)-0x19c);
+    const Byte* alternate = txn_memory(mode, 0, 1, 0);
+    if (!alternate || *alternate)
+        return cfp_private(ref, 0x3e218, &object, 1, NULL);
+    const uint32_t release[] = {cfp_toc(ref, (uint32_t)-0x368), object};
+    return cfp_private(ref, 0x5e0ac, release, NELEM(release), NULL);
+}
+
 static int txn_uses_unicode_offsets(const ROMlib_carbon_reference* ref)
 {
     const uint32_t mode = txn_word((const Byte*)ref->toc - 0x37c);
@@ -97,7 +121,7 @@ static int txn_init_defaults(const ROMlib_carbon_reference* ref, uint32_t settin
         const uint32_t install[] = {settings, supplied, count};
         const uint32_t encoding[] = {txn_field(supplied, 8), US_TO_SYN68K(&script), 0, 0};
         if (!cfp_private(ref, 0x5da4c, install, NELEM(install), NULL) ||
-            !cfp_private(ref, 0x6b508, encoding, NELEM(encoding), NULL))
+            !cfp_import(ref, 0x6b508, "CarbonLib", "RevertTextEncodingToScriptInfo", encoding, NELEM(encoding), NULL))
             return 0;
     }
     const uint32_t find[] = {settings, (int16_t)CW(script), US_TO_SYN68K(defaults)};
@@ -180,7 +204,7 @@ static int txn_initialize_textension(const char* name, ROMlib_carbon_ppc_frame* 
 
     uint32_t settings;
     const uint32_t settings_size = 0x1c;
-    if (!cfp_private(&ref, 0x5d5c8, NULL, 0, NULL) || !cfp_private(&ref, 0x3e1c0, &settings_size, 1, &settings))
+    if (!cfp_private(&ref, 0x5d5c8, NULL, 0, NULL) || !txn_allocate(&ref, settings_size, &settings))
         return 0;
     if (!settings)
         return txn_status(call, memFullErr);
@@ -206,7 +230,7 @@ static int txn_initialize_textension(const char* name, ROMlib_carbon_ppc_frame* 
 
     uint32_t scrap;
     const uint32_t scrap_size = 0x2c;
-    if (!cfp_private(&ref, 0x3e1c0, &scrap_size, 1, &scrap))
+    if (!txn_allocate(&ref, scrap_size, &scrap))
         return 0;
     if (!scrap)
         return txn_status(call, memFullErr);
@@ -328,7 +352,7 @@ static int txn_create_document(const char* name, ROMlib_carbon_ppc_frame* call, 
         type = T('t', 'x', 't', 'n');
     const uint32_t size = 0x158;
     uint32_t document;
-    if (!cfp_private(ref, 0x3e1c0, &size, 1, &document))
+    if (!txn_allocate(ref, size, &document))
         return 0;
     Byte* fields = txn_memory(document, 0, size, 1);
     if (!fields)
@@ -343,7 +367,7 @@ static int txn_create_document(const char* name, ROMlib_carbon_ppc_frame* call, 
         return 0;
     txn_store(fields + 0x14c, context);
     if (status)
-        return cfp_private(ref, 0x233e4, &document, 1, NULL) && cfp_private(ref, 0x3e218, &document, 1, NULL) &&
+        return cfp_private(ref, 0x233e4, &document, 1, NULL) && txn_dispose(ref, document) &&
                txn_status(call, status);
     if (!txn_init_document_layout(ref, document, window, requested_rect, options, output_frame))
         return 0;
@@ -528,7 +552,7 @@ static int txn_font_menu_object(CarbonTextensionOperation operation, ROMlib_carb
         txn_store(output, 0);
         const uint32_t size = 0x16;
         uint32_t menu;
-        if (!cfp_private(ref, 0x3e1c0, &size, 1, &menu))
+        if (!txn_allocate(ref, size, &menu))
             return 0;
         if (!menu)
             return txn_status(call, memFullErr);
@@ -544,7 +568,7 @@ static int txn_font_menu_object(CarbonTextensionOperation operation, ROMlib_carb
     if (!txn_memory(object, 0, 0x16, 0))
         return txn_status(call, paramErr);
     if (operation == txn_dispose_font_menu)
-        return cfp_private(ref, 0x5b458, &object, 1, NULL) && cfp_private(ref, 0x3e218, &object, 1, NULL) &&
+        return cfp_private(ref, 0x5b458, &object, 1, NULL) && txn_dispose(ref, object) &&
                txn_status(call, noErr);
     void* output = txn_memory(call->words[1], 0, 4, 1);
     if (output)
@@ -624,7 +648,7 @@ static int txn_find_keyboard_default(const ROMlib_carbon_reference* ref, uint32_
 {
     const uint32_t keyboard_script = 0x16;
     uint32_t script;
-    if (!cfp_private(ref, 0x6b478, &keyboard_script, 1, &script))
+    if (!cfp_import(ref, 0x6b478, "CarbonLib", "GetScriptManagerVariable", &keyboard_script, 1, &script))
         return 0;
     const uint32_t find[] = {settings, (int16_t)script, US_TO_SYN68K(output)};
     return cfp_private(ref, 0x5d9cc, find, NELEM(find), NULL);
@@ -743,7 +767,7 @@ static int txn_empty_history(uint32_t object, const ROMlib_carbon_reference* ref
         const uint32_t destroy = txn_field(txn_field(record, 0), 0);
         if ((next && (!back || txn_word(back) != record)) || !destroy)
             return 0;
-        if (!cfp_callback(destroy, &record, 1, NULL) || !cfp_private(ref, 0x3e218, &record, 1, NULL))
+        if (!cfp_callback(destroy, &record, 1, NULL) || !txn_dispose(ref, record))
             return 0;
         if (back)
             txn_store(back, 0);
@@ -1077,7 +1101,7 @@ static int txn_copy_data(ROMlib_carbon_ppc_frame* call, const ROMlib_carbon_refe
             failure = paramErr;
     }
     if (failure)
-        return cfp_private(ref, 0x6b4c0, &handle, 1, NULL) && txn_status(call, failure);
+        return cfp_import(ref, 0x6b4c0, "CarbonLib", "DisposeHandle", &handle, 1, NULL) && txn_status(call, failure);
     txn_store(output, handle);
     return txn_status(call, noErr);
 }
@@ -1112,7 +1136,7 @@ static int txn_search_encoding(const ROMlib_carbon_reference* ref, uint32_t run,
 {
     if (unicode) {
         const uint32_t utf16[] = {0x100, 0, 0};
-        return cfp_private(ref, 0x6b6e8, utf16, NELEM(utf16), encoding);
+        return cfp_import(ref, 0x6b6e8, "CarbonLib", "CreateTextEncoding", utf16, NELEM(utf16), encoding);
     }
     _Alignas(2) uint16_t font;
     const uint32_t attribute[] = {run, T('f', 'o', 'n', 't'), US_TO_SYN68K(&font)};
@@ -1122,14 +1146,14 @@ static int txn_search_encoding(const ROMlib_carbon_reference* ref, uint32_t run,
     _Alignas(256) Str255 family = {0};
     if (found) {
         const uint32_t name[] = {(int16_t)CW(font), US_TO_SYN68K(family)};
-        if (!cfp_private(ref, 0x6b700, name, NELEM(name), NULL))
+        if (!cfp_import(ref, 0x6b700, "CarbonLib", "GetFontName", name, NELEM(name), NULL))
             return 0;
     }
     if (!cfp_callback(txn_field(txn_field(run, 0), 0x74), &run, 1, &script))
         return 0;
     _Alignas(4) uint32_t converted = 0;
     const uint32_t upgrade[] = {script, -128, -128, US_TO_SYN68K(family), US_TO_SYN68K(&converted)};
-    if (!cfp_private(ref, 0x6b718, upgrade, NELEM(upgrade), status))
+    if (!cfp_import(ref, 0x6b718, "CarbonLib", "UpgradeScriptInfoToTextEncoding", upgrade, NELEM(upgrade), status))
         return 0;
     *encoding = txn_word(&converted);
     return 1;
@@ -1460,7 +1484,7 @@ static int txn_apply_type_attribute(const ROMlib_carbon_reference* ref, uint32_t
             return 1;
         }
         const uint32_t find[] = {value, US_TO_SYN68K(&font)};
-        if (!cfp_private(ref, 0x6b688, find, NELEM(find), NULL))
+        if (!cfp_import(ref, 0x6b688, "CarbonLib", "GetFNum", find, NELEM(find), NULL))
             return 0;
         tag = font_id;
         value = CW(font);
@@ -1583,7 +1607,7 @@ static int txn_insert_file_data(ROMlib_carbon_ppc_frame* call, const ROMlib_carb
     const int unicode = txn_uses_unicode_offsets(ref);
     const uint32_t length = txn_field(txn_field(editor, 0xc), 6);
     uint32_t available;
-    if (!cfp_private(ref, 0x6b820, NULL, 0, &available))
+    if (!cfp_import(ref, 0x6b820, "CarbonLib", "TempFreeMem", NULL, 0, &available))
         return 0;
     const uint32_t budget = (available / 5 * 3) / 2;
     if ((uint64_t)length * (unicode ? 2 : 1) + bytes >= budget)
@@ -1596,7 +1620,7 @@ static int txn_insert_file_data(ROMlib_carbon_ppc_frame* call, const ROMlib_carb
     txn_store((Byte*)&block + offsetof(FCBPBRec, ioNamePtr), US_TO_SYN68K(filename));
     const uint32_t parameter_block = US_TO_SYN68K(&block);
     uint32_t status;
-    if (!cfp_private(ref, 0x6b6d0, &parameter_block, 1, &status))
+    if (!cfp_import(ref, 0x6b6d0, "CarbonLib", "PBGetFCBInfoSync", &parameter_block, 1, &status))
         return 0;
     if (status)
         return txn_status(call, status);
@@ -1824,7 +1848,7 @@ static int txn_invalidate_frame(uint32_t object, const ROMlib_carbon_reference* 
         bounds.right = CW((uint16_t)CW(bounds.right) + 15);
     uint32_t saved;
     const uint32_t get_port[] = {US_TO_SYN68K(&saved)};
-    if (!cfp_private(ref, 0x6b4d8, get_port, NELEM(get_port), NULL))
+    if (!cfp_import(ref, 0x6b4d8, "CarbonLib", "GetPort", get_port, NELEM(get_port), NULL))
         return 0;
     SetPort((GrafPtr)SYN68K_TO_US(port));
     const uint32_t invalidate[] = {US_TO_SYN68K(&bounds)};
@@ -1874,8 +1898,8 @@ static int txn_draw_document(ROMlib_carbon_ppc_frame* call, const ROMlib_carbon_
         uint32_t saved;
         const uint32_t get_port[] = {US_TO_SYN68K(&saved)};
         const uint32_t set_world[] = {world, 0};
-        if (!cfp_private(ref, 0x6b4d8, get_port, NELEM(get_port), NULL) ||
-            !cfp_private(ref, 0x6b640, set_world, NELEM(set_world), NULL))
+        if (!cfp_import(ref, 0x6b4d8, "CarbonLib", "GetPort", get_port, NELEM(get_port), NULL) ||
+            !cfp_import(ref, 0x6b640, "CarbonLib", "SetGWorld", set_world, NELEM(set_world), NULL))
             return 0;
         const int result = cfp_callback(draw, drawing, NELEM(drawing), NULL);
         SetPort((GrafPtr)SYN68K_TO_US(txn_word(&saved)));
@@ -1883,10 +1907,10 @@ static int txn_draw_document(ROMlib_carbon_ppc_frame* call, const ROMlib_carbon_
     }
     _Alignas(8) RGBColor foreground;
     const uint32_t color[] = {US_TO_SYN68K(&foreground)};
-    if (!cfp_private(ref, 0x6b658, color, NELEM(color), NULL))
+    if (!cfp_import(ref, 0x6b658, "CarbonLib", "GetForeColor", color, NELEM(color), NULL))
         return 0;
     const int result = cfp_callback(draw, drawing, NELEM(drawing), NULL);
-    const int restored = cfp_private(ref, 0x6b670, color, NELEM(color), NULL);
+    const int restored = cfp_import(ref, 0x6b670, "CarbonLib", "RGBForeColor", color, NELEM(color), NULL);
     return result && restored && cfp_private(ref, 0x1cb4c, &object, 1, NULL);
 }
 
@@ -1951,10 +1975,10 @@ static int txn_draw_scrollbar(uint32_t object, unsigned offset, const ROMlib_car
         return 0;
     uint32_t previous;
     const uint32_t get_port[] = {US_TO_SYN68K(&previous)};
-    if (!cfp_private(ref, 0x6b4d8, get_port, NELEM(get_port), NULL))
+    if (!cfp_import(ref, 0x6b4d8, "CarbonLib", "GetPort", get_port, NELEM(get_port), NULL))
         return 0;
     SetPort((GrafPtr)SYN68K_TO_US(port));
-    const int result = cfp_private(ref, 0x6bb68, &control, 1, NULL);
+    const int result = cfp_import(ref, 0x6bb68, "CarbonLib", "DrawControlInCurrentPort", &control, 1, NULL);
     SetPort((GrafPtr)SYN68K_TO_US(txn_word(&previous)));
     return result;
 }
@@ -1970,13 +1994,13 @@ static int txn_draw_unicode_box(ROMlib_carbon_ppc_frame* call, const ROMlib_carb
         return txn_status(call, paramErr);
 
     uint32_t clip;
-    if (!cfp_private(ref, 0x6b748, NULL, 0, &clip))
+    if (!cfp_import(ref, 0x6b748, "CarbonLib", "NewRgn", NULL, 0, &clip))
         return 0;
     if (!clip)
         return txn_status(call, memFullErr);
     const int clip_box = !(txn_word(option_flags) & 8);
-    const int saved = !clip_box || cfp_private(ref, 0x6b760, &clip, 1, NULL);
-    const int clipped = saved && (!clip_box || cfp_private(ref, 0x6b778, &rect, 1, NULL));
+    const int saved = !clip_box || cfp_import(ref, 0x6b760, "CarbonLib", "GetClip", &clip, 1, NULL);
+    const int clipped = saved && (!clip_box || cfp_import(ref, 0x6b778, "CarbonLib", "ClipRect", &rect, 1, NULL));
     _Alignas(64) Byte state[0x30] = {0};
     const uint32_t state_address = US_TO_SYN68K(state);
     const uint32_t setup[] = {state_address, call->words[3], rect};
@@ -1988,8 +2012,8 @@ static int txn_draw_unicode_box(ROMlib_carbon_ppc_frame* call, const ROMlib_carb
     const int drawn = initialized && cfp_private(ref, 0x4e8dc, content, NELEM(content), NULL) &&
                       (!options || cfp_private(ref, 0x4e068, styling, NELEM(styling), NULL)) &&
                       cfp_private(ref, 0x4e310, drawing, NELEM(drawing), &status);
-    const int restored = !clip_box || !saved || cfp_private(ref, 0x6b790, &clip, 1, NULL);
-    const int disposed = cfp_private(ref, 0x6b7a8, &clip, 1, NULL);
+    const int restored = !clip_box || !saved || cfp_import(ref, 0x6b790, "CarbonLib", "SetClip", &clip, 1, NULL);
+    const int disposed = cfp_import(ref, 0x6b7a8, "CarbonLib", "DisposeRgn", &clip, 1, NULL);
     const int cleaned = !initialized || cfp_private(ref, 0x4e014, &state_address, 1, NULL);
     return drawn && restored && disposed && cleaned && txn_status(call, status);
 }
@@ -2046,7 +2070,7 @@ static int txn_window_update(uint32_t object, const ROMlib_carbon_reference* ref
     if (!options || !window_bounds || !layout || !draw)
         return 0;
     SetPort((GrafPtr)SYN68K_TO_US(window));
-    if (options[0] && !cfp_private(ref, 0x6bb38, &window, 1, NULL))
+    if (options[0] && !cfp_import(ref, 0x6bb38, "CarbonLib", "BeginUpdate", &window, 1, NULL))
         return 0;
     _Alignas(8) Rect bounds;
     memcpy(&bounds, window_bounds, sizeof bounds);
@@ -2054,12 +2078,13 @@ static int txn_window_update(uint32_t object, const ROMlib_carbon_reference* ref
     const uint32_t draw_arguments[] = {editor, window + 0x10, 4};
     int result = cfp_private(ref, 0x25908, clip, NELEM(clip), NULL) &&
                  cfp_callback(draw, draw_arguments, NELEM(draw_arguments), NULL) &&
-                 cfp_private(ref, 0x20924, &object, 1, NULL) && cfp_private(ref, 0x6bb50, &window, 1, NULL);
+                 cfp_private(ref, 0x20924, &object, 1, NULL) && cfp_import(ref, 0x6bb50, "CarbonLib", "DrawControls",
+                                                                           &window, 1, NULL);
     if (result && options[1])
         result = txn_draw_scrollbar(object, 0x20, ref);
     if (result && options[2])
         result = txn_draw_scrollbar(object, 0x40, ref);
-    return (!options[0] || cfp_private(ref, 0x6bb80, &window, 1, NULL)) && result;
+    return (!options[0] || cfp_import(ref, 0x6bb80, "CarbonLib", "EndUpdate", &window, 1, NULL)) && result;
 }
 
 static int txn_frame_resize(ROMlib_carbon_ppc_frame* call, const ROMlib_carbon_reference* ref)
@@ -2121,7 +2146,7 @@ static int txn_attach_document_window(ROMlib_carbon_ppc_frame* call, const ROMli
         return txn_status(call, paramErr);
     _Alignas(4) uint32_t port;
     const uint32_t get_port = US_TO_SYN68K(&port);
-    if (!cfp_private(ref, 0x6b4d8, &get_port, 1, NULL))
+    if (!cfp_import(ref, 0x6b4d8, "CarbonLib", "GetPort", &get_port, 1, NULL))
         return 0;
     int updated = 1;
     uint32_t result = noErr;
@@ -2137,7 +2162,8 @@ static int txn_attach_document_window(ROMlib_carbon_ppc_frame* call, const ROMli
     if (updated && !result)
         result = txn_field(txn_word((const Byte*)ref->toc - 0x374), 0);
     const uint32_t saved_port = txn_word(&port);
-    return cfp_private(ref, 0x6b4f0, &saved_port, 1, NULL) && updated && txn_status(call, result);
+    return cfp_import(ref, 0x6b4f0, "CarbonLib", "SetPort",
+                      &saved_port, 1, NULL) && updated && txn_status(call, result);
 }
 
 static int txn_window_grow(ROMlib_carbon_ppc_frame* call, const ROMlib_carbon_reference* ref)
@@ -2151,7 +2177,7 @@ static int txn_window_grow(ROMlib_carbon_ppc_frame* call, const ROMlib_carbon_re
     _Alignas(8) const Rect limits = {CWC(64), CWC(64), CWC(32000), CWC(32000)};
     const uint32_t track[] = {window, txn_field(event, 0xa), US_TO_SYN68K(&limits)};
     uint32_t size;
-    if (!cfp_private(ref, 0x6bb98, track, NELEM(track), &size))
+    if (!cfp_import(ref, 0x6bb98, "CarbonLib", "GrowWindow", track, NELEM(track), &size))
         return 0;
     if (!size)
         return 1;
@@ -2159,7 +2185,7 @@ static int txn_window_grow(ROMlib_carbon_ppc_frame* call, const ROMlib_carbon_re
     const uint32_t scroll[] = {object, 0, 1};
     const uint32_t resize[] = {window, (int16_t)size, (int16_t)(size >> 16), 1};
     return cfp_private(ref, 0x20cf8, scroll, NELEM(scroll), NULL) &&
-           cfp_private(ref, 0x6bbb0, resize, NELEM(resize), NULL) &&
+           cfp_import(ref, 0x6bbb0, "CarbonLib", "SizeWindow", resize, NELEM(resize), NULL) &&
            cfp_private(ref, 0x20cf8, scroll, NELEM(scroll), NULL) && cfp_private(ref, 0x1c8e8, &object, 1, NULL);
 }
 
@@ -2177,15 +2203,16 @@ static int txn_click_document(ROMlib_carbon_ppc_frame* call, const ROMlib_carbon
     _Alignas(8) Rect bounds;
     const uint32_t position = US_TO_SYN68K(&point), port_output = US_TO_SYN68K(&old_port);
     const uint32_t view[] = {layout, US_TO_SYN68K(&bounds)};
-    if (!cfp_private(ref, 0x6baf0, &position, 1, NULL) || !cfp_private(ref, 0x254d8, view, NELEM(view), NULL) ||
-        !cfp_private(ref, 0x6b4d8, &port_output, 1, NULL))
+    if (!cfp_import(ref, 0x6baf0, "CarbonLib", "GlobalToLocal",
+                    &position, 1, NULL) || !cfp_private(ref, 0x254d8, view, NELEM(view), NULL) ||
+        !cfp_import(ref, 0x6b4d8, "CarbonLib", "GetPort", &port_output, 1, NULL))
         return 0;
     const uint32_t window = txn_field(document, 0xa);
-    if (window && !cfp_private(ref, 0x6b4f0, &window, 1, NULL))
+    if (window && !cfp_import(ref, 0x6b4f0, "CarbonLib", "SetPort", &window, 1, NULL))
         return 0;
     const uint32_t hit[] = {txn_word(&point), view[1]};
     uint32_t inside;
-    int handled = cfp_private(ref, 0x6bad8, hit, NELEM(hit), &inside);
+    int handled = cfp_import(ref, 0x6bad8, "CarbonLib", "PtInRect", hit, NELEM(hit), &inside);
     if (handled && inside) {
         if (*drag_enabled) {
             Byte changed = 0;
@@ -2230,7 +2257,7 @@ static int txn_click_document(ROMlib_carbon_ppc_frame* call, const ROMlib_carbon
         }
     }
     const uint32_t saved = txn_word(&old_port);
-    return cfp_private(ref, 0x6b4f0, &saved, 1, NULL) && handled;
+    return cfp_import(ref, 0x6b4f0, "CarbonLib", "SetPort", &saved, 1, NULL) && handled;
 }
 
 static int txn_drag(CarbonTextensionOperation operation, ROMlib_carbon_ppc_frame* call,
@@ -2255,12 +2282,12 @@ static int txn_drag(CarbonTextensionOperation operation, ROMlib_carbon_ppc_frame
 
     _Alignas(4) uint32_t attributes = 0;
     const uint32_t get_attributes[] = {drag, US_TO_SYN68K(&attributes)};
-    if (!cfp_private(ref, 0x6bda8, get_attributes, NELEM(get_attributes), NULL))
+    if (!cfp_import(ref, 0x6bda8, "CarbonLib", "GetDragAttributes", get_attributes, NELEM(get_attributes), NULL))
         return 0;
     if (txn_word(&attributes) & 4) {
         uint32_t front;
-        if (!cfp_private(ref, 0x6b538, NULL, 0, &front) ||
-            (front != window && !cfp_private(ref, 0x6bdc0, &window, 1, NULL)))
+        if (!cfp_import(ref, 0x6b538, "CarbonLib", "FrontWindow", NULL, 0, &front) ||
+            (front != window && !cfp_import(ref, 0x6bdc0, "CarbonLib", "SelectWindow", &window, 1, NULL)))
             return 0;
     }
     return txn_status(call, noErr);
@@ -2571,7 +2598,7 @@ static int txn_get_object_controls(ROMlib_carbon_ppc_frame* call, const ROMlib_c
         case T('l', 'n', 'd', 'r'):
             if (editor)
                 value = (int8_t)txn_byte(txn_field(editor, 0x20), 0x2e);
-            else if (!cfp_private(ref, 0x6b6a0, NULL, 0, &value))
+            else if (!cfp_import(ref, 0x6b6a0, "CarbonLib", "GetSysDirection", NULL, 0, &value))
                 return 0;
             if (value == UINT32_MAX)
                 value = 1;
@@ -2639,7 +2666,7 @@ static int txn_write_control_byte(uint32_t object, unsigned offset, Byte value)
 static int txn_reset_object_controls(uint32_t document, const ROMlib_carbon_reference* ref, uint32_t* status)
 {
     uint32_t direction;
-    if (!cfp_private(ref, 0x6b6a0, NULL, 0, &direction))
+    if (!cfp_import(ref, 0x6b6a0, "CarbonLib", "GetSysDirection", NULL, 0, &direction))
         return 0;
     const uint32_t direct[] = {document, direction}, defaults[] = {document, 0};
     if (!cfp_private(ref, 0x17660, direct, NELEM(direct), NULL) ||
@@ -2702,7 +2729,8 @@ static int txn_set_object_controls(ROMlib_carbon_ppc_frame* call, const ROMlib_c
                 return txn_status(call, -0x1482);
             worker = tag == T('l', 'n', 'd', 'r') ? 0x17660 : 0x17724;
             args[1] = reset ? 0 : value;
-            if (worker == 0x17660 && reset && !cfp_private(ref, 0x6b6a0, NULL, 0, &args[1]))
+            if (worker == 0x17660 && reset && !cfp_import(ref, 0x6b6a0, "CarbonLib", "GetSysDirection",
+                                                          NULL, 0, &args[1]))
                 return 0;
             break;
         case T('n', 'u', 'i', 'o'):
@@ -2911,7 +2939,7 @@ static int txn_end_printing(ROMlib_carbon_ppc_frame* call, const ROMlib_carbon_r
     if (!pages)
         return 1;
     if (!cfp_callback(txn_field(txn_field(pages, 0), 0), &pages, 1, NULL) ||
-        !cfp_private(ref, 0x3e218, &pages, 1, NULL))
+        !txn_dispose(ref, pages))
         return 0;
     const uint32_t origin[] = {layout, txn_word(state + 0xc), txn_word(state + 0x10)};
     const uint32_t extents[] = {layout, txn_word(state + 4), txn_word(state + 8)};
@@ -2949,11 +2977,12 @@ static int txn_window_zoom(ROMlib_carbon_ppc_frame* call, const ROMlib_carbon_re
         return 0;
     if (*visible) {
         const uint32_t bounds = window + 0x10;
-        if (!cfp_private(ref, 0x6bbc8, &bounds, 1, NULL))
+        if (!cfp_import(ref, 0x6bbc8, "CarbonLib", "EraseRect", &bounds, 1, NULL))
             return 0;
     }
     const uint32_t zoom[] = {window, (int16_t)call->words[1], 1};
-    return cfp_private(ref, 0x6bbe0, zoom, NELEM(zoom), NULL) && cfp_private(ref, 0x1c8e8, &object, 1, NULL);
+    return cfp_import(ref, 0x6bbe0, "CarbonLib", "ZoomWindow",
+                      zoom, NELEM(zoom), NULL) && cfp_private(ref, 0x1c8e8, &object, 1, NULL);
 }
 
 static int txn_set_frame_rect(ROMlib_carbon_ppc_frame* call, const ROMlib_carbon_reference* ref)
@@ -3017,22 +3046,22 @@ static int txn_cursor_region(ROMlib_carbon_ppc_frame* call, const ROMlib_carbon_
         uint32_t point;
         const uint32_t mouse[] = {US_TO_SYN68K(&point)};
         SetPort((GrafPtr)SYN68K_TO_US(window));
-        if (!cfp_private(ref, 0x6b568, mouse, NELEM(mouse), NULL))
+        if (!cfp_import(ref, 0x6b568, "CarbonLib", "GetMouse", mouse, NELEM(mouse), NULL))
             return 0;
         uint32_t empty = 0, adjusted = 0;
         const uint32_t visible = txn_field(window, 0x76);
-        if (*manages_window && !cfp_private(ref, 0x6b580, &visible, 1, &empty))
+        if (*manages_window && !cfp_import(ref, 0x6b580, "CarbonLib", "EmptyRgn", &visible, 1, &empty))
             return 0;
         const uint32_t position[] = {object, txn_word(&point)};
         if (!empty && !cfp_private(ref, 0x21cac, position, NELEM(position), &adjusted))
             return 0;
         if (adjusted) {
-            if (!cfp_private(ref, 0x6b598, mouse, NELEM(mouse), NULL))
+            if (!cfp_import(ref, 0x6b598, "CarbonLib", "LocalToGlobal", mouse, NELEM(mouse), NULL))
                 return 0;
             const uint32_t global = txn_word(&point);
             const int16_t h = global, v = global >> 16;
             const uint32_t small[] = {region, (int16_t)(h - 1), (int16_t)(v - 1), (int16_t)(h + 1), (int16_t)(v + 1)};
-            return cfp_private(ref, 0x6b5b0, small, NELEM(small), NULL);
+            return cfp_import(ref, 0x6b5b0, "CarbonLib", "SetRectRgn", small, NELEM(small), NULL);
         }
     }
     uint32_t globals;
@@ -3040,8 +3069,8 @@ static int txn_cursor_region(ROMlib_carbon_ppc_frame* call, const ROMlib_carbon_
         return 0;
     const uint32_t arrow = globals + 0x5e;
     const uint32_t default_area[] = {region, -32000, -32000, 32000, 32000};
-    if (!cfp_private(ref, 0x6b5e0, &arrow, 1, NULL) ||
-        !cfp_private(ref, 0x6b5b0, default_area, NELEM(default_area), NULL))
+    if (!cfp_import(ref, 0x6b5e0, "CarbonLib", "SetCursor", &arrow, 1, NULL) ||
+        !cfp_import(ref, 0x6b5b0, "CarbonLib", "SetRectRgn", default_area, NELEM(default_area), NULL))
         return 0;
     if (!front)
         return 1;
@@ -3051,14 +3080,16 @@ static int txn_cursor_region(ROMlib_carbon_ppc_frame* call, const ROMlib_carbon_
     const uint32_t top_left = measure[1], bottom_right = top_left + sizeof(Point);
     const uint32_t region_pool = txn_word((const Byte*)ref->toc + 0x55e4);
     uint32_t document_area;
-    if (!cfp_private(ref, 0x254d8, measure, NELEM(measure), NULL) || !cfp_private(ref, 0x6b598, &top_left, 1, NULL) ||
-        !cfp_private(ref, 0x6b598, &bottom_right, 1, NULL) ||
+    if (!cfp_private(ref, 0x254d8, measure, NELEM(measure), NULL) || !cfp_import(ref, 0x6b598, "CarbonLib", "LocalToGlobal",
+                                                                                 &top_left, 1, NULL) ||
+        !cfp_import(ref, 0x6b598, "CarbonLib", "LocalToGlobal", &bottom_right, 1, NULL) ||
         !cfp_private(ref, 0x3d854, &region_pool, 1, &document_area))
         return 0;
     const uint32_t rect[] = {document_area, top_left};
     const uint32_t diff[] = {region, document_area, region};
     const int result =
-        cfp_private(ref, 0x6b610, rect, NELEM(rect), NULL) && cfp_private(ref, 0x6b628, diff, NELEM(diff), NULL);
+        cfp_import(ref, 0x6b610, "CarbonLib", "RectRgn",
+                   rect, NELEM(rect), NULL) && cfp_import(ref, 0x6b628, "CarbonLib", "DiffRgn", diff, NELEM(diff), NULL);
     const uint32_t release[] = {region_pool, document_area};
     return cfp_private(ref, 0x3d8f8, release, NELEM(release), NULL) && result;
 }
@@ -3188,7 +3219,7 @@ static int txn_edit_selection(CarbonTextensionOperation operation, ROMlib_carbon
         return txn_scrap_edit_status(call, ref, noErr);
     const uint32_t size = 0x5e;
     uint32_t record;
-    if (!cfp_private(ref, 0x3e1c0, &size, 1, &record))
+    if (!txn_allocate(ref, size, &record))
         return 0;
     if (!record)
         return txn_status(call, memFullErr);
@@ -3239,7 +3270,7 @@ static int txn_focus_document(ROMlib_carbon_ppc_frame* call, const ROMlib_carbon
     void* timer_slot = txn_memory(object, 0x154, 4, 1);
     const uint32_t timer = txn_word(timer_slot);
     if (timer) {
-        if (!cfp_private(ref, 0x6b958, &timer, 1, NULL))
+        if (!cfp_import(ref, 0x6b958, "CarbonLib", "RemoveEventLoopTimer", &timer, 1, NULL))
             return 0;
         txn_store(timer_slot, 0);
     }
@@ -3517,7 +3548,7 @@ int ROMlib_carbon_textension(const char* name, CarbonTextensionOperation operati
         return txn_print_document(operation, call, &ref);
     case txn_delete_object:
         return !object ||
-               (cfp_private(&ref, 0x233e4, &object, 1, NULL) && cfp_private(&ref, 0x3e218, &object, 1, NULL));
+               (cfp_private(&ref, 0x233e4, &object, 1, NULL) && txn_dispose(&ref, object));
     case txn_attach_window:
         return txn_attach_document_window(call, &ref);
     case txn_get_line_metrics:

@@ -30,6 +30,9 @@ int cfp_call(const char* name, const uint32* arguments, unsigned count, uint32* 
 int cfp_private(const ROMlib_carbon_reference* reference, uint32 offset, const uint32* arguments, unsigned count,
                 uint32* result);
 int cfp_native_frame(ROMlib_carbon_frame_entry entry, const uint32_t* args, unsigned count, uint32_t* result);
+int cfp_import(const ROMlib_carbon_reference* ref, uint32 offset, const char* library,
+               const char* name, const uint32* arguments, unsigned count, uint32* result);
+int cfp_encode_pascal(const ROMlib_carbon_reference* ref, uint32_t string, Byte text[256], uint32_t* encoding);
 int cfp_collection(const ROMlib_carbon_reference* reference, uint32 offset,
                    enum carbon_collection_operation operation, const uint32* arguments, unsigned count,
                    uint32* result);

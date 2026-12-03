@@ -23,6 +23,10 @@
 #include "collection_entries.h"
 #include "toolbox_vectors.h"
 
+static int invalidate_saved_menu_items(const ROMlib_carbon_reference* ref, const uint32_t args[3],
+                                        uint32_t* status);
+static int refresh_custom_menu_tracking(const ROMlib_carbon_reference* ref, uint32_t menu, bool present);
+
 static int menu_reference_matches(const ROMlib_carbon_reference* ref, uint32 offset)
 {
     return ref->code_offset == offset && ref->code_size == 0xb8fb4 && ref->toc && ref->toc_offset == 0x2f78 &&
@@ -184,7 +188,7 @@ static int carbon_CheckMenuItem(ROMlib_carbon_ppc_frame* call)
     ROMlib_carbon_ppc_frame check = {.words = {menu, (int16_t)item, (uint8_t)call->words[2]}};
     uint32_t result;
     return ROMlib_carbon_call_toolbox_vector(0x1314, 0x6c0, 0, &check, &result) &&
-           cfp_private(&ref, 0xb39c0, invalidate, 3, NULL);
+           invalidate_saved_menu_items(&ref, invalidate, NULL);
 }
 
 static BOOLEAN carbon_IsMenuBarVisible(void)
@@ -828,6 +832,101 @@ static int32 menu_set_mark_column(uint32 menu, uint32 exclude)
     return status;
 }
 
+static int menu_command_registry(const ROMlib_carbon_reference* ref, uint32_t* registry)
+{
+    const uint32_t slot = cfp_toc(ref, (uint32_t)-0x504);
+    return slot && cfp_get(slot, registry) &&
+           (*registry || (cfp_private(ref, 0x56530, NULL, 0, registry) && cfp_write(slot, *registry)));
+}
+
+static int update_automatic_menu_enablement(const ROMlib_carbon_reference* ref, uint32_t menu)
+{
+    _Alignas(8) uint32_t attributes = 0;
+    const uint32_t query[] = {menu, US_TO_SYN68K(&attributes)};
+    uint32_t status, enabled;
+    if (!cfp_import(ref, 0xb2838, "CarbonLib", "GetMenuAttributes", query, NELEM(query), &status))
+        return 0;
+    if (status || !(CL(attributes) & 4))
+        return 1;
+    if (!cfp_import(ref, 0xb2898, "CarbonLib", "MenuHasEnabledItems", &menu, 1, &enabled))
+        return 0;
+    const uint32_t root_item[] = {menu, 0};
+    return cfp_import(ref, enabled ? 0xb2778 : 0xb2790, "CarbonLib",
+                      enabled ? "EnableMenuItem" : "DisableMenuItem", root_item, NELEM(root_item), NULL);
+}
+
+static int saved_menu_has_attributes(const ROMlib_carbon_reference* ref, const uint32_t args[2], uint32_t* found)
+{
+    uint32_t registry, attributes = 0;
+    int32 status = memFullErr;
+    if (!menu_command_registry(ref, &registry) ||
+        (registry && !menu_read_record(registry, args[0], TICK("attr"), &attributes, &status)))
+        return 0;
+    *found = !status && (attributes & args[1]) == args[1];
+    return 1;
+}
+
+static int notify_menu_mark_column(const ROMlib_carbon_reference* ref, uint32_t menu, uint32_t exclude)
+{
+    const uint32_t initialized = cfp_toc(ref, (uint32_t)-0x4f4);
+    const uint32_t slot = cfp_toc(ref, (uint32_t)-0x4f8);
+    const Byte* checked = initialized ? ROMlib_carbon_guest_memory(initialized, 1, 0) : NULL;
+    if (!checked || !slot)
+        return 0;
+    uint32_t callback;
+    if (!*checked) {
+        const uint32_t library_name = cfp_toc(ref, (uint32_t)-0x118);
+        const uint32_t lookup[] = {library_name, library_name + 10};
+        Byte* initialized_flag = ROMlib_carbon_guest_memory(initialized, 1, 1);
+        if (!library_name || !initialized_flag || !cfp_private(ref, 0x55c5c, lookup, NELEM(lookup), &callback) ||
+            !cfp_write(slot, callback))
+            return 0;
+        *initialized_flag = 1;
+    }
+    else if (!cfp_get(slot, &callback))
+        return 0;
+    const uint32_t args[] = {menu, exclude};
+    return !callback || cfp_callback(callback, args, NELEM(args), NULL);
+}
+
+static int change_saved_menu_attributes(const ROMlib_carbon_reference* ref, const uint32_t args[3], uint32_t* status)
+{
+    const uint32_t menu = args[0], set = args[1], clear = args[2];
+    int32 error = noErr;
+    if (set == clear)
+        error = set ? paramErr : noErr;
+    else {
+        uint32_t registry, previous = 0;
+        error = memFullErr;
+        if (!menu_command_registry(ref, &registry) ||
+            (registry && !menu_read_record(registry, menu, TICK("attr"), &previous, &error)))
+            return 0;
+        if (!error) {
+            const uint32_t attributes = (previous | set) & ~clear;
+            const uint32_t changed = (previous ^ attributes) & (set | clear);
+            if (!menu_write_record(registry, menu, TICK("attr"), attributes, &error))
+                return 0;
+            if (!error) {
+                if ((changed & 1) && !notify_menu_mark_column(ref, menu, attributes & 1))
+                    return 0;
+                if ((changed & 4) && !update_automatic_menu_enablement(ref, menu))
+                    return 0;
+                if (changed & 8) {
+                    uint32_t count;
+                    if (!cfp_import(ref, 0xb6078, "InterfaceLib", "CountMItems", &menu, 1, &count))
+                        return 0;
+                    const uint32_t invalidate[] = {menu, 1, count};
+                    if (!invalidate_saved_menu_items(ref, invalidate, NULL))
+                        return 0;
+                }
+            }
+        }
+    }
+    if (status)
+        *status = error;
+    return 1;
+}
+
 static int menu_attributes(ROMlib_carbon_ppc_frame* call, int change)
 {
     const uint32 menu = call->words[0], output = call->words[1];
@@ -846,11 +945,13 @@ static int menu_attributes(ROMlib_carbon_ppc_frame* call, int change)
     if (!menu_reference_matches(&reference, change ? 0x6d9b8 : 0x6d4dc))
         return ROMlib_carbon_invoke_frame(reference.function, call);
     if (change && ((set | clear) & menu_attributes_with_side_effects)) {
-        if (!ROMlib_carbon_invoke_frame(reference.function, call))
+        const uint32_t args[] = {menu, set, clear};
+        uint32_t status;
+        if (!change_saved_menu_attributes(&reference, args, &status))
             return 0;
-        if (!call->words[0] && ((set | clear) & 1))
-            return menu_result(call, menu_set_mark_column(menu, (set & ~clear) & 1));
-        return 1;
+        if (!status && ((set | clear) & 1))
+            status = menu_set_mark_column(menu, (set & ~clear) & 1);
+        return menu_result(call, status);
     }
 
     const uint32 tag = TICK("attr");
@@ -899,7 +1000,7 @@ static int carbon_CreateNewMenu(ROMlib_carbon_ppc_frame* call)
     if (have_reference && call->words[1]) {
         const uint32 attributes[] = {create.words[0], call->words[1], 0};
         uint32 status;
-        if (!cfp_private(&reference, 0x6d7c4, attributes, NELEM(attributes), &status))
+        if (!change_saved_menu_attributes(&reference, attributes, &status))
             return 0;
         if (!status && (call->words[1] & 1))
             menu_set_mark_column(create.words[0], 1);
@@ -1084,11 +1185,11 @@ static int carbon_CopyMenuItems(ROMlib_carbon_ppc_frame* call)
         return available != 0;
     _Alignas(4) uint32_t attributes = 0;
     const uint32_t query[] = {destination, US_TO_SYN68K(&attributes)};
-    if (!cfp_private(&ref, 0xb2838, query, NELEM(query), NULL))
+    if (!cfp_import(&ref, 0xb2838, "CarbonLib", "GetMenuAttributes", query, NELEM(query), NULL))
         return 0;
     const bool suspended = (CL(attributes) & 4) != 0;
     const uint32_t suspend[] = {destination, 0, 4}, resume[] = {destination, 4, 0};
-    if (suspended && !cfp_private(&ref, 0xb2850, suspend, NELEM(suspend), NULL))
+    if (suspended && !cfp_import(&ref, 0xb2850, "CarbonLib", "ChangeMenuAttributes", suspend, NELEM(suspend), NULL))
         return 0;
 
     /* The packed item record carries both Pascal and CFString text and a
@@ -1121,7 +1222,7 @@ static int carbon_CopyMenuItems(ROMlib_carbon_ppc_frame* call)
     uint32_t collection;
     const int cleaned =
         cfp_get(fields + 0x46, &collection) && (!collection || cfp_collection(&ref, 0xb6270, collection_dispose, &collection, 1, NULL));
-    const int restored = !suspended || cfp_private(&ref, 0xb2850, resume, NELEM(resume), NULL);
+    const int restored = !suspended || cfp_import(&ref, 0xb2850, "CarbonLib", "ChangeMenuAttributes", resume, NELEM(resume), NULL);
     return ok && cleaned && restored && menu_result(call, status ? menu_invalid : noErr);
 }
 
@@ -1160,7 +1261,7 @@ static int carbon_AppendResMenu(ROMlib_carbon_ppc_frame* call)
     if (!cfp_get(menu, &master) || !master || !cfp_get(master + offsetof(MenuInfo, menuProc), &definition))
         return 0;
     const uint32_t args[] = {menu, call->words[1]};
-    return cfp_callback(backend, args, NELEM(args), NULL) && cfp_private(&ref, 0x6d734, &menu, 1, NULL) &&
+    return cfp_callback(backend, args, NELEM(args), NULL) && update_automatic_menu_enablement(&ref, menu) &&
            cfp_get(menu, &master) && master && cfp_write(master + offsetof(MenuInfo, menuProc), definition);
 }
 
@@ -1179,7 +1280,7 @@ static int insert_script_menu_resources(ROMlib_carbon_ppc_frame* call, bool font
         return 0;
     const uint32_t args[] = {menu, fonts ? (uint32_t)(int16_t)call->words[1] : call->words[1], (int16_t)call->words[2],
                              (int16_t)call->words[3]};
-    return !backend || (cfp_callback(backend, args, fonts ? 3 : 4, NULL) && cfp_private(&ref, 0x6d734, &menu, 1, NULL));
+    return !backend || (cfp_callback(backend, args, fonts ? 3 : 4, NULL) && update_automatic_menu_enablement(&ref, menu));
 }
 
 static int carbon_InsertFontResMenu(ROMlib_carbon_ppc_frame* call)
@@ -1306,10 +1407,30 @@ static int carbon_GetMenuItemHierarchicalID(ROMlib_carbon_ppc_frame* call)
     return menu_hierarchy_delegate(&ref, 0, args, &status) && menu_result(call, status);
 }
 
+static int invalidate_menu_command_cache(const ROMlib_carbon_reference* ref, uint32_t menu)
+{
+    uint32_t registry, status;
+    if (!menu_command_registry(ref, &registry))
+        return 0;
+    if (!registry)
+        return 1;
+    _Alignas(8) uint32_t node = 0;
+    const uint32_t get[] = {registry, menu, TICK("cmca"), 0, US_TO_SYN68K(&node)};
+    if (!cfp_collection(ref, 0xb6048, collection_get, get, NELEM(get), &status))
+        return 0;
+    const uint32_t cached = CL(node);
+    if (!status && cached != 1 && !cfp_collection(ref, 0xb6270, collection_dispose, &cached, 1, NULL))
+        return 0;
+    if (!menu_command_registry(ref, &registry) || !registry)
+        return 0;
+    const uint32_t remove[] = {registry, menu, TICK("cmca")};
+    return cfp_collection(ref, 0xb73b0, collection_remove, remove, NELEM(remove), NULL);
+}
+
 static int update_submenu_count(const ROMlib_carbon_reference* ref, uint32_t menu, int change)
 {
     uint32_t registry, status;
-    if (!cfp_private(ref, 0x6d3e0, NULL, 0, &registry))
+    if (!menu_command_registry(ref, &registry))
         return 0;
     if (!registry)
         return 1;
@@ -1368,7 +1489,7 @@ static int carbon_SetMenuItemHierarchicalID(ROMlib_carbon_ppc_frame* call)
         return available != 0;
     _Alignas(8) uint32_t stored = 0;
     const uint32_t lookup[] = {menu, item, US_TO_SYN68K(&stored)};
-    if (!cfp_private(&ref, 0xb38d0, lookup, NELEM(lookup), NULL))
+    if (!cfp_import(&ref, 0xb38d0, "CarbonLib", "GetMenuItemHierarchicalMenu", lookup, NELEM(lookup), NULL))
         return 0;
     const uint32_t child = CL(stored);
     const uint32_t root_slot = cfp_toc(&ref, (uint32_t)-0x4c4);
@@ -1390,7 +1511,7 @@ static int carbon_SetMenuItemHierarchicalID(ROMlib_carbon_ppc_frame* call)
     if (child && !cfp_private(&ref, 0x705c8, invalidate, NELEM(invalidate), NULL))
         return 0;
     return ((!id && !child) || (child && (int16_t)child_id == id) ||
-            (cfp_private(&ref, 0xb39c0, invalidate, 3, NULL) &&
+            (invalidate_saved_menu_items(&ref, invalidate, NULL) &&
              cfp_private(&ref, 0xb4728, invalidate, NELEM(invalidate), NULL))) &&
            menu_result(call, noErr);
 }
@@ -1475,7 +1596,7 @@ static int carbon_SetMenuItemHierarchicalMenu(ROMlib_carbon_ppc_frame* call)
     if (!dirty || !root_slot || !cfp_get(root_slot, &root))
         return 0;
     *dirty = 1;
-    if (!cfp_private(&ref, 0xb3798, &child, 1, NULL))
+    if (!cfp_import(&ref, 0xb3798, "CarbonLib", "RetainMenu", &child, 1, NULL))
         return 0;
     uint32_t status = noErr;
     if (menu == root && !insert_root_submenu(&ref, item, child, &status))
@@ -1560,8 +1681,8 @@ static int carbon_SetMenuTitleIcon(ROMlib_carbon_ppc_frame* call)
     }
     const uint32_t set_title[] = {menu, US_TO_SYN68K(title)};
     const uint32_t attributes[] = {menu, 0x04000000, 0};
-    return cfp_private(&ref, 0xb29e8, set_title, NELEM(set_title), NULL) &&
-           cfp_private(&ref, 0x6d7c4, attributes, NELEM(attributes), NULL) && menu_result(call, noErr);
+    return cfp_import(&ref, 0xb29e8, "CarbonLib", "SetMenuTitle", set_title, NELEM(set_title), NULL) &&
+           change_saved_menu_attributes(&ref, attributes, NULL) && menu_result(call, noErr);
 }
 
 static int carbon_GetMenuDefinition(ROMlib_carbon_ppc_frame* call)
@@ -1635,7 +1756,7 @@ static int set_menu_definition(const ROMlib_carbon_reference* ref, uint32_t menu
         !cfp_private(ref, 0xb4638, message, NELEM(message), NULL))
         return 0;
     *status = selection ? memFullErr : noErr;
-    return *status || cfp_private(ref, 0xb3750, &menu, 1, NULL);
+    return *status || cfp_import(ref, 0xb3750, "CarbonLib", "InvalidateMenuSize", &menu, 1, NULL);
 }
 
 static int carbon_SetMenuDefinition(ROMlib_carbon_ppc_frame* call)
@@ -1689,7 +1810,7 @@ static int carbon_AcquireRootMenu(ROMlib_carbon_ppc_frame* call)
     if (!slot || !cfp_get(slot, &root))
         return 0;
     if (root) {
-        if (!cfp_private(&ref, 0xb3798, &root, 1, NULL))
+        if (!cfp_import(&ref, 0xb3798, "CarbonLib", "RetainMenu", &root, 1, NULL))
             return 0;
         uint32_t collection, attributes = 0;
         int32_t status = -4;
@@ -1768,7 +1889,7 @@ static int carbon_SetRootMenu(ROMlib_carbon_ppc_frame* call)
     if (previous == menu)
         return menu_result(call, noErr);
     if ((previous && (!cfp_private(&ref, 0xb24a8, &previous, 1, NULL) || !cfp_write(slot, 0))) ||
-        !cfp_private(&ref, 0xb25f8, NULL, 0, NULL))
+        !cfp_import(&ref, 0xb25f8, "CarbonLib", "ClearMenuBar", NULL, 0, NULL))
         return 0;
 
     const int count = ROMlib_menu_item_count(handle);
@@ -1776,21 +1897,21 @@ static int carbon_SetRootMenu(ROMlib_carbon_ppc_frame* call)
         _Alignas(8) uint32_t stored = 0;
         const uint32_t read[] = {menu, (uint16_t)item, US_TO_SYN68K(&stored)};
         uint32_t status;
-        if (!cfp_private(&ref, 0xb38d0, read, NELEM(read), &status))
+        if (!cfp_import(&ref, 0xb38d0, "CarbonLib", "GetMenuItemHierarchicalMenu", read, NELEM(read), &status))
             return 0;
         if (status)
             return menu_result(call, paramErr);
         const uint32_t child = CL(stored);
         const uint32_t insert[] = {child, 0};
-        if (!prepare_root_submenu(&ref, child) || !cfp_private(&ref, 0xb25c8, insert, NELEM(insert), NULL))
+        if (!prepare_root_submenu(&ref, child) || !cfp_import(&ref, 0xb25c8, "CarbonLib", "InsertMenu", insert, NELEM(insert), NULL))
             return 0;
     }
     const uint32_t attributes[] = {menu, 0, 0x10000000};
-    if (!copy_root_hierarchy(&ref, menu) || !cfp_private(&ref, 0x6d7c4, attributes, NELEM(attributes), NULL) ||
+    if (!copy_root_hierarchy(&ref, menu) || !change_saved_menu_attributes(&ref, attributes, NULL) ||
         !cfp_get(slot, &previous))
         return 0;
     if (previous != menu && ((previous && !cfp_private(&ref, 0xb24a8, &previous, 1, NULL)) ||
-                             !cfp_private(&ref, 0xb3798, &menu, 1, NULL) || !cfp_write(slot, menu)))
+                             !cfp_import(&ref, 0xb3798, "CarbonLib", "RetainMenu", &menu, 1, NULL) || !cfp_write(slot, menu)))
         return 0;
     return menu_result(call, noErr);
 }
@@ -1849,7 +1970,7 @@ static int menu_insert_pascal_text(ROMlib_carbon_ppc_frame* call, int insert)
         if (ROMlib_menu_item_count(handle) <= before)
             return menu_result(call, memFullErr);
         const uint32_t update[] = {menu, (uint16_t)(position + 1), text};
-        return cfp_private(&ref, 0xb2610, update, NELEM(update), NULL) && menu_result(call, noErr);
+        return cfp_import(&ref, 0xb2610, "CarbonLib", "SetMenuItemText", update, NELEM(update), NULL) && menu_result(call, noErr);
     }
     const uint32_t args[] = {menu, text, after};
     if (!cfp_callback(delegate, args, insert ? 3 : 2, &status))
@@ -1860,11 +1981,11 @@ static int menu_insert_pascal_text(ROMlib_carbon_ppc_frame* call, int insert)
     const uint32_t index = insert && (uint16_t)(after + 1) < count ? (uint16_t)(after + 1) : count;
     const uint32_t invalidate[] = {menu, index, 1, 2};
     if (!cfp_private(&ref, 0xb4728, invalidate, NELEM(invalidate), NULL) ||
-        !cfp_private(&ref, 0x16ad4, &menu, 1, NULL) || !cfp_private(&ref, 0x6d734, &menu, 1, NULL))
+        !invalidate_menu_command_cache(&ref, menu) || !update_automatic_menu_enablement(&ref, menu))
         return 0;
     _Alignas(8) uint32_t child = 0;
     const uint32_t lookup[] = {menu, index, US_TO_SYN68K(&child)};
-    return cfp_private(&ref, 0xb38d0, lookup, NELEM(lookup), NULL) && (!child || update_submenu_count(&ref, menu, 1)) &&
+    return cfp_import(&ref, 0xb38d0, "CarbonLib", "GetMenuItemHierarchicalMenu", lookup, NELEM(lookup), NULL) && (!child || update_submenu_count(&ref, menu, 1)) &&
            menu_result(call, noErr);
 }
 
@@ -1901,11 +2022,10 @@ static int carbon_DeleteMenuItems(ROMlib_carbon_ppc_frame* call)
     }
     const uint32_t attributes[] = {menu, 0x08000000};
     uint32_t refresh;
-    if (!cfp_private(&ref, 0x6d734, &menu, 1, NULL) ||
-        !cfp_private(&ref, 0x6ddac, attributes, NELEM(attributes), &refresh))
+    if (!update_automatic_menu_enablement(&ref, menu) ||
+        !saved_menu_has_attributes(&ref, attributes, &refresh))
         return 0;
-    const uint32_t update[] = {menu, 0};
-    return (!refresh || cfp_private(&ref, 0x1bcd4, update, NELEM(update), NULL)) && menu_result(call, noErr);
+    return (!refresh || refresh_custom_menu_tracking(&ref, menu, false)) && menu_result(call, noErr);
 }
 
 static int carbon_GetMenuType(ROMlib_carbon_ppc_frame* call)
@@ -1984,11 +2104,11 @@ static int carbon_IsMenuKeyEvent(ROMlib_carbon_ppc_frame* call)
         return ready != 0;
 
     uint32_t type, kind;
-    if (!cfp_private(&ref, 0xb3360, &event, 1, &type))
+    if (!cfp_import(&ref, 0xb3360, "CarbonLib", "GetEventClass", &event, 1, &type))
         return 0;
     if (type != TICK("keyb"))
         return menu_result(call, 0);
-    if (!cfp_private(&ref, 0xb33d8, &event, 1, &kind))
+    if (!cfp_import(&ref, 0xb33d8, "CarbonLib", "GetEventKind", &event, 1, &kind))
         return 0;
     if (kind != 1 && kind != 2)
         return menu_result(call, 0);
@@ -1996,7 +2116,7 @@ static int carbon_IsMenuKeyEvent(ROMlib_carbon_ppc_frame* call)
     _Alignas(4) uint32_t bytes = 0;
     const uint32_t char_size[] = {event, TICK("kchr"), TICK("TEXT"), 0, 0, US_TO_SYN68K(&bytes), 0};
     uint32_t status;
-    if (!cfp_private(&ref, 0xb3240, char_size, NELEM(char_size), &status))
+    if (!cfp_import(&ref, 0xb3240, "CarbonLib", "GetEventParameter", char_size, NELEM(char_size), &status))
         return 0;
     if (status || CL(bytes) > 1)
         return menu_result(call, 0);
@@ -2009,18 +2129,18 @@ static int carbon_IsMenuKeyEvent(ROMlib_carbon_ppc_frame* call)
     search[7] = CL(options);
     if (CL(bytes) == 1) {
         const uint32_t read[] = {event, TICK("kchr"), TICK("TEXT"), 0, 1, 0, US_TO_SYN68K(flags + 27)};
-        if (!cfp_private(&ref, 0xb3240, read, NELEM(read), NULL))
+        if (!cfp_import(&ref, 0xb3240, "CarbonLib", "GetEventParameter", read, NELEM(read), NULL))
             return 0;
     }
     else {
         const uint32_t unicode_size[] = {event, TICK("kuni"), TICK("utxt"), 0, 0, US_TO_SYN68K(&bytes), 0};
-        if (!cfp_private(&ref, 0xb3240, unicode_size, NELEM(unicode_size), &status))
+        if (!cfp_import(&ref, 0xb3240, "CarbonLib", "GetEventParameter", unicode_size, NELEM(unicode_size), &status))
             return 0;
         if (status || CL(bytes) != 2)
             return menu_result(call, 0);
         _Alignas(2) uint16_t character = 0;
         const uint32_t read[] = {event, TICK("kuni"), TICK("utxt"), 0, 2, 0, US_TO_SYN68K(&character)};
-        if (!cfp_private(&ref, 0xb3240, read, NELEM(read), NULL))
+        if (!cfp_import(&ref, 0xb3240, "CarbonLib", "GetEventParameter", read, NELEM(read), NULL))
             return 0;
         const uint32_t string = ROMlib_cfstring_characters(0, read[6], 1);
         if (!string)
@@ -2042,8 +2162,8 @@ static int carbon_IsMenuKeyEvent(ROMlib_carbon_ppc_frame* call)
 
     const uint32_t modifiers[] = {event, TICK("kmod"), TICK("magn"), 0, 4, 0, US_TO_SYN68K(&search[4])};
     const uint32_t key_code[] = {event, TICK("kcod"), TICK("magn"), 0, 4, 0, US_TO_SYN68K(&search[5])};
-    if (!cfp_private(&ref, 0xb3240, modifiers, NELEM(modifiers), NULL) ||
-        !cfp_private(&ref, 0xb3240, key_code, NELEM(key_code), &status))
+    if (!cfp_import(&ref, 0xb3240, "CarbonLib", "GetEventParameter", modifiers, NELEM(modifiers), NULL) ||
+        !cfp_import(&ref, 0xb3240, "CarbonLib", "GetEventParameter", key_code, NELEM(key_code), &status))
         return 0;
     if (status)
         flags[0] = 0;
@@ -2102,7 +2222,7 @@ static int carbon_InvalidateMenuEnabling(ROMlib_carbon_ppc_frame* call)
     if (!menu && !cfp_private(&reference, 0x6fcbc, NULL, 0, &menu))
         return 0;
     const uint32 invalid[] = {menu, UINT32_C(0x00200000), 0};
-    if (!cfp_private(&reference, 0x6d7c4, invalid, NELEM(invalid), NULL) ||
+    if (!change_saved_menu_attributes(&reference, invalid, NULL) ||
         !cfp_private(&reference, 0x70140, &menu, 1, &tracking))
         return 0;
     if (!tracking) {
@@ -2114,47 +2234,199 @@ static int carbon_InvalidateMenuEnabling(ROMlib_carbon_ppc_frame* call)
             if (!cfp_private(&reference, 0x6fcbc, NULL, 0, &root))
                 return 0;
             const uint32 parent[] = {root, UINT32_C(0x00100000), 0};
-            if (!cfp_private(&reference, 0x6d7c4, parent, NELEM(parent), NULL))
+            if (!change_saved_menu_attributes(&reference, parent, NULL))
                 return 0;
         }
     }
     return menu_result(call, noErr);
 }
 
-static int carbon_InvalidateMenuItems(ROMlib_carbon_ppc_frame* call)
+static int read_saved_menu_item_attributes(const ROMlib_carbon_reference* ref, const uint32_t args[4])
 {
-    const uint32 menu = call->words[0];
-    if (!menu)
-        return menu_result(call, menu_invalid);
-    const uint16 first = call->words[1];
-    const uint64 last = (uint64)first + call->words[2] - 1;
-    const int count = ROMlib_menu_item_count(carbon_menu_handle(menu));
-    if (!first || count < 0 || last > (unsigned)count)
-        return menu_result(call, paramErr);
-    ROMlib_carbon_reference reference;
-    int ready = menu_get_reference("InvalidateMenuItems", 0x1c7e4, call, &reference, -4);
-    if (ready != 1)
-        return ready == 2;
-    const uint32 check_tracking[] = {menu, UINT32_C(0x20000000)};
-    uint32 tracking;
-    if (!cfp_private(&reference, 0x6ddac, check_tracking, NELEM(check_tracking), &tracking))
+    const uint32_t menu = args[0], item = (uint16_t)args[1], output = args[3];
+    const uint32_t property[] = {menu, item, TICK("attr"), 4, 0, output};
+    return cfp_write(output, 0) && cfp_private(ref, 0xb4608, property, NELEM(property), NULL) &&
+           cfp_private(ref, 0x6dfac, args, 4, NULL);
+}
+
+static int change_saved_menu_item_attributes(const ROMlib_carbon_reference* ref, const uint32_t args[5],
+                                             uint32_t* result)
+{
+    const uint32_t menu = args[0], item = (uint16_t)args[1], set = args[2], clear = args[3], updates = args[4];
+    const uint32_t requested = set | clear;
+    uint32_t status = noErr;
+    if (result)
+        *result = noErr;
+    if (!requested)
+        return 1;
+    if (set == clear) {
+        if (result)
+            *result = paramErr;
+        return 1;
+    }
+    /* The appearance callbacks for hiding and alternate item display still run in the fragment. */
+    if (requested & 6)
+        return cfp_private(ref, 0x6e1a4, args, 5, result);
+
+    _Alignas(8) uint32_t old = 0;
+    const uint32_t get[] = {menu, item, TICK("attr"), 4, 0, US_TO_SYN68K(&old)};
+    if (!cfp_private(ref, 0xb4608, get, NELEM(get), NULL))
         return 0;
-    for (uint32 item = last; item >= first; --item) {
-        const uint32 invalid[] = {menu, item, UINT32_C(0x80000000), 0, UINT32_MAX};
-        if (tracking && !cfp_private(&reference, 0x6e1a4, invalid, NELEM(invalid), NULL))
-            return 0;
-        const uint32 pixels[] = {menu, item, TICK("expi")};
-        if (!cfp_private(&reference, 0xb4668, pixels, NELEM(pixels), NULL))
+    const uint32_t attributes = (CL(old) | set) & ~clear;
+    const uint32_t effective[] = {menu, item, requested, US_TO_SYN68K(&old)};
+    if (!cfp_private(ref, 0x6dfac, effective, NELEM(effective), NULL))
+        return 0;
+
+    _Alignas(8) const uint32_t saved = CL(attributes);
+    const uint32_t put[] = {menu, item, TICK("attr"), 4, US_TO_SYN68K(&saved)};
+    if (!cfp_private(ref, 0xb4650, put, NELEM(put), &status))
+        return 0;
+    if (result)
+        *result = status;
+    if (status)
+        return 1;
+
+    const uint32_t changed = (CL(old) ^ attributes) & requested;
+    if (changed & 1) {
+        const uint32_t toggle[] = {menu, item};
+        const bool disabled = attributes & 1;
+        if (!cfp_import(ref, disabled ? 0xb2790 : 0xb2778, "CarbonLib",
+                        disabled ? "DisableMenuItem" : "EnableMenuItem", toggle, NELEM(toggle), NULL))
             return 0;
     }
-    return cfp_private(&reference, 0xb3750, &menu, 1, NULL) && menu_result(call, noErr);
+    if ((updates & 1) && (changed & 8)) {
+        if (!refresh_custom_menu_tracking(ref, menu, (attributes & 8) != 0))
+            return 0;
+    }
+    if ((updates & 8) && (changed & 0x400)) {
+        const uint32_t invalidate[] = {menu, item, 1, 1};
+        if (!cfp_private(ref, 0xb4728, invalidate, NELEM(invalidate), NULL))
+            return 0;
+    }
+    if ((updates & 4) && (changed & 0x400005e3)) {
+        const uint32_t redraw[] = {menu, item, 1};
+        return invalidate_saved_menu_items(ref, redraw, NULL);
+    }
+    return 1;
+}
+
+static int invalidate_saved_menu_items(const ROMlib_carbon_reference* ref, const uint32_t args[3],
+                                        uint32_t* status)
+{
+    const uint32_t menu = args[0];
+    const uint16_t first = args[1];
+    const uint64_t last = (uint64_t)first + args[2] - 1;
+    const int count = ROMlib_menu_item_count(carbon_menu_handle(menu));
+    const uint32_t error = !menu ? menu_invalid : !first || count < 0 || last > (unsigned)count ? paramErr : noErr;
+    if (status)
+        *status = error;
+    if (error)
+        return 1;
+
+    const uint32_t check_tracking[] = {menu, 0x20000000};
+    uint32_t tracking;
+    if (!saved_menu_has_attributes(ref, check_tracking, &tracking))
+        return 0;
+    for (uint32_t item = last; item >= first; --item) {
+        const uint32_t invalid[] = {menu, item, 0x80000000, 0, UINT32_MAX};
+        if (tracking && !change_saved_menu_item_attributes(ref, invalid, NULL))
+            return 0;
+        const uint32_t pixels[] = {menu, item, TICK("expi")};
+        if (!cfp_private(ref, 0xb4668, pixels, NELEM(pixels), NULL))
+            return 0;
+    }
+    return cfp_import(ref, 0xb3750, "CarbonLib", "InvalidateMenuSize", &menu, 1, NULL);
+}
+
+static int carbon_InvalidateMenuItems(ROMlib_carbon_ppc_frame* call)
+{
+    if (!call->words[0])
+        return menu_result(call, menu_invalid);
+    const uint16_t first = call->words[1];
+    const uint64_t last = (uint64_t)first + call->words[2] - 1;
+    const int count = ROMlib_menu_item_count(carbon_menu_handle(call->words[0]));
+    if (!first || count < 0 || last > (unsigned)count)
+        return menu_result(call, paramErr);
+
+    ROMlib_carbon_reference reference;
+    const int ready = menu_get_reference("InvalidateMenuItems", 0x1c7e4, call, &reference, -4);
+    if (ready != 1)
+        return ready == 2;
+    uint32_t status;
+    return invalidate_saved_menu_items(&reference, call->words, &status) && menu_result(call, status);
+}
+
+static int menu_tracking_descriptor(const ROMlib_carbon_reference* ref, int slot_offset, int procedure_offset,
+                                    uint32_t signature, uint32_t* descriptor)
+{
+    const uint32_t slot = cfp_toc(ref, (uint32_t)slot_offset);
+    if (!slot || !cfp_get(slot, descriptor))
+        return 0;
+    if (*descriptor)
+        return 1;
+    const uint32_t args[] = {cfp_toc(ref, (uint32_t)procedure_offset), signature, 1};
+    return cfp_private(ref, 0xb5850, args, NELEM(args), descriptor) && cfp_write(slot, *descriptor);
+}
+
+static int refresh_custom_menu_tracking(const ROMlib_carbon_reference* ref, uint32_t menu, bool present)
+{
+    if (!present) {
+        const int count = ROMlib_menu_item_count(carbon_menu_handle(menu));
+        for (int item = count; item > 0; --item) {
+            _Alignas(8) uint32_t attributes = 0;
+            const uint32_t args[] = {menu, (uint16_t)item, US_TO_SYN68K(&attributes)};
+            uint32_t status;
+            if (!cfp_import(ref, 0xb2868, "CarbonLib", "GetMenuItemAttributes", args, NELEM(args), &status))
+                return 0;
+            if (!status && (CL(attributes) & 8)) {
+                present = true;
+                break;
+            }
+        }
+    }
+
+    const uint32_t tracking_flag = 0x08000000;
+    const uint32_t query[] = {menu, tracking_flag};
+    uint32_t tracking = 0;
+    if (menu && !saved_menu_has_attributes(ref, query, &tracking))
+        return 0;
+    if (present == (tracking != 0))
+        return 1;
+    const uint32_t change[] = {menu, present ? tracking_flag : 0, present ? 0 : tracking_flag};
+    if (!change_saved_menu_attributes(ref, change, NULL))
+        return 0;
+    if (!present)
+        return 1;
+
+    uint32_t handler, target;
+    if (!menu_tracking_descriptor(ref, -0x1578, -0x1574, 0xff0, &handler) ||
+        !cfp_import(ref, 0xb3558, "CarbonLib", "GetMenuEventTarget", &menu, 1, &target))
+        return 0;
+    const uint32_t install[] = {target, handler, 1, US_TO_SYN68K(ref->toc) + 0x7310, 0, 0};
+    if (!cfp_import(ref, 0xb35a0, "CarbonLib", "InstallEventHandler", install, NELEM(install), NULL))
+        return 0;
+
+    const uint32_t flag_address = cfp_toc(ref, (uint32_t)-0x1568);
+    Byte* installed = flag_address ? ROMlib_carbon_guest_memory(flag_address, 1, 1) : NULL;
+    if (!installed)
+        return 0;
+    if (!*installed) {
+        uint32_t observer;
+        if (!menu_tracking_descriptor(ref, -0x1570, -0x156c, 0xfc1, &observer))
+            return 0;
+        const uint32_t observe[] = {observer, 8, 0};
+        if (!cfp_private(ref, 0xb4c50, observe, NELEM(observe), NULL))
+            return 0;
+        *installed = 1;
+    }
+    return 1;
 }
 
 static int menu_saved_item_invalid(const ROMlib_carbon_reference* reference, uint32 menu, uint16 item, uint32* invalid)
 {
     _Alignas(16) uint32 attrs = 0;
     const uint32 args[] = {menu, item, UINT32_C(0x80000000), US_TO_SYN68K(&attrs)};
-    if (!cfp_private(reference, 0x6e06c, args, NELEM(args), NULL))
+    if (!read_saved_menu_item_attributes(reference, args))
         return 0;
     *invalid = CL(attrs) >> 31;
     return 1;
@@ -2300,7 +2572,7 @@ static int carbon_UpdateInvalidMenuItems(ROMlib_carbon_ppc_frame* call)
     const uint32 port_output = US_TO_SYN68K(&port);
     if (!cfp_get_port(&reference, port_output))
         return 0;
-    int success = cfp_private(&reference, 0xb6858, &menu, 1, NULL);
+    int success = cfp_import(&reference, 0xb6858, "InterfaceLib", "CalcMenuSize", &menu, 1, NULL);
     boolean_t topmost;
     const mbdfentry* entry = success ? menu_tracking_entry(menu, &topmost) : NULL;
     if (entry)
@@ -2341,7 +2613,7 @@ static int carbon_GetMenuItemAttributes(ROMlib_carbon_ppc_frame* call)
         return ready == 2;
     _Alignas(16) uint32 attrs = 0;
     const uint32 args[] = {menu, item, UINT32_MAX, US_TO_SYN68K(&attrs)};
-    if (!cfp_private(&reference, 0x6e06c, args, NELEM(args), NULL))
+    if (!read_saved_menu_item_attributes(&reference, args))
         return 0;
     uint32 overrides[2] = {0, 0};
     menu_item_attr_overrides(handle, item, overrides);
@@ -2366,7 +2638,7 @@ static int carbon_ChangeMenuItemAttributes(ROMlib_carbon_ppc_frame* call)
     const uint32 set = call->words[2] & menu_public_item_attrs, clear = call->words[3] & menu_public_item_attrs;
     const uint32 args[] = {menu, item, set, clear, UINT32_MAX};
     uint32 result;
-    if (!cfp_private(&reference, 0x6e1a4, args, NELEM(args), &result))
+    if (!change_saved_menu_item_attributes(&reference, args, &result))
         return 0;
     if (!result && ((set | clear) & ~menu_item_disabled)) {
         uint32 overrides[2] = {0, 0};
@@ -2606,7 +2878,8 @@ static int menu_item_field(ROMlib_carbon_ppc_frame* call, enum menu_item_field f
             if (!cfp_private(&reference, 0xb2880, virtual_key_attribute, NELEM(virtual_key_attribute), NULL))
                 return 0;
         }
-        if (!cfp_private(&reference, key ? 0xb4728 : 0xb39c0, invalidate, key ? 4 : 3, NULL))
+        if (!(key ? cfp_private(&reference, 0xb4728, invalidate, 4, NULL)
+                   : invalidate_saved_menu_items(&reference, invalidate, NULL)))
             return 0;
     }
     return menu_result(call, status);
@@ -3043,7 +3316,7 @@ static int carbon_menu_command(const char* name, uint32_t offset, enum carbon_me
         if (!status && CL(old) != words[2]) {
             if (!menu_item_command(menu, handle, item, words[2], true, &status))
                 return 0;
-            if (!status && !cfp_private(&ref, 0x16ad4, &menu, 1, NULL))
+            if (!status && !invalidate_menu_command_cache(&ref, menu))
                 return 0;
         }
         call->words[0] = (uint32_t)status;
@@ -3085,13 +3358,13 @@ static int carbon_menu_command(const char* name, uint32_t offset, enum carbon_me
         break;
     case command_set_mark: {
         const uint32_t args[] = {search.menu, search.item, (uint32_t)(int32_t)(int8_t)words[2]};
-        if (!cfp_private(&ref, 0xb6840, args, 3, NULL))
+        if (!cfp_import(&ref, 0xb6840, "InterfaceLib", "SetItemMark", args, 3, NULL))
             return 0;
         break;
     }
     case command_get_mark: {
         const uint32_t args[] = {search.menu, search.item, words[2]};
-        if (words[2] && !cfp_private(&ref, 0xb2628, args, 3, NULL))
+        if (words[2] && !cfp_import(&ref, 0xb2628, "CarbonLib", "GetItemMark", args, 3, NULL))
             return 0;
         break;
     }
@@ -3158,7 +3431,7 @@ static int carbon_SetMenuItemTextEncoding(ROMlib_carbon_ppc_frame* call)
         ref.code_offset == 0x5f018 && ref.code_size == 0xb8fb4 && ref.toc && ref.toc_offset == 0x2f78 &&
         ref.toc_size == 0x10f0c) {
         const uint32_t invalidate[] = {call->words[0], item, 1};
-        if (!cfp_private(&ref, 0xb39c0, invalidate, 3, NULL))
+        if (!invalidate_saved_menu_items(&ref, invalidate, NULL))
             return 0;
     }
     call->words[0] = status;
@@ -3201,7 +3474,7 @@ static int menu_text_copy(const ROMlib_carbon_reference* ref, uint32_t menu, uin
         if (item) {
             ROMlib_carbon_ppc_frame get = {.words = {menu, item, address}};
             const uint32_t script[] = {menu, item, US_TO_SYN68K(&item_encoding)};
-            if (!carbon_vector_GetMenuItemText(&get) || !cfp_private(ref, 0xb67e0, script, 3, status))
+            if (!carbon_vector_GetMenuItemText(&get) || !cfp_import(ref, 0xb67e0, "AppearanceLib", "GetMenuItemTextEncoding", script, 3, status))
                 return 0;
             if (!*status)
                 encoding = CL(item_encoding);
@@ -3231,8 +3504,8 @@ static int menu_text_update(const ROMlib_carbon_reference* ref, enum carbon_menu
 
     _Alignas(256) Byte text[256] = {1, ' '};
     uint32_t encoding;
-    const uint32_t address = US_TO_SYN68K(text), convert[] = {string, address};
-    int ok = cfp_private(ref, 0x3374c, convert, 2, &encoding);
+    const uint32_t address = US_TO_SYN68K(text);
+    int ok = cfp_encode_pascal(ref, string, text, &encoding);
     if (ok && encoding == UINT32_MAX) {
         /* Some installed systems lack the Unicode-to-script run tables.
            A complete conversion to the system encoding still gives the
@@ -3256,11 +3529,11 @@ static int menu_text_update(const ROMlib_carbon_reference* ref, enum carbon_menu
     uint32_t old = 0, property_status = noErr;
     if (operation == text_set_title) {
         const uint32_t set[] = {menu, address};
-        ok = cfp_private(ref, 0xb29e8, set, 2, NULL);
+        ok = cfp_import(ref, 0xb29e8, "CarbonLib", "SetMenuTitle", set, 2, NULL);
     }
     else if (operation == text_set_item) {
         const uint32_t set[] = {menu, item, address};
-        ok = cfp_private(ref, 0xb2610, set, 3, NULL) && menu_text_cached(ref, menu, item, &old);
+        ok = cfp_import(ref, 0xb2610, "CarbonLib", "SetMenuItemText", set, 3, NULL) && menu_text_cached(ref, menu, item, &old);
     }
     else {
         const int before = ROMlib_menu_item_count(handle);
@@ -3273,7 +3546,7 @@ static int menu_text_update(const ROMlib_carbon_reference* ref, enum carbon_menu
         }
         else {
             const uint32_t add[] = {menu, address};
-            ok = cfp_private(ref, 0xb2550, add, 2, NULL);
+            ok = cfp_import(ref, 0xb2550, "CarbonLib", "AppendMenuItemText", add, 2, NULL);
         }
         const int after = ok ? ROMlib_menu_item_count(handle) : -1;
         if (after <= before) {
@@ -3286,8 +3559,8 @@ static int menu_text_update(const ROMlib_carbon_reference* ref, enum carbon_menu
         if (insert) {
             const uint32_t shift[] = {menu, item, 1, 2};
             const uint32_t set[] = {menu, item, address};
-            ok = cfp_private(ref, 0xb4728, shift, 4, NULL) && cfp_private(ref, 0xb2610, set, 3, NULL) &&
-                 cfp_private(ref, 0x16ad4, &menu, 1, NULL);
+            ok = cfp_private(ref, 0xb4728, shift, 4, NULL) && cfp_import(ref, 0xb2610, "CarbonLib", "SetMenuItemText", set, 3, NULL) &&
+                 invalidate_menu_command_cache(ref, menu);
         }
     }
     if (ok && item) {
@@ -3312,21 +3585,21 @@ static int menu_text_update(const ROMlib_carbon_reference* ref, enum carbon_menu
 
     if (operation == text_set_item) {
         const uint32_t invalidate[] = {menu, item, 1};
-        if (!cfp_private(ref, 0xb39c0, invalidate, 3, NULL))
+        if (!invalidate_saved_menu_items(ref, invalidate, NULL))
             return 0;
     }
     else if (operation == text_append || operation == text_insert) {
         const uint32_t attributes = words[operation == text_insert ? 3 : 2];
         const uint32_t command = words[operation == text_insert ? 4 : 3];
         const uint32_t change[] = {menu, item, attributes & 0x3fffffff, 0, UINT32_MAX};
-        if (attributes && !cfp_private(ref, 0x6e1a4, change, 5, NULL))
+        if (attributes && !change_saved_menu_item_attributes(ref, change, NULL))
             return 0;
         if (command) {
             if (!menu_item_command(menu, handle, item, command, true, status))
                 return 0;
             if (*status)
                 return 1;
-            if (!cfp_private(ref, 0x16ad4, &menu, 1, NULL))
+            if (!invalidate_menu_command_cache(ref, menu))
                 return 0;
         }
         if (operation == text_append && words[4]) {

@@ -316,15 +316,6 @@ static int windows_process_state(uint32_t* state)
     return windows_current_process(&process) && (!process || cfp_get(process + 8, state));
 }
 
-static int windows_call_import(const ROMlib_carbon_reference* ref, uint32 offset, const char* library,
-                               const char* name, const uint32* arguments, unsigned count, uint32* result)
-{
-    const ROMlib_carbon_export* entry = ROMlib_carbon_find_library_export(library, name, 2);
-    if (!entry || entry->signature != ROMLIB_CARBON_PPC_FRAME)
-        return cfp_private(ref, offset, arguments, count, result);
-    return cfp_native_frame((ROMlib_carbon_frame_entry)entry->function, arguments, count, result);
-}
-
 static int windows_next_activation_event(const ROMlib_carbon_reference* ref, ROMlib_carbon_ppc_frame* call)
 {
     const uint32_t output = call->words[0], active_output = call->words[1];
@@ -501,7 +492,7 @@ static int windows_hilite_drag(const ROMlib_carbon_reference* ref, ROMlib_carbon
     if (!manager_port || !cfp_write(record + 0x64, hilite_state))
         return 0;
     const uint32_t sound = hilite_state ? 0x64746869 : 0x64747568;
-    if (!windows_call_import(ref, 0x1c2b8, "AppearanceLib", "PlayThemeSound", &sound, 1, NULL))
+    if (!cfp_import(ref, 0x1c2b8, "AppearanceLib", "PlayThemeSound", &sound, 1, NULL))
         return 0;
     GrafPtr saved_port = thePort;
     SetPort(manager_port);
@@ -750,7 +741,7 @@ static int windows_proxy_icon(const ROMlib_carbon_reference* ref, ROMlib_carbon_
     if (stored && !status)
         return window_result(call, noErr);
     uint32_t icon;
-    return cfp_get(output, &icon) && windows_call_import(ref, 0x1c840, "IconServicesLib", "ReleaseIconRef", &icon, 1, NULL) && stored && window_result(call, status);
+    return cfp_get(output, &icon) && cfp_import(ref, 0x1c840, "IconServicesLib", "ReleaseIconRef", &icon, 1, NULL) && stored && window_result(call, status);
 }
 
 static int windows_redraw_proxy(const ROMlib_carbon_reference* ref, uint32_t record, uint32_t window)
@@ -783,7 +774,7 @@ static int windows_clear_proxy_icon(const ROMlib_carbon_reference* ref, uint32_t
     const uint32_t remove[] = {record, window_system_creator, proxy_icon_tag};
     const uint32_t icon = CL(encoded);
     return windows_remove_saved_property(ref, remove, &status) && !status &&
-           windows_call_import(ref, 0x1c840, "IconServicesLib", "ReleaseIconRef", &icon, 1, NULL);
+           cfp_import(ref, 0x1c840, "IconServicesLib", "ReleaseIconRef", &icon, 1, NULL);
 }
 
 static int windows_assign_proxy_alias(const ROMlib_carbon_reference* ref, uint32_t window, uint32_t record,
@@ -812,7 +803,7 @@ static int windows_assign_proxy_icon(const ROMlib_carbon_reference* ref, uint32_
                                      uint32_t icon, ROMlib_carbon_ppc_frame* call)
 {
     uint32_t status;
-    if (!windows_call_import(ref, 0x1ca20, "IconServicesLib", "AcquireIconRef", &icon, 1, &status))
+    if (!cfp_import(ref, 0x1ca20, "IconServicesLib", "AcquireIconRef", &icon, 1, &status))
         return 0;
     if ((int16_t)status)
         return window_result(call, (int16_t)status);
@@ -826,7 +817,7 @@ static int windows_assign_proxy_icon(const ROMlib_carbon_reference* ref, uint32_
         return 0;
     const uint32_t old_icon = old_status ? 0 : CL(previous);
     const uint32_t release = status ? icon : old_icon;
-    if (release && !windows_call_import(ref, 0x1c840, "IconServicesLib", "ReleaseIconRef", &release, 1, NULL))
+    if (release && !cfp_import(ref, 0x1c840, "IconServicesLib", "ReleaseIconRef", &release, 1, NULL))
         return 0;
     return windows_redraw_proxy(ref, record, window) && window_result(call, status);
 }
@@ -871,7 +862,7 @@ static int windows_change_proxy(const ROMlib_carbon_reference* ref, uint32_t off
             return window_result(call, (int16_t)status);
         const uint32_t icon = CL(output);
         const int ok = windows_assign_proxy_icon(ref, record, window, icon, call);
-        return (!icon || windows_call_import(ref, 0x1c840, "IconServicesLib", "ReleaseIconRef", &icon, 1, NULL)) && ok;
+        return (!icon || cfp_import(ref, 0x1c840, "IconServicesLib", "ReleaseIconRef", &icon, 1, NULL)) && ok;
     }
 
     const uint32_t remove[] = {record, window_system_creator, proxy_file_tag};
@@ -1617,7 +1608,7 @@ static int windows_prepare_paint_clip(const ROMlib_carbon_reference* ref, uint32
     if (!cfp_get(depth_address, &depth) || !cfp_write(depth_address, depth + 1))
         return 0;
     uint32_t desktop_region, content;
-    int ok = windows_call_import(ref, 0x1b238, "InterfaceLib", "GetGrayRgn", NULL, 0, &desktop_region) &&
+    int ok = cfp_import(ref, 0x1b238, "InterfaceLib", "GetGrayRgn", NULL, 0, &desktop_region) &&
              cfp_get(window + 0x76, &content);
     if (ok) {
         const uint32_t intersection[] = {content, desktop_region, visible};
@@ -2347,7 +2338,7 @@ static int windows_file_may_be_picture(const ROMlib_carbon_reference* ref, ROMli
     query.hFileInfo.ioDirID = spec->parID;
     const uint32_t address = US_TO_SYN68K(&query);
     uint32_t status;
-    if (!windows_call_import(ref, 0x1b370, "InterfaceLib", "PBGetCatInfoSync", &address, 1, &status))
+    if (!cfp_import(ref, 0x1b370, "InterfaceLib", "PBGetCatInfoSync", &address, 1, &status))
         return 0;
     if ((int16_t)status)
         return window_result(call, (int16_t)status);
@@ -2380,7 +2371,7 @@ static int windows_read_picture_data_fork(const ROMlib_carbon_reference* ref, ui
     const uint32_t file_ref = (int16_t)CW(encoded_file_ref);
     _Alignas(8) uint32_t end = 0, length = 0;
     const uint32_t query[] = {file_ref, US_TO_SYN68K(&end)};
-    int ok = windows_call_import(ref, 0x1b400, "InterfaceLib", "GetEOF", query, NELEM(query), &status);
+    int ok = cfp_import(ref, 0x1b400, "InterfaceLib", "GetEOF", query, NELEM(query), &status);
     Handle picture = NULL;
     if (ok && !(int16_t)status) {
         const int32_t extent = CL(end);
@@ -2389,7 +2380,7 @@ static int windows_read_picture_data_fork(const ROMlib_carbon_reference* ref, ui
         else {
             length = CL(extent - pict_file_prefix_size);
             const uint32_t position[] = {file_ref, 3, pict_file_prefix_size};
-            ok = windows_call_import(ref, 0x1b418, "InterfaceLib", "SetFPos", position, NELEM(position), &status);
+            ok = cfp_import(ref, 0x1b418, "InterfaceLib", "SetFPos", position, NELEM(position), &status);
             if (ok && !(int16_t)status) {
                 picture = NewHandleSys(CL(length));
                 if (!picture)
@@ -2400,11 +2391,11 @@ static int windows_read_picture_data_fork(const ROMlib_carbon_reference* ref, ui
     if (picture) {
         HLock(picture);
         const uint32_t read[] = {file_ref, US_TO_SYN68K(&length), US_TO_SYN68K(STARH(picture))};
-        ok = windows_call_import(ref, 0x1b490, "InterfaceLib", "FSRead", read, NELEM(read), &status);
+        ok = cfp_import(ref, 0x1b490, "InterfaceLib", "FSRead", read, NELEM(read), &status);
         HUnlock(picture);
     }
     if (ok)
-        ok = windows_call_import(ref, 0x1b4a8, "InterfaceLib", "FSClose", &file_ref, 1, NULL);
+        ok = cfp_import(ref, 0x1b4a8, "InterfaceLib", "FSClose", &file_ref, 1, NULL);
     if (ok && !(int16_t)status && picture && cfp_write(output, US_TO_SYN68K(picture)))
         return window_result(call, noErr);
     if (picture)
@@ -2740,7 +2731,7 @@ static int windows_collapse_visible(const ROMlib_carbon_reference* ref, uint32_t
         *status = -666;
         return 1;
     }
-    if (!windows_call_import(ref, 0x1c2b8, "AppearanceLib", "PlayThemeSound", &sound, 1, NULL) || !cfp_private(ref, 0x1c1e0, &window, 1, NULL))
+    if (!cfp_import(ref, 0x1c2b8, "AppearanceLib", "PlayThemeSound", &sound, 1, NULL) || !cfp_private(ref, 0x1c1e0, &window, 1, NULL))
         return 0;
     *flags |= 1;
     uint32_t content;
@@ -2793,7 +2784,7 @@ static int windows_toggle_collapse(const ROMlib_carbon_reference* ref, uint32_t 
             return 0;
         const uint32_t sound = utility ? 0x75657870 : 0x77657870;
         const uint32_t size[] = {window, RECT_WIDTH(bounds), RECT_HEIGHT(bounds), 1};
-        return windows_call_import(ref, 0x1c2b8, "AppearanceLib", "PlayThemeSound", &sound, 1, NULL) && cfp_native_frame(carbon_vector_SizeWindow, size, NELEM(size), NULL);
+        return cfp_import(ref, 0x1c2b8, "AppearanceLib", "PlayThemeSound", &sound, 1, NULL) && cfp_native_frame(carbon_vector_SizeWindow, size, NELEM(size), NULL);
     }
     uint32_t region;
     if (!windows_borrow_region(ref, &region))
@@ -2975,7 +2966,7 @@ static int windows_visual_class(const ROMlib_carbon_reference* ref, ROMlib_carbo
         return window_result(call, paramErr);
     _Alignas(16) uint32_t flags = 0;
     const uint32_t arguments[] = {window, US_TO_SYN68K(&flags)};
-    if (!windows_call_import(ref, 0x1c2a0, "AppearanceLib", "GetWindowFeatures", arguments, 2, &status))
+    if (!cfp_import(ref, 0x1c2a0, "AppearanceLib", "GetWindowFeatures", arguments, 2, &status))
         return 0;
     uint32_t visual_class;
     if (status) {
@@ -3094,13 +3085,13 @@ static int windows_handle_title_double_click(const ROMlib_carbon_reference* ref,
         return 0;
     if (front) {
         const uint32_t query[] = {front, output};
-        if (!windows_call_import(ref, 0x1c2a0, "AppearanceLib", "GetWindowFeatures", query, NELEM(query), &status))
+        if (!cfp_import(ref, 0x1c2a0, "AppearanceLib", "GetWindowFeatures", query, NELEM(query), &status))
             return 0;
         if (!status && (CL(features) & 8))
             return window_result(call, false);
     }
     const uint32_t query[] = {window, output};
-    if (!windows_call_import(ref, 0x1c2a0, "AppearanceLib", "GetWindowFeatures", query, NELEM(query), &status))
+    if (!cfp_import(ref, 0x1c2a0, "AppearanceLib", "GetWindowFeatures", query, NELEM(query), &status))
         return 0;
     const uint32_t flags = status ? 0 : CL(features);
     if ((flags & 0x48) == 0x48 || windows_legacy_title(front, true) || windows_legacy_title(window, true))
@@ -3223,7 +3214,7 @@ static int windows_transition_with_reference(const ROMlib_carbon_reference* ref,
         const unsigned family = kind == 5 ? 3 : (kind >= 1 && kind <= 4 ? (kind + 1) / 2 : 0);
         _Alignas(8) Rect small = origin ? *origin : transition_center(&bounds);
         const uint32_t animation[] = {US_TO_SYN68K(&small), US_TO_SYN68K(&bounds), show};
-        ok = windows_call_import(ref, 0x1c2b8, "AppearanceLib", "PlayThemeSound", &sounds[show][family], 1, NULL) &&
+        ok = cfp_import(ref, 0x1c2b8, "AppearanceLib", "PlayThemeSound", &sounds[show][family], 1, NULL) &&
              cfp_private(ref, 0x1d34, animation, NELEM(animation), NULL);
     }
     SetClip((RgnHandle)SYN68K_TO_US(clip));
@@ -3606,7 +3597,7 @@ int ROMlib_carbon_window_saved_screen_bits(const char* name, uint32_t offset, RO
         if (!bounds || !cfp_get(node + 0x10, &next) || next == node)
             return 0;
         const uint32_t move[] = {node + 4, (int16_t)(left - CW(bounds->left)), (int16_t)(top - CW(bounds->top))};
-        if (!windows_call_import(&ref, 0x1b760, "InterfaceLib", "OffsetRect", move, NELEM(move), NULL))
+        if (!cfp_import(&ref, 0x1b760, "InterfaceLib", "OffsetRect", move, NELEM(move), NULL))
             return 0;
         node = next;
     }
@@ -4389,8 +4380,7 @@ static int window_title(const ROMlib_carbon_reference* ref, enum carbon_property
     _Alignas(256) Byte text[256];
     if (!alternate) {
         uint32_t encoding;
-        const uint32_t encode[] = {string, US_TO_SYN68K(text)};
-        const int converted = cfp_private(ref, 0x3374c, encode, 2, &encoding);
+        const int converted = cfp_encode_pascal(ref, string, text, &encoding);
         if (!converted || encoding == UINT32_MAX) {
             void* object = converted ? ROMlib_carbon_guest_memory(string, 1, 0) : NULL;
             const uint32_t system_encoding = ROMlib_cfstring_system_encoding();
