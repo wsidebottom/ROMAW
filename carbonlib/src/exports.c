@@ -3178,6 +3178,8 @@ static const ROMlib_carbon_export exports[] = {
      ROMLIB_CARBON_PPC_ONLY},
     {"NSLGetDefaultDialogOptions", carbon_NSLGetDefaultDialogOptions, ROMLIB_CARBON_PPC_FRAME, 0x8c7, "NSLPPCLib",
      ROMLIB_CARBON_PPC_ONLY},
+    {"NSLNewThread", ROMlib_ppc_threads_service, ROMLIB_CARBON_PPC_THREAD, 0x8d8, "NSLPPCLib", ROMLIB_CARBON_PPC_ONLY},
+    {"NSLDisposeThread", ROMlib_ppc_threads_service, ROMLIB_CARBON_PPC_THREAD, 0x8d2, "NSLPPCLib", ROMLIB_CARBON_PPC_ONLY},
     {"NSLGetErrorStringsFromResource", carbon_NSLGetErrorStringsFromResource, ROMLIB_CARBON_PPC_FRAME, 0x8c2,
      "NSLPPCLib", ROMLIB_CARBON_PPC_ONLY},
     {"NSLHexDecodeText", carbon_NSLHexDecodeText, ROMLIB_CARBON_PPC_FRAME, 0x8c6, "NSLPPCLib", ROMLIB_CARBON_PPC_ONLY},

@@ -4388,6 +4388,14 @@ PRIVATE int ppc_resolve(void* opaque, const char* library, const char* name, uns
              (native->flags & ROMLIB_CARBON_PPC_ONLY)))
             native = NULL;
         if (native) {
+            /* The saved NSL wrappers maintain the lookup manager's thread list.
+               Resolve them directly so scheduler operations run on the live PPC context. */
+            if ((native->signature & ROMLIB_CARBON_PPC_THREAD) && native->reference_library &&
+                !strcmp(native->reference_library, "NSLPPCLib")) {
+                const int found = ppc_external_symbol(ctx, native->reference_library, name, symbol_class, address);
+                if (found)
+                    return found > 0;
+            }
             if (native->flags & ROMLIB_CARBON_EXTENSION) {
                 int found = ppc_external_symbol(ctx, library, name, symbol_class, address);
                 if (found)
@@ -4594,6 +4602,10 @@ PRIVATE int ppc_thread_invoke(void* opaque, uint32 procedure, uint32* args, unsi
 
 PRIVATE int ppc_thread_service(ppc_context* ctx, const char* name, ROMlib_ppc_registers* r)
 {
+    if (!strcmp(name, "NSLNewThread"))
+        name = "NewThread";
+    else if (!strcmp(name, "NSLDisposeThread"))
+        name = "DisposeThread";
     if (!ROMlib_ppc_threads_handles(name))
         return 0;
     /* Switching an active 68K callback would also require continuation of

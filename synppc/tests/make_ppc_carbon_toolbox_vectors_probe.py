@@ -3944,6 +3944,19 @@ def network_location_operations(probe):
         p.emit(0x807E0000 | (base + offset))
         p.expect(expected, message)
 
+    thread_entry = probe.far_raw(bytes(8))
+    p.routines.append((thread_entry[1], [0x38600000, 0x4E800020]))
+    thread_state = probe.far_raw(bytes(12))
+    thread_result = probe.ptr(thread_state[1] + 4)
+    thread_id = probe.slot(thread_state[1])
+    call("NSLNewThread", [1, thread_entry, 0, 0, 5, thread_result, thread_state])
+    probe.arguments([thread_id], 0)
+    p.nonzero("NSLNewThread publishes the cooperative thread ID")
+    call("NSLDisposeThread", [thread_id, 0x1234, 0])
+    probe.arguments([thread_result], 0)
+    p.emit(0x80630000)
+    p.expect(0x1234, "NSLDisposeThread publishes the result through the shared scheduler")
+
     call("NSLLibraryVersion", [], 0x10100)
     save("NSLMakeNewServicesList", [service], 0)
     call("NSLServiceIsInServiceList", [slot(0), missing], 0)
@@ -17110,6 +17123,7 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
         native_names.update(("CacheMenuPixels", "CopyMenuItemData", "DuplicateMenu", "InvalidateCachedMenuPixels",
                              "RedrawCachedMenuPixels", "SetMenuItemData"))
         native_names.update(("CurResFile", "InsertOverrideFile", "InsertSystemOverrideFile"))
+        native_names.update(("NSLNewThread", "NSLDisposeThread"))
         geometry = (ROOT / "carbonlib/src/geometry.h").read_text()
         native_names.update(re.findall(r"^static int carbon_([A-Z]\w*)\(", geometry, re.M))
         native_names.update(
