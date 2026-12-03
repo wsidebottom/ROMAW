@@ -65,6 +65,39 @@ static int global_word(const ROMlib_carbon_reference* ref, int field, uint32_t* 
     return toc_pointer(ref, field, &address) && cfp_get(address, value);
 }
 
+/* CarbonLib 1.4 keeps a CFAllocatorRef and classic callback descriptors
+   in this fragment's TOC. Share them with saved event objects. */
+static int event_allocator(const ROMlib_carbon_reference* ref, uint32_t* allocator)
+{
+    uint32_t slot, parent, allocate, deallocate;
+    if (!toc_pointer(ref, -0xcd0, &slot) || !cfp_get(slot, allocator))
+        return 0;
+    if (*allocator)
+        return 1;
+    if (!global_word(ref, -0x2e40, &parent) || !toc_pointer(ref, -0xccc, &allocate) ||
+        !toc_pointer(ref, -0xcc8, &deallocate))
+        return 0;
+    _Alignas(64) uint32_t context[9] = {0};
+    context[5] = CL(allocate);
+    context[7] = CL(deallocate);
+    const uint32_t args[] = {parent, US_TO_SYN68K(context)};
+    return cfp_private(ref, 0xb7ad0, args, NELEM(args), allocator) && cfp_write(slot, *allocator);
+}
+
+/* Pooled blocks have a negative span, while a stand-alone block has a
+   zero header and belongs to the linked allocator's free routine. */
+static int event_pool_free(const ROMlib_carbon_reference* ref, uint32_t address)
+{
+    if (!address)
+        return 1;
+    if (address < 4)
+        return cfp_failure("Invalid Carbon event block address");
+    const uint32_t header = address - 4;
+    uint32_t span;
+    return cfp_get(header, &span) && cfp_write(header, 0u - span) &&
+           (span || cfp_private(ref, 0xb21a8, &header, 1, NULL));
+}
+
 static int toc_float(const ROMlib_carbon_reference* ref, int slot, uint32_t offset, float* value)
 {
     uint32_t address, bits;
@@ -254,7 +287,7 @@ static int create_event(const ROMlib_carbon_reference* ref, ROMlib_carbon_ppc_fr
     uint32_t key;
     uint64_t time = call->floating[0];
     if (!event_key(ref, &key) || (!(time & UINT64_C(0x7fffffffffffffff)) && !read_event_clock(ref, &time)) ||
-        (!allocator && !cfp_private(ref, 0x494c4, NULL, 0, &allocator)))
+        (!allocator && !event_allocator(ref, &allocator)))
         return 0;
     uint32_t address;
     if (!allocate_event(allocator, &address))
@@ -1498,7 +1531,7 @@ static int queue_iterator_close(const ROMlib_carbon_reference* ref, uint32_t ite
     if (!leave_region(ref, observer_lock) || !ok)
         return 0;
     const int released = cfp_private(ref, 0x4bfe8, &queue, 1, NULL);
-    return cfp_private(ref, 0x49480, &iterator, 1, NULL) && released;
+    return event_pool_free(ref, iterator) && released;
 }
 
 static int queue_iterator_skip_removed(const ROMlib_carbon_reference* ref, uint32_t queue, Byte* record,
@@ -1973,9 +2006,9 @@ static int dispose_dispatch_target(const ROMlib_carbon_reference* ref, uint32_t 
         const uint32_t next = load_word(entry, 0x10), previous = load_word(entry, 0x14);
         const uint32_t types = load_word(entry, 0x20), label = load_word(entry, 0x18);
         if (!cfp_write(previous + 0x10, next) || !cfp_write(next + 0x14, previous) ||
-            (types && !cfp_private(ref, 0x49480, &types, 1, NULL)) ||
+            (types && !event_pool_free(ref, types)) ||
             (label && !cfp_call("CFRelease", &label, 1, NULL)) ||
-            !cfp_private(ref, 0x49480, &handler, 1, NULL))
+            !event_pool_free(ref, handler))
             return 0;
         handler = next;
     }
@@ -1996,7 +2029,7 @@ static int dispose_dispatch_target(const ROMlib_carbon_reference* ref, uint32_t 
         return 0;
     const uint32_t label = load_word(record, 0x1c);
     return (!label || cfp_call("CFRelease", &label, 1, NULL)) &&
-           cfp_private(ref, 0x49480, &target, 1, NULL);
+           event_pool_free(ref, target);
 }
 
 static int release_dispatch_target(const ROMlib_carbon_reference* ref, uint32_t target)
@@ -2182,7 +2215,7 @@ static int handler_registry(const ROMlib_carbon_reference* ref, uint32_t* regist
     if (*registry)
         return 1;
     uint32_t creation[] = {0, 0, 0, 0};
-    return cfp_private(ref, 0x494c4, NULL, 0, &creation[0]) &&
+    return event_allocator(ref, &creation[0]) &&
            cfp_call("CFDictionaryCreateMutable", creation, 4, registry) && cfp_write(slot, *registry);
 }
 
@@ -2207,7 +2240,7 @@ static int remove_handler(const ROMlib_carbon_reference* ref, ROMlib_carbon_ppc_
     }
     return cfp_write(previous + 0x10, next) && cfp_write(next + 0x14, previous) &&
            cfp_call("CFDictionaryRemoveValue", lookup, 2, NULL) &&
-           (!types || cfp_private(ref, 0x49480, &types, 1, NULL)) && cfp_private(ref, 0x49480, &handler, 1, NULL) &&
+           (!types || event_pool_free(ref, types)) && event_pool_free(ref, handler) &&
            result_word(call, noErr);
 }
 
@@ -3576,8 +3609,8 @@ static int toolbox_class_registration(const ROMlib_carbon_reference* ref, ROMlib
             return 0;
         if (parent && (!cfp_get(parent + 16, &subclasses) || !cfp_write(parent + 16, subclasses - 1)))
             return 0;
-        return cfp_private(ref, 0x49480, &event_copy, 1, NULL) && cfp_private(ref, 0xb6330, &name, 1, NULL) &&
-               cfp_private(ref, 0x49480, &entry, 1, NULL) && result_word(call, noErr);
+        return event_pool_free(ref, event_copy) && cfp_private(ref, 0xb6330, &name, 1, NULL) &&
+               event_pool_free(ref, entry) && result_word(call, noErr);
     }
 
     uint32_t parent = 0, parent_children = 0;
@@ -3604,9 +3637,9 @@ static int toolbox_class_registration(const ROMlib_carbon_reference* ref, ROMlib
     if (ok && event_copy)
         ok = cfp_private(ref, 0xb6690, copy_name, NELEM(copy_name), &name);
     if (!ok || !event_copy || !name) {
-        if (event_copy && !cfp_private(ref, 0x49480, &event_copy, 1, NULL))
+        if (event_copy && !event_pool_free(ref, event_copy))
             ok = 0;
-        return cfp_private(ref, 0x49480, &entry, 1, NULL) && ok && result_word(call, memFullErr);
+        return event_pool_free(ref, entry) && ok && result_word(call, memFullErr);
     }
 
     const uint32_t copy_events[] = {args[3], event_copy, event_size};

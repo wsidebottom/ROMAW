@@ -6467,8 +6467,53 @@ PRIVATE ppc_callback_stack* ppc_acquire_callback_stack(ppc_context* ctx)
     return stack;
 }
 
-PRIVATE int ppc_invoke_callback_stack(ppc_context* ctx, uint32 vector, uint32* args, unsigned count, uint32* result,
-                                      const ROMlib_ppc_registers* caller)
+/* Carbon's saved workers commonly link through a six-instruction PEF
+   entry. Preserve its guest linkage word, descriptor register and CTR. */
+static void ppc_enter_linkage_stub(ppc_context* ctx, ROMlib_ppc_registers* call)
+{
+    if (ppc_system_enabled || (call->pc & 3) || call->pc > UINT32_MAX - 23)
+        return;
+    const uint32* code = ppc_memory(ctx, call->pc, 24, FALSE);
+    if (!code)
+        return;
+    const uint32 load = CL(code[0]);
+    const bool indirect = (load >> 16) == 0x8182; /* lwz r12,d(r2) */
+    if ((!indirect && (load >> 16) != 0x3982) || /* addi r12,r2,d */
+        CL(code[1]) != 0x90410014 || CL(code[2]) != 0x800c0000 || CL(code[3]) != 0x804c0004 ||
+        CL(code[4]) != 0x7c0903a6 || CL(code[5]) != 0x4e800420)
+        return;
+
+    uint32 vector = call->gpr[2] + (int16)load;
+    if (vector & 3)
+        return;
+    if (indirect) {
+        const uint32* slot = ppc_memory(ctx, vector, sizeof *slot, FALSE);
+        if (!slot)
+            return;
+        vector = CL(*slot);
+    }
+    const uint32 toc_address = call->gpr[1] + 20;
+    if (!vector || (vector & 3) || vector > UINT32_MAX - 7 ||
+        (toc_address >= vector && toc_address - vector < 8))
+        return;
+    const uint32* descriptor = ppc_memory(ctx, vector, 8, FALSE);
+    if (!descriptor)
+        return;
+    const uint32 code_address = CL(descriptor[0]);
+    if ((code_address & 3) || !ppc_code_address(ctx, code_address))
+        return;
+    uint32* saved_toc = ppc_memory(ctx, toc_address, sizeof *saved_toc, TRUE);
+    if (!saved_toc)
+        return;
+
+    *saved_toc = CL(call->gpr[2]);
+    call->gpr[12] = vector;
+    call->gpr[0] = call->ctr = call->pc = code_address;
+    call->gpr[2] = CL(descriptor[1]);
+}
+
+static int ppc_invoke_callback_words(ppc_context* ctx, uint32 vector, uint32* args, unsigned count, uint32* result,
+                                     const ROMlib_ppc_registers* caller, bool follow_linkage)
 {
     ROMlib_ppc_registers r;
     uint32 stack_address, *tv = ppc_memory(ctx, vector, 8, FALSE);
@@ -6551,6 +6596,8 @@ PRIVATE int ppc_invoke_callback_stack(ppc_context* ctx, uint32 vector, uint32* a
         else
             *(uint32*)(stack + stack_size - 256 + 24 + i * 4) = CL(args[i]);
     }
+    if (follow_linkage)
+        ppc_enter_linkage_stub(ctx, &r);
     ++ctx->callback_depth;
     ok = ppc_execute(ctx, &r);
     --ctx->callback_depth;
@@ -6559,6 +6606,12 @@ PRIVATE int ppc_invoke_callback_stack(ppc_context* ctx, uint32 vector, uint32* a
     if (reserved)
         reserved->busy = 0;
     return ok;
+}
+
+PRIVATE int ppc_invoke_callback_stack(ppc_context* ctx, uint32 vector, uint32* args, unsigned count, uint32* result,
+                                      const ROMlib_ppc_registers* caller)
+{
+    return ppc_invoke_callback_words(ctx, vector, args, count, result, caller, false);
 }
 
 PRIVATE int ppc_invoke_callback(ppc_context* ctx, uint32 vector, uint32* args, unsigned count, uint32* result)
@@ -6814,7 +6867,7 @@ PUBLIC int ROMlib_carbon_invoke_callback(void* procedure, const uint32_t* argume
     }
     if (count)
         memcpy(copied, arguments, count * sizeof *copied);
-    return ppc_invoke_callback(ctx, vector, copied, count, result) && !ctx->error[0];
+    return ppc_invoke_callback_words(ctx, vector, copied, count, result, ctx->native_caller, true) && !ctx->error[0];
 }
 
 PRIVATE int ppc_invoke_ppc_frame(ppc_context* ctx, uint32_t vector, ROMlib_carbon_ppc_frame* call_frame)
