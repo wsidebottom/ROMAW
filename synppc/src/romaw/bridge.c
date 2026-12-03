@@ -4134,7 +4134,8 @@ PRIVATE int ppc_special_function(const char* library, const char* name, int ppc)
         ROMlib_speech_signature(name, NULL))
         return 1;
     if (!strcmp(library, "StdCLib"))
-        return !strcmp(name, "sprintf") || !strcmp(name, "snprintf") || !strcmp(name, "vsprintf") ||
+        return !strcmp(name, "printf") || !strcmp(name, "sprintf") || !strcmp(name, "snprintf") ||
+               !strcmp(name, "vsprintf") ||
                !strcmp(name, "strcpy") ||
                !strcmp(name, "malloc") ||
                !strcmp(name, "calloc") || !strcmp(name, "realloc") || !strcmp(name, "free") ||
@@ -5530,6 +5531,17 @@ PRIVATE int ppc_dispatch_service(void* opaque, uint32 id, ROMlib_ppc_registers* 
             r->gpr[3] = *signature == '2' ? (int16)answer : *signature == '4' ? answer : 0;
             return 1;
         }
+    }
+    if (!strcmp(binding->name, "StdCLib:printf")) {
+        char* text;
+        size_t length;
+        if (!ROMlib_ppc_format_text(r, ppc_memory, ctx, r->gpr[3], 1, &text, &length)) {
+            r->gpr[3] = UINT32_MAX;
+            return 1;
+        }
+        r->gpr[3] = fwrite(text, 1, length, stdout) == length ? (uint32)length : UINT32_MAX;
+        free(text);
+        return 1;
     }
     if (!strcmp(binding->name, "StdCLib:sprintf") || !strcmp(binding->name, "StdCLib:snprintf"))
         return ROMlib_ppc_format(r, ppc_memory, ctx, !strcmp(binding->name, "StdCLib:snprintf"), ctx->error,

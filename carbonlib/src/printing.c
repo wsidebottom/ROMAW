@@ -370,9 +370,144 @@ int ROMlib_carbon_PMLogAdd(ROMlib_carbon_ppc_frame* call)
     return ROMlib_carbon_invoke_frame(ref.function, call);
 }
 
+static int read_print_phase(uint32_t session, uint16_t* phase);
+
+static int print_global(const ROMlib_carbon_reference* ref, int32_t offset, uint32_t* value)
+{
+    uint32_t slot;
+    return cfp_get(US_TO_SYN68K(ref->toc) + offset, &slot) && cfp_get(slot, value);
+}
+
+/* Saved CarbonLib tickets are encoded references into the manager's live list. */
+static int print_ticket_record(uint32_t manager, uint32_t object, uint32_t* record)
+{
+    *record = 0;
+    if (!manager || !object)
+        return 1;
+    uint32_t cookie, node;
+    if (manager > UINT32_MAX - 8 || !cfp_get(manager + 4, &cookie) || !cfp_get(manager + 8, &node))
+        return 0;
+    const uint32_t target = object ^ cookie;
+    if (!target)
+        return 1;
+
+    uint32_t slow = node;
+    bool advance_slow = false;
+    while (node) {
+        if (node == target) {
+            *record = node;
+            return 1;
+        }
+        if (node > UINT32_MAX - 12 || !cfp_get(node + 12, &node))
+            return 0;
+        if (advance_slow && (slow > UINT32_MAX - 12 || !cfp_get(slow + 12, &slow)))
+            return 0;
+        advance_slow = !advance_slow;
+        if (node && node == slow)
+            return 1;
+    }
+    return 1;
+}
+
+static int print_ticket_valid(const ROMlib_carbon_reference* ref, uint32_t object, uint16_t kind, uint32_t* valid)
+{
+    uint32_t manager, record;
+    if (!print_global(ref, -0x3b4, &manager) || !print_ticket_record(manager, object, &record))
+        return 0;
+    *valid = record != 0;
+    if (!record || !kind)
+        return 1;
+
+    const void* type = record <= UINT32_MAX - 4 ? ROMlib_carbon_guest_memory(record + 4, 2, 0) : NULL;
+    if (!type)
+        return 0;
+    uint16_t encoded;
+    memcpy(&encoded, type, sizeof encoded);
+    *valid = CW(encoded) == kind;
+    return 1;
+}
+
+static int print_payload(const ROMlib_carbon_reference* ref, uint32_t object, uint32_t* payload)
+{
+    uint32_t manager, cookie;
+    if (!print_global(ref, -0x3b4, &manager) || !manager || manager > UINT32_MAX - 4 ||
+        !cfp_get(manager + 4, &cookie))
+        return 0;
+    const uint32_t record = object ^ cookie;
+    return record <= UINT32_MAX - 16 && cfp_get(record + 16, payload);
+}
+
+static int print_reset_session_error(uint32_t session)
+{
+    uint16_t phase;
+    return session <= UINT32_MAX - 0x58 && read_print_phase(session, &phase) &&
+           (phase > 1 || cfp_write(session + 0x3c, 0));
+}
+
+static int print_default_error(const ROMlib_carbon_reference* ref, uint32_t status_address, uint32_t* result)
+{
+    uint32_t object, valid, session;
+    if (!print_global(ref, -0x3c4, &object))
+        return 0;
+    *result = status_address;
+    if (!object)
+        return 1;
+    if (!print_ticket_valid(ref, object, 1, &valid))
+        return 0;
+    *result = 0;
+    if (!valid)
+        return 1;
+    if (!print_payload(ref, object, &session))
+        return 0;
+    if (!status_address) {
+        *result = session;
+        return print_reset_session_error(session);
+    }
+
+    uint32_t status;
+    if (!cfp_get(status_address, &status))
+        return 0;
+    const uint32_t arguments[] = {session, status};
+    return cfp_private(ref, 0x895d0, arguments, NELEM(arguments), result) && cfp_write(status_address, *result);
+}
+
 static int print_worker(const ROMlib_carbon_reference* ref, uint32_t offset, const uint32_t* arguments, unsigned count,
                         uint32_t* result)
 {
+    uint32_t ignored;
+    uint32_t* output = result ? result : &ignored;
+    if (!use_print_profile(ref, ref->code_offset))
+        return cfp_private(ref, offset, arguments, count, result);
+
+    if (offset == 0x81614 && !count)
+        return print_default_error(ref, 0, output);
+    if (count == 1) {
+        const uint32_t object = arguments[0];
+        switch (offset) {
+        case 0x815a0:
+            return print_default_error(ref, object, output);
+        case 0x81670:
+            return print_ticket_valid(ref, object, 0, output);
+        case 0x85768:
+            return print_ticket_valid(ref, object, 1, output);
+        case 0x8716c:
+            return print_ticket_valid(ref, object, 2, output);
+        case 0x871f0:
+            return print_ticket_valid(ref, object, 3, output);
+        case 0x8448c:
+            if (!object) {
+                *output = 0;
+                return 1;
+            }
+            return print_payload(ref, object, output);
+        case 0x85cc8:
+        case 0x88bcc:
+            return print_payload(ref, object, output);
+        case 0x895b8:
+            *output = object;
+            return print_reset_session_error(object);
+        }
+    }
     return cfp_private(ref, offset, arguments, count, result);
 }
 
