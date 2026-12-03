@@ -733,10 +733,21 @@ static int menu_owners(ROMlib_carbon_ppc_frame* call, enum menu_owner_operation 
     if (status)
         return operation == menu_owner_dispose ? carbon_vector_DisposeMenu(call) : menu_result(call, noErr);
 
-    if (operation == menu_owner_dispose)
-        return carbon_vector_DisposeMenu(call) && menu_result(call, noErr);
-    /* The saved cleanup owns the menu definition and the shared per-menu collection records. */
-    return ROMlib_carbon_invoke_frame(reference.function, call);
+    if (operation == menu_owner_dispose) {
+        if (!carbon_vector_DisposeMenu(call))
+            return 0;
+        call->words[0] = noErr;
+    }
+    else if (!ROMlib_carbon_invoke_frame(reference.function, call))
+        return 0;
+    if (call->words[0])
+        return 1;
+
+    /* The saved registry keys side records by the menu's master pointer.
+       Drop them when the final owner releases the menu, before the heap
+       recycles that address for an unrelated handle. */
+    ROMlib_carbon_ppc_frame purge = {.words = {collection, menu}};
+    return carbon_PurgeCollectionTag(&purge) && menu_result(call, (int32)purge.words[0]);
 }
 
 static int carbon_GetMenuRetainCount(ROMlib_carbon_ppc_frame* call)
