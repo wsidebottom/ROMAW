@@ -584,6 +584,33 @@ def region_operations(probe):
     p.emit(0x907E1834)
     probe.call("QDDisposeRegionBits", [flat])
     p.expect(0, "dispose an unused snapshot")
+    probe.call("NewRgn")
+    p.nonzero("allocate a second span for the complex snapshot")
+    p.emit(0x907E1838)
+    probe.call("SetRectRgn", [source, 7, 80, 8, 82])
+    probe.call("SetRectRgn", [restored, 9, 81, 10, 82])
+    probe.call("UnionRgn", [source, restored, source])
+    enclosing = probe.far_raw(struct.pack(">4h", 80, 7, 82, 10))
+    for side in (1, 0):
+        for slot, (x, y) in enumerate(((7, 80), (9, 81), (8, 81))):
+            probe.call("GetCPixel", [x, y, probe.ptr(0x1850 + 8 * slot)])
+        probe.call("QDSaveRegionBits", [source], side)
+        p.nonzero("capture disjoint spans across different scan lines")
+        p.emit(0x907E1834)
+        probe.call("InvertRect", [enclosing])
+        probe.call("GetCPixel", [8, 81, probe.ptr(0x1868)])
+        probe.call("QDRestoreRegionBits", [source, flat], 1 - side)
+        p.expect(0, "both implementations can restore a complex snapshot")
+        for slot, (x, y) in enumerate(((7, 80), (9, 81), (8, 81))):
+            probe.call("GetCPixel", [x, y, probe.ptr(0x1870)])
+            expected = 0x1850 + 8 * slot if slot < 2 else 0x1868
+            for channel in (0, 2, 4):
+                p.emit(0xA07E1870 + channel, 0xA09E0000 + expected + channel)
+                p.equal("complex restoration writes only the covered pixels")
+        probe.call("RectRgn", [restored, enclosing])
+        probe.call("DiffRgn", [restored, source, restored])
+        probe.call("InvertRgn", [restored])
+    probe.call("DisposeRgn", [restored])
     probe.call("DisposeRgn", [source])
     probe.call("SetPort", [probe.slot(0x1840)])
 

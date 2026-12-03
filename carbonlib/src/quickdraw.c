@@ -110,83 +110,142 @@ int ROMlib_carbon_convert_region_handle(ROMlib_carbon_ppc_frame* call)
 
 enum { region_bits_count, region_bits_save, region_bits_restore };
 
-/* Return -1 when the saved fragment must handle this region or PixMap. */
-static int region_bits_rectangle(unsigned mode, uint32_t region, uint32_t device, uint32_t buffer, uint32_t count,
-                                 uint32_t* index)
+struct region_scan_row {
+    int16_t y;
+    uint16_t start;
+    uint16_t end;
+};
+
+static int region_scan_read(const Region* body, unsigned length, struct region_scan_row* rows, int16_t* changes);
+
+/* Return -1 when the saved fragment must handle the region or PixMap. */
+static int region_bits_pixels(unsigned mode, uint32_t region, uint32_t device, uint32_t buffer, uint32_t count,
+                              uint32_t* index)
 {
     uint32_t body, record, pixmap_handle, pixmap;
     if (!cfp_get(region, &body) || !cfp_get(device, &record) ||
         !cfp_get(record + 0x16, &pixmap_handle) || !cfp_get(pixmap_handle, &pixmap))
         return -1;
-    const Region* rectangle = ROMlib_carbon_try_guest_memory(body, sizeof *rectangle, 0);
+    const Region* shape = ROMlib_carbon_try_guest_memory(body, sizeof *shape, 0);
     const PixMap* pixels = ROMlib_carbon_try_guest_memory(pixmap, sizeof *pixels, 0);
-    if (!rectangle || RGNP_SIZE(rectangle) != sizeof *rectangle || !pixels)
+    if (!shape || !pixels || RGNP_SPECIAL_P(shape))
         return -1;
+
+    const int top = (int16)CW(shape->rgnBBox.top), left = (int16)CW(shape->rgnBBox.left);
+    const int bottom = (int16)CW(shape->rgnBBox.bottom), right = (int16)CW(shape->rgnBBox.right);
+    if (top >= bottom || left >= right)
+        return 1;
 
     uint32_t base;
     memcpy(&base, pixels, sizeof base);
     base = CL(base);
     const unsigned stride = CW(pixels->rowBytes) & ROWMASK;
     const unsigned depth = CW(pixels->pixelSize);
-    const int top = (int16)CW(rectangle->rgnBBox.top), left = (int16)CW(rectangle->rgnBBox.left);
-    const int bottom = (int16)CW(rectangle->rgnBBox.bottom), right = (int16)CW(rectangle->rgnBBox.right);
-    if (top >= bottom || left >= right)
-        return 1;
     if (!depth || depth > 32 || (depth & (depth - 1)) || !base || top < 0 || left < 0)
         return -1;
-
-    const unsigned first_bit = (unsigned)left * depth, last_bit = (unsigned)right * depth - 1;
-    const unsigned first_word = first_bit / 32, last_word = last_bit / 32;
-    if (last_word >= stride / 4)
+    const unsigned first = (unsigned)left * depth / 32;
+    const unsigned last = ((unsigned)right * depth - 1) / 32;
+    if (last >= stride / 4)
         return -1;
-    const uint32_t start = CL(*index);
-    const unsigned words = (unsigned)(bottom - top) * (last_word - first_word + 1);
-    if (mode == region_bits_count) {
-        if (!cfp_write(buffer, start + words - 1))
-            return 0;
-        *index = CL(start + words);
-        return 1;
+
+    uint32_t position = CL(*index);
+    uint8* screen = NULL;
+    uint8* saved = NULL;
+    if (mode != region_bits_count) {
+        if (position >= count)
+            return 1;
+        const uint64_t pixel_start = (uint64_t)base + (unsigned)top * stride + first * 4;
+        const uint64_t pixel_end = (uint64_t)base + (unsigned)(bottom - 1) * stride + (last + 1) * 4;
+        const uint64_t saved_start = (uint64_t)buffer + (uint64_t)position * 4;
+        const uint64_t saved_end = (uint64_t)buffer + (uint64_t)count * 4;
+        if (pixel_end > UINT32_MAX || saved_end > UINT32_MAX)
+            return -1;
+        screen = ROMlib_carbon_try_guest_memory((uint32_t)pixel_start, pixel_end - pixel_start,
+                                               mode == region_bits_restore);
+        saved = ROMlib_carbon_try_guest_memory((uint32_t)saved_start, saved_end - saved_start,
+                                              mode == region_bits_save);
+        if (!screen || !saved)
+            return -1;
     }
-    if (start >= count)
-        return 1;
 
-    const unsigned transfer = MIN(words, count - start);
-    const uint64_t first_byte = (uint64_t)base + (unsigned)top * stride + first_word * 4;
-    const uint64_t pixel_end = (uint64_t)base + (unsigned)(bottom - 1) * stride + (last_word + 1) * 4;
-    const uint64_t snapshot_start = (uint64_t)buffer + (uint64_t)start * 4;
-    const uint64_t snapshot_end = snapshot_start + (uint64_t)transfer * 4;
-    if (pixel_end > UINT32_MAX || snapshot_end > UINT32_MAX)
-        return -1;
-    uint8* screen = ROMlib_carbon_try_guest_memory((uint32_t)first_byte, pixel_end - first_byte,
-                                                   mode == region_bits_restore);
-    uint8* snapshot = ROMlib_carbon_try_guest_memory((uint32_t)snapshot_start, transfer * 4, mode == region_bits_save);
-    if (!screen || !snapshot)
-        return -1;
+    struct region_scan_row rectangle_rows[] = {{top, 0, 2}, {bottom, 0, 2}};
+    int16_t rectangle_edges[] = {left, right};
+    struct region_scan_row* rows = rectangle_rows;
+    int16_t* edges = rectangle_edges;
+    int row_count = 2;
+    const unsigned size = RGNP_SIZE(shape);
+    int result = -1;
+    if (size != sizeof *shape) {
+        if (size < sizeof *shape || (size & 1) || !ROMlib_carbon_try_guest_memory(body, size, 0))
+            return -1;
+        const unsigned length = (size - sizeof *shape) / sizeof *edges;
+        rows = malloc(length * sizeof *rows);
+        edges = malloc(length * sizeof *edges);
+        if (!rows || !edges)
+            goto cleanup;
+        row_count = region_scan_read(shape, length, rows, edges);
+        if (row_count < 2 || rows[0].y != top || rows[row_count - 1].y != bottom)
+            goto cleanup;
+        for (int row = 0; row < row_count; ++row)
+            for (unsigned i = rows[row].start; i < rows[row].end; ++i)
+                if (edges[i] < left || edges[i] > right)
+                    goto cleanup;
+    }
 
-    unsigned remaining = transfer;
-    for (int y = top; y < bottom && remaining; ++y) {
-        uint8* row = screen + (unsigned)(y - top) * stride;
-        for (unsigned word = first_word; word <= last_word && remaining; ++word, --remaining, snapshot += 4) {
-            uint8* address = row + (word - first_word) * 4;
-            if (mode == region_bits_save)
-                memcpy(snapshot, address, 4);
-            else {
+    /* The region stores XOR changes at each band boundary. Two spans in
+       the same pixel word produce one snapshot entry with a combined mask. */
+    uint32_t masks[ROWMASK / 4] = {0};
+    for (int band = 0; band + 1 < row_count; ++band) {
+        const struct region_scan_row row = rows[band];
+        for (unsigned i = row.start; i < row.end; i += 2) {
+            const unsigned start = (unsigned)edges[i] * depth;
+            const unsigned end = (unsigned)edges[i + 1] * depth - 1;
+            for (unsigned word = start / 32; word <= end / 32; ++word) {
                 uint32_t mask = UINT32_MAX;
-                if (word == first_word)
-                    mask >>= first_bit % 32;
-                if (word == last_word)
-                    mask &= UINT32_MAX << (31 - last_bit % 32);
-                uint32_t current, previous;
-                memcpy(&current, address, sizeof current);
-                memcpy(&previous, snapshot, sizeof previous);
-                mask = CL(mask);
-                current = (current & ~mask) | (previous & mask);
-                memcpy(address, &current, sizeof current);
+                if (word == start / 32)
+                    mask >>= start % 32;
+                if (word == end / 32)
+                    mask &= UINT32_MAX << (31 - end % 32);
+                masks[word - first] ^= CL(mask);
+            }
+        }
+        if (mode == region_bits_count) {
+            unsigned words = 0;
+            for (unsigned word = 0; word <= last - first; ++word)
+                words += masks[word] != 0;
+            position += words * (unsigned)(rows[band + 1].y - row.y);
+            continue;
+        }
+        for (int y = row.y; y < rows[band + 1].y && position < count; ++y) {
+            uint8* line = screen + (unsigned)(y - top) * stride;
+            for (unsigned word = 0; word <= last - first && position < count; ++word) {
+                const uint32_t mask = masks[word];
+                if (!mask)
+                    continue;
+                uint8* address = line + word * 4;
+                if (mode == region_bits_save)
+                    memcpy(saved, address, 4);
+                else {
+                    uint32_t current, previous;
+                    memcpy(&current, address, sizeof current);
+                    memcpy(&previous, saved, sizeof previous);
+                    current = (current & ~mask) | (previous & mask);
+                    memcpy(address, &current, sizeof current);
+                }
+                saved += 4;
+                ++position;
             }
         }
     }
-    *index = CL(start + transfer);
-    return 1;
+
+    result = mode != region_bits_count || position == CL(*index) || cfp_write(buffer, position - 1);
+    *index = CL(position);
+cleanup:
+    if (rows != rectangle_rows) {
+        free(edges);
+        free(rows);
+    }
+    return result;
 }
 
 static int region_bits_devices(const ROMlib_carbon_reference* ref, unsigned mode, uint32_t clipped, uint32_t box,
@@ -215,7 +274,7 @@ static int region_bits_devices(const ROMlib_carbon_reference* ref, unsigned mode
                 !cfp_native_frame(carbon_vector_SectRgn, clip, NELEM(clip), NULL) ||
                 !cfp_native_frame(carbon_vector_OffsetRgn, offset, NELEM(offset), NULL))
                 return 0;
-            const int native = region_bits_rectangle(mode, intersection, device, buffer, count, index);
+            const int native = region_bits_pixels(mode, intersection, device, buffer, count, index);
             if (!native || (native < 0 && !cfp_private(ref, 0x7116c, pixel_worker, NELEM(pixel_worker), NULL)))
                 return 0;
         }
@@ -442,12 +501,6 @@ static int region_parse_message(uint32_t callback, uint32_t context, uint32_t me
     };
     return ROMlib_carbon_invoke_mixed_upp(callback, 0x3fb1, &arguments, status);
 }
-
-struct region_scan_row {
-    int16_t y;
-    uint16_t start;
-    uint16_t end;
-};
 
 /* Each row contains ordered XOR transitions. Merge them with the previous
    band, cancelling matching transitions to preserve holes and disjoint spans. */
