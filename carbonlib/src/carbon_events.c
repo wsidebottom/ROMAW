@@ -14,6 +14,7 @@
 
 #include "carbon_events.h"
 #include "cf_batch.h"
+#include "toolbox_vectors.h"
 #include "cfx_internal.h"
 #include "EventMgr.h"
 #include "internal.h"
@@ -150,12 +151,92 @@ static int allocate_event(uint32_t allocator, uint32_t* object)
     return *object || cfp_call("CFRelease", &allocator, 1, NULL);
 }
 
-static int dispose_event(const ROMlib_carbon_reference* ref, uint32_t address, Byte* object)
+enum {
+    parameter_balance = 8,
+    parameter_name = 0x0e,
+    parameter_type = 0x12,
+    parameter_size = 0x16,
+    parameter_data = 0x1a,
+    parameter_tree_limit = 64,
+};
+
+static int parameter_find(uint32_t node, uint32_t name, uint32_t* found)
+{
+    for (unsigned depth = 0; node && depth < parameter_tree_limit; ++depth) {
+        const Byte* header = ROMlib_carbon_guest_memory(node, parameter_data, 0);
+        if (!header)
+            return 0;
+        /* PowerPC compares the signed result of a wrapping subtraction. */
+        const int32_t order = (int32_t)(name - load_word(header, parameter_name));
+        if (!order)
+            break;
+        node = load_word(header, order < 0 ? 0 : 4);
+        if (node && depth + 1 == parameter_tree_limit)
+            return ROMlib_carbon_report_failure("Carbon event parameter tree exceeds its depth limit");
+    }
+    *found = node;
+    return 1;
+}
+
+static int parameter_dispose(uint32_t allocator, uint32_t slot, unsigned depth)
+{
+    uint32_t node;
+    if (!cfp_get(slot, &node))
+        return 0;
+    if (!node)
+        return 1;
+    if (depth == parameter_tree_limit)
+        return ROMlib_carbon_report_failure("Carbon event parameter tree exceeds its depth limit");
+    const uint32_t arguments[] = {allocator, node};
+    return parameter_dispose(allocator, node, depth + 1) &&
+           parameter_dispose(allocator, node + 4, depth + 1) &&
+           cfp_call("CFAllocatorDeallocate", arguments, NELEM(arguments), NULL) &&
+           cfp_write(slot, 0);
+}
+
+static int parameter_copy(uint32_t allocator, uint32_t source, uint32_t slot, unsigned depth, uint32_t* status)
+{
+    if (!source)
+        return 1;
+    if (depth == parameter_tree_limit)
+        return ROMlib_carbon_report_failure("Carbon event parameter tree exceeds its depth limit");
+
+    const Byte* header = ROMlib_carbon_guest_memory(source, parameter_data, 0);
+    if (!header)
+        return 0;
+    const uint32_t left = load_word(header, 0), right = load_word(header, 4);
+    const uint32_t size = load_word(header, parameter_size);
+    if (size > INT32_MAX - parameter_data) {
+        *status = memFullErr;
+        return 1;
+    }
+
+    Byte metadata[parameter_data - parameter_balance];
+    memcpy(metadata, header + parameter_balance, sizeof metadata);
+    const uint32_t arguments[] = {allocator, size + parameter_data, 0};
+    uint32_t address;
+    if (!cfp_call("CFAllocatorAllocate", arguments, NELEM(arguments), &address))
+        return 0;
+    if (!address) {
+        *status = memFullErr;
+        return 1;
+    }
+    Byte* destination = ROMlib_carbon_guest_memory(address, parameter_data, 1);
+    if (!destination)
+        return 0;
+    memset(destination, 0, parameter_balance);
+    memcpy(destination + parameter_balance, metadata, sizeof metadata);
+    if (!cfp_write(slot, address) || (size && !cfp_move(address + parameter_data, source + parameter_data, size)))
+        return 0;
+    return parameter_copy(allocator, left, address, depth + 1, status) &&
+           (*status || parameter_copy(allocator, right, address + 4, depth + 1, status));
+}
+
+static int dispose_event(uint32_t address, Byte* object)
 {
     const uint32_t allocator = load_word(object, event_allocator_field);
-    const uint32_t parameters[] = {allocator, address + event_parameters_field};
     const uint32_t storage[] = {allocator, address};
-    return (!load_word(object, event_parameters_field) || cfp_private(ref, 0xb4da0, parameters, 2, NULL)) &&
+    return parameter_dispose(allocator, address + event_parameters_field, 0) &&
            cfp_call("CFAllocatorDeallocate", storage, 2, NULL) && cfp_call("CFRelease", &allocator, 1, NULL);
 }
 
@@ -194,7 +275,7 @@ static int create_event(const ROMlib_carbon_reference* ref, ROMlib_carbon_ppc_fr
     return cfp_write(output, address ^ key) && result_word(call, noErr);
 }
 
-static int copy_event(const ROMlib_carbon_reference* ref, uint32_t key, const Byte* source,
+static int copy_event(uint32_t key, const Byte* source,
                       ROMlib_carbon_ppc_frame* call)
 {
     /* A custom allocator may run guest callbacks. Snapshot the source before
@@ -217,15 +298,12 @@ static int copy_event(const ROMlib_carbon_reference* ref, uint32_t key, const By
     memcpy(destination + 0x32, snapshot + 0x32, 16);
     store_word(destination, event_allocator_field, allocator);
 
-    const uint32_t parameters[] = {allocator, load_word(snapshot, event_parameters_field),
-                                   address + event_parameters_field};
-    if (parameters[1]) {
-        uint32_t status;
-        if (!cfp_private(ref, 0xb4d88, parameters, 3, &status))
-            return 0;
-        if (status)
-            return dispose_event(ref, address, destination) && result_word(call, 0);
-    }
+    uint32_t status = noErr;
+    if (!parameter_copy(allocator, load_word(snapshot, event_parameters_field), address + event_parameters_field,
+                        0, &status))
+        return 0;
+    if (status)
+        return dispose_event(address, destination) && result_word(call, 0);
     return result_word(call, address ^ key);
 }
 
@@ -248,7 +326,7 @@ static int event_lifetime(const ROMlib_carbon_reference* ref, uint32_t address, 
     else if (owners) {
         store_word(object, event_retains_field, owners - 1);
         if (owners == 1)
-            return dispose_event(ref, address, object);
+            return dispose_event(address, object);
     }
     ROMlib_carbon_compare_and_swap(1, 0, lock);
     if (retaining && (!owners || owners == UINT32_MAX))
@@ -256,25 +334,132 @@ static int event_lifetime(const ROMlib_carbon_reference* ref, uint32_t address, 
     return 1;
 }
 
-static int set_parameter(const ROMlib_carbon_reference* ref, uint32_t address, const Byte* object,
+static int parameter_read_balance(const Byte* node)
+{
+    uint16_t encoded;
+    memcpy(&encoded, node + parameter_balance, sizeof encoded);
+    return (int16_t)CW(encoded);
+}
+
+static void parameter_write_balance(Byte* node, int balance)
+{
+    const uint16_t encoded = CW((uint16_t)balance);
+    memcpy(node + parameter_balance, &encoded, sizeof encoded);
+}
+
+/* Rotate toward the shorter child. The same signed-height update works
+   in either direction after expressing both balances in the heavy direction. */
+static int parameter_rotate(uint32_t slot, uint32_t root_address, Byte* root, int direction)
+{
+    const unsigned heavy = direction > 0 ? 4 : 0;
+    const unsigned light = 4 - heavy;
+    const uint32_t pivot_address = load_word(root, heavy);
+    Byte* pivot = pivot_address ? ROMlib_carbon_guest_memory(pivot_address, parameter_data, 1) : NULL;
+    if (!pivot)
+        return ROMlib_carbon_report_failure("Missing Carbon event parameter rotation child");
+    const uint32_t middle = load_word(pivot, light);
+    const int pivot_balance = direction * parameter_read_balance(pivot);
+    const int root_balance = direction * parameter_read_balance(root) - 1 - MAX(pivot_balance, 0);
+
+    store_word(root, heavy, middle);
+    store_word(pivot, light, root_address);
+    parameter_write_balance(root, direction * root_balance);
+    parameter_write_balance(pivot, direction * (pivot_balance - 1 + MIN(root_balance, 0)));
+    return cfp_write(slot, pivot_address);
+}
+
+static int parameter_rebalance(uint32_t slot, uint32_t address, Byte* root, int balance)
+{
+    const int direction = balance > 0 ? 1 : -1;
+    const unsigned offset = direction > 0 ? 4 : 0;
+    const uint32_t child_address = load_word(root, offset);
+    Byte* child = child_address ? ROMlib_carbon_guest_memory(child_address, parameter_data, 1) : NULL;
+    if (!child)
+        return ROMlib_carbon_report_failure("Missing Carbon event parameter balance child");
+    const int child_balance = parameter_read_balance(child);
+    if (direction * child_balance < 0 &&
+        !parameter_rotate(address + offset, child_address, child, -direction))
+        return 0;
+    return parameter_rotate(slot, address, root, direction);
+}
+
+/* Insert a freshly allocated guest node. Replacing a value keeps the
+   existing links and balance, so allocator failure leaves the old value live. */
+static int parameter_install(uint32_t slot, uint32_t name, uint32_t address,
+                             unsigned depth, uint32_t* replaced, int* grew)
+{
+    uint32_t node;
+    if (!cfp_get(slot, &node))
+        return 0;
+    if (!node) {
+        *grew = 1;
+        return cfp_write(slot, address);
+    }
+    if (depth == parameter_tree_limit)
+        return ROMlib_carbon_report_failure("Carbon event parameter tree exceeds its depth limit");
+
+    Byte* header = ROMlib_carbon_guest_memory(node, parameter_data, 1);
+    if (!header)
+        return 0;
+    const int32_t order = (int32_t)(name - load_word(header, parameter_name));
+    if (!order) {
+        Byte* incoming = ROMlib_carbon_guest_memory(address, parameter_data, 1);
+        if (!incoming)
+            return 0;
+        memcpy(incoming, header, parameter_balance + sizeof(uint16_t));
+        *grew = 0;
+        *replaced = node;
+        return cfp_write(slot, address);
+    }
+    if (!parameter_install(node + (order < 0 ? 0 : 4), name, address, depth + 1, replaced, grew))
+        return 0;
+    if (!*grew)
+        return 1;
+    const int balance = parameter_read_balance(header) + (order < 0 ? -1 : 1);
+    parameter_write_balance(header, balance);
+    if (balance < -1 || balance > 1) {
+        *grew = 0;
+        return parameter_rebalance(slot, node, header, balance);
+    }
+    *grew = balance != 0;
+    return 1;
+}
+
+static int set_parameter(uint32_t address, const Byte* object,
                          ROMlib_carbon_ppc_frame* call)
 {
-    const uint32_t data = call->words[4], size = call->words[3];
+    const uint32_t data = call->words[4], size = call->words[3], name = call->words[1];
     if (!data)
         return result_word(call, paramErr);
+    if (size > INT32_MAX - parameter_data)
+        return result_word(call, memFullErr);
     if (size && !ROMlib_carbon_guest_memory(data, size, 0))
         return 0;
-    _Alignas(8) uint32_t status = 0, removed = 0;
-    const uint32_t allocator = load_word(object, event_allocator_field), slot = address + event_parameters_field;
-    const uint32_t arguments[] = {allocator, slot, call->words[1], call->words[2], data, size, US_TO_SYN68K(&status)};
-    if (!cfp_private(ref, 0xb4d58, arguments, 7, NULL))
+    const uint32_t allocator = load_word(object, event_allocator_field);
+    const uint32_t arguments[] = {allocator, size + parameter_data, 0};
+    uint32_t node;
+    if (!cfp_call("CFAllocatorAllocate", arguments, NELEM(arguments), &node))
         return 0;
-    if ((int32_t)CL(status) == -960) {
-        const uint32_t remove_arguments[] = {allocator, slot, call->words[1], US_TO_SYN68K(&removed), 0, 0};
-        if (!cfp_private(ref, 0xb4d70, remove_arguments, 6, NULL) || !cfp_private(ref, 0xb4d58, arguments, 7, NULL))
-            return 0;
-    }
-    return result_word(call, CL(status));
+    if (!node)
+        return result_word(call, memFullErr);
+    Byte* header = ROMlib_carbon_guest_memory(node, parameter_data, 1);
+    if (!header)
+        return 0;
+    memset(header, 0, parameter_balance + sizeof(uint16_t));
+    store_word(header, 0x0a, TICK("avl "));
+    store_word(header, parameter_name, name);
+    store_word(header, parameter_type, call->words[2]);
+    store_word(header, parameter_size, size);
+    if (size && !cfp_move(node + parameter_data, data, size))
+        return 0;
+
+    uint32_t replaced = 0;
+    int grew = 0;
+    if (!parameter_install(address + event_parameters_field, name, node, 0, &replaced, &grew))
+        return 0;
+    const uint32_t release[] = {allocator, replaced};
+    return (!replaced || cfp_call("CFAllocatorDeallocate", release, NELEM(release), NULL)) &&
+           result_word(call, noErr);
 }
 
 static int get_parameter(const ROMlib_carbon_reference* ref, const Byte* object, ROMlib_carbon_ppc_frame* call)
@@ -283,25 +468,24 @@ static int get_parameter(const ROMlib_carbon_reference* ref, const Byte* object,
     const uint32_t size_output = call->words[5], output = call->words[6], wildcard = UINT32_C(0x2a2a2a2a);
     if ((!type_output && !size_output && !output) || (output && (!capacity || wanted == wildcard)))
         return result_word(call, paramErr);
-    const uint32_t lookup[] = {load_word(object, event_parameters_field), call->words[1]};
     uint32_t parameter;
-    if (!cfp_private(ref, 0xb4d40, lookup, 2, &parameter))
+    if (!parameter_find(load_word(object, event_parameters_field), call->words[1], &parameter))
         return 0;
     if (!parameter)
         return result_word(call, event_parameter_not_found);
     uint32_t type, size;
-    if (!cfp_get(parameter + 0x12, &type) || !cfp_get(parameter + 0x16, &size))
+    if (!cfp_get(parameter + parameter_type, &type) || !cfp_get(parameter + parameter_size, &size))
         return 0;
     if (wanted == wildcard || wanted == type)
         return (!type_output || cfp_write(type_output, type)) && (!size_output || cfp_write(size_output, size)) &&
-               (!output || cfp_move(output, parameter + 0x1a, size < capacity ? size : capacity)) &&
+               (!output || cfp_move(output, parameter + parameter_data, size < capacity ? size : capacity)) &&
                result_word(call, noErr);
 
     _Alignas(16) uint32_t descriptor[2] = {CL(UINT32_C(0x6e756c6c)), 0};
     const uint32_t desc = US_TO_SYN68K(descriptor);
-    const uint32_t coerce[] = {type, parameter + 0x1a, size, wanted, desc};
+    const uint32_t coerce[] = {type, parameter + parameter_data, size, wanted, desc};
     uint32_t status;
-    if (!cfp_private(ref, 0xb6588, coerce, 5, &status))
+    if (!cfp_native_frame(carbon_vector_AECoercePtr, coerce, 5, &status))
         return 0;
     if (status)
         return result_word(call, status);
@@ -312,7 +496,7 @@ static int get_parameter(const ROMlib_carbon_reference* ref, const Byte* object,
         const uint32_t copy[] = {desc, output, capacity};
         ok = ROMlib_carbon_guest_memory(output, capacity, 1) && cfp_private(ref, 0xb1d40, copy, 3, &status);
     }
-    const int disposed = cfp_private(ref, 0xb5af0, &desc, 1, NULL);
+    const int disposed = cfp_native_frame(carbon_vector_AEDisposeDesc, &desc, 1, NULL);
     return disposed && ok && result_word(call, status);
 }
 
@@ -339,7 +523,7 @@ static int event_record_access(const ROMlib_carbon_reference* ref, enum carbon_e
         return 0;
     switch (operation) {
     case event_copy:
-        return copy_event(ref, key, object, call);
+        return copy_event(key, object, call);
     case event_read_word:
         return result_word(call, load_word(object, field));
     case event_read_time:
@@ -352,13 +536,109 @@ static int event_record_access(const ROMlib_carbon_reference* ref, enum carbon_e
     case event_release:
         return event_lifetime(ref, address, object, call, operation == event_retain);
     case event_set_parameter:
-        return set_parameter(ref, address, object, call);
+        return set_parameter(address, object, call);
     case event_get_parameter:
         return get_parameter(ref, object, call);
     default:
         return 0;
     }
 }
+
+static int get_queue(const ROMlib_carbon_reference* ref, ROMlib_carbon_ppc_frame* call, int current);
+static int queue_operation(const ROMlib_carbon_reference* ref, enum carbon_event_operation operation,
+                           ROMlib_carbon_ppc_frame* call);
+static int dispatch_event(const ROMlib_carbon_reference* ref, ROMlib_carbon_ppc_frame* call, int next);
+
+static int masked_ref(const ROMlib_carbon_reference* ref, int key_slot, uint32_t handle, uint32_t* object);
+static int current_manager_object(const ROMlib_carbon_reference* ref, int is_loop, uint32_t* result);
+static int get_global_target(const ROMlib_carbon_reference* ref, int field, ROMlib_carbon_ppc_frame* call);
+
+static int current_loop_ref(const ROMlib_carbon_reference* ref, uint32_t* loop)
+{
+    return current_manager_object(ref, 1, loop) && masked_ref(ref, -0xdc8, *loop, loop);
+}
+
+static int application_target_ref(const ROMlib_carbon_reference* ref, uint32_t* target)
+{
+    ROMlib_carbon_ppc_frame request = {0};
+    if (!get_global_target(ref, -0xe1c, &request))
+        return 0;
+    *target = request.words[0];
+    return 1;
+}
+
+static int event_queue_ref(const ROMlib_carbon_reference* ref, int current, uint32_t* queue)
+{
+    ROMlib_carbon_ppc_frame request = {0};
+    if (!get_queue(ref, &request, current))
+        return 0;
+    *queue = request.words[0];
+    return 1;
+}
+
+static int event_read_ref(const ROMlib_carbon_reference* ref, uint32_t event, int field, uint32_t* value)
+{
+    ROMlib_carbon_ppc_frame request = {.words = {event}};
+    if (!event_record_access(ref, event_read_word, field, &request))
+        return 0;
+    *value = request.words[0];
+    return 1;
+}
+
+static int event_retain_ref(const ROMlib_carbon_reference* ref, uint32_t event)
+{
+    ROMlib_carbon_ppc_frame request = {.words = {event}};
+    return event_record_access(ref, event_retain, 0, &request);
+}
+
+static int event_release_ref(const ROMlib_carbon_reference* ref, uint32_t event)
+{
+    ROMlib_carbon_ppc_frame request = {.words = {event}};
+    return event_record_access(ref, event_release, 0, &request);
+}
+
+static int event_remove_ref(const ROMlib_carbon_reference* ref, const uint32_t* args)
+{
+    ROMlib_carbon_ppc_frame request = {.words = {args[0], args[1]}};
+    return queue_operation(ref, event_remove_queue, &request);
+}
+
+static int event_dispatch_ref(const ROMlib_carbon_reference* ref, const uint32_t* args, uint32_t* status)
+{
+    ROMlib_carbon_ppc_frame request = {.words = {args[0], args[1]}};
+    if (!dispatch_event(ref, &request, 0))
+        return 0;
+    if (status)
+        *status = request.words[0];
+    return 1;
+}
+
+static int notify_event_monitors(const ROMlib_carbon_reference* ref, uint32_t message, uint32_t event)
+{
+    uint32_t observer;
+    if (!global_word(ref, -0xd98, &observer) || (event && !event_retain_ref(ref, event)))
+        return 0;
+    int ok = 1;
+    while (ok && observer) {
+        const Byte* record = ROMlib_carbon_guest_memory(observer, 16, 0);
+        if (!record) {
+            ok = 0;
+            break;
+        }
+        if (load_word(record, 12) & message) {
+            const uint32_t arguments[] = {load_word(record, 4), 0xfc1, message, event, load_word(record, 8)};
+            ok = cfp_private(ref, 0xb5670, arguments, NELEM(arguments), NULL);
+        }
+        if (ok)
+            ok = cfp_get(observer, &observer);
+    }
+    return (!event || event_release_ref(ref, event)) && ok;
+}
+
+static int queue_iterator_open(const ROMlib_carbon_reference* ref, uint32_t opaque_queue, uint32_t* iterator);
+static int queue_iterator_close(const ROMlib_carbon_reference* ref, uint32_t iterator);
+static int queue_iterator_current(const ROMlib_carbon_reference* ref, uint32_t iterator, uint32_t* event);
+static int queue_iterator_next(const ROMlib_carbon_reference* ref, uint32_t iterator, uint32_t* event);
 
 static int read_event_parameter(const ROMlib_carbon_reference* ref, const Byte* event, uint32_t name, uint32_t type,
                                 void* output, uint32_t size, uint32_t* status)
@@ -507,11 +787,11 @@ static int flush_classic_queue(const ROMlib_carbon_reference* ref, ROMlib_carbon
     const uint32_t classic_queue_mask = 0x7abf;
     const uint32_t flush_mask = call->words[0] & classic_queue_mask, stop_mask = call->words[1] & classic_queue_mask;
     uint32_t main_queue, iterator, event;
-    if (!cfp_private(ref, 0xb34b0, NULL, 0, &main_queue) || !cfp_private(ref, 0x43bf0, &main_queue, 1, &iterator))
+    if (!event_queue_ref(ref, 0, &main_queue) || !queue_iterator_open(ref, main_queue, &iterator))
         return 0;
     if (!iterator)
         return 1;
-    int ok = cfp_private(ref, 0x43cfc, &iterator, 1, &event);
+    int ok = queue_iterator_current(ref, iterator, &event);
     while (ok && event) {
         ROMlib_carbon_ppc_frame check = {.words = {event, stop_mask}};
         ok = is_event_in_classic_mask(ref, &check);
@@ -522,14 +802,16 @@ static int flush_classic_queue(const ROMlib_carbon_reference* ref, ROMlib_carbon
         ok = is_event_in_classic_mask(ref, &check);
         if (ok && check.words[0]) {
             uint32_t remove[] = {0, event};
-            ok = cfp_private(ref, 0xb34b0, NULL, 0, &remove[0]) &&
-                 cfp_private(ref, 0xb33c0, remove, NELEM(remove), NULL);
+            ok = event_queue_ref(ref, 0, &remove[0]) &&
+                 event_remove_ref(ref, remove);
         }
         if (ok)
-            ok = cfp_private(ref, 0x43d8c, &iterator, 1, &event);
+            ok = queue_iterator_next(ref, iterator, &event);
     }
-    return cfp_private(ref, 0x43ed0, &iterator, 1, NULL) && ok;
+    return queue_iterator_close(ref, iterator) && ok;
 }
+
+static int fire_event_loop_timers(const ROMlib_carbon_reference* ref, uint32_t opaque_loop);
 
 static int classic_mouse_button(const ROMlib_carbon_reference* ref, int delegate_slot, ROMlib_carbon_ppc_frame* call)
 {
@@ -538,7 +820,7 @@ static int classic_mouse_button(const ROMlib_carbon_reference* ref, int delegate
         return 0;
     if (nested_wait) {
         uint32_t loop;
-        if (!cfp_private(ref, 0xb3468, NULL, 0, &loop) || !cfp_private(ref, 0x41298, &loop, 1, NULL))
+        if (!cfp_private(ref, 0xb3468, NULL, 0, &loop) || !fire_event_loop_timers(ref, loop))
             return 0;
     }
     Byte* depth = ROMlib_carbon_guest_memory(depth_address, sizeof(uint32_t), 1);
@@ -560,7 +842,7 @@ static int classic_os_event(const ROMlib_carbon_reference* ref, enum carbon_even
     if (operation == event_classic_available) {
         uint32_t loop;
         const uint32_t lookup[] = {mask, record, 0, 0, 0};
-        if (!cfp_private(ref, 0xb3450, NULL, 0, &loop) || !cfp_private(ref, 0x41298, &loop, 1, NULL) ||
+        if (!current_loop_ref(ref, &loop) || !fire_event_loop_timers(ref, loop) ||
             !cfp_private(ref, 0x3b618, lookup, NELEM(lookup), &result))
             return 0;
     }
@@ -619,7 +901,7 @@ static int is_cancel_key_event(const ROMlib_carbon_reference* ref, ROMlib_carbon
         return result_word(call, 0);
     const uint32_t script_variable = smKCHRCache;
     uint32_t translation, characters = CL(values[1]);
-    if (!cfp_private(ref, 0xb5ac0, &script_variable, 1, &translation))
+    if (!cfp_native_frame(carbon_vector_GetScriptManagerVariable, &script_variable, 1, &translation))
         return 0;
     if (translation) {
         const uint32_t args[] = {translation, (uint16_t)((CL(values[0]) & 0xfe00) | CL(values[2])), output + 12};
@@ -636,33 +918,32 @@ static int is_cancel_key_event(const ROMlib_carbon_reference* ref, ROMlib_carbon
 static int discard_input_through_cancel(const ROMlib_carbon_reference* ref, uint32_t queue, uint32_t cancel)
 {
     uint32_t iterator, event = 0;
-    if (!cfp_private(ref, 0x43bf0, &queue, 1, &iterator))
+    if (!queue_iterator_open(ref, queue, &iterator))
         return 0;
-    int ok = cfp_private(ref, 0x43cfc, &iterator, 1, &event);
+    int ok = queue_iterator_current(ref, iterator, &event);
     while (ok && event) {
         uint32_t event_class;
-        ok = cfp_private(ref, 0xb3360, &event, 1, &event_class);
+        ok = event_read_ref(ref, event, event_class_field, &event_class);
         if (ok && (event == cancel || event_class == TICK("mous") || event_class == TICK("keyb"))) {
             const uint32_t remove[] = {queue, event};
-            ok = cfp_private(ref, 0xb33c0, remove, NELEM(remove), NULL);
+            ok = event_remove_ref(ref, remove);
         }
         if (event == cancel) {
-            const uint32_t monitor[] = {0x10, event};
-            ok = ok && cfp_private(ref, 0xb4c80, monitor, NELEM(monitor), NULL);
+            ok = ok && notify_event_monitors(ref, 0x10, event);
             break;
         }
         if (ok)
-            ok = cfp_private(ref, 0x43d8c, &iterator, 1, &event);
+            ok = queue_iterator_next(ref, iterator, &event);
     }
-    return cfp_private(ref, 0x43ed0, &iterator, 1, NULL) && ok;
+    return queue_iterator_close(ref, iterator) && ok;
 }
 
 static int check_event_queue_for_cancel(const ROMlib_carbon_reference* ref, ROMlib_carbon_ppc_frame* call)
 {
     uint32_t queue, iterator, event = 0;
-    if (!cfp_private(ref, 0xb34b0, NULL, 0, &queue) || !cfp_private(ref, 0x43bf0, &queue, 1, &iterator))
+    if (!event_queue_ref(ref, 0, &queue) || !queue_iterator_open(ref, queue, &iterator))
         return 0;
-    int ok = cfp_private(ref, 0x43cfc, &iterator, 1, &event);
+    int ok = queue_iterator_current(ref, iterator, &event);
     bool cancelled = false;
     while (ok && event) {
         ROMlib_carbon_ppc_frame check = {.words = {event}};
@@ -675,9 +956,9 @@ static int check_event_queue_for_cancel(const ROMlib_carbon_reference* ref, ROMl
             break;
         }
         if (ok)
-            ok = cfp_private(ref, 0x43d8c, &iterator, 1, &event);
+            ok = queue_iterator_next(ref, iterator, &event);
     }
-    if (!cfp_private(ref, 0x43ed0, &iterator, 1, NULL) || !ok)
+    if (!queue_iterator_close(ref, iterator) || !ok)
         return 0;
     if (cancelled)
         return result_word(call, 1);
@@ -1081,13 +1362,179 @@ static int leave_region(const ROMlib_carbon_reference* ref, uint32_t lock)
     return cfp_private(ref, 0xb2388, &lock, 1, NULL);
 }
 
+/* Use the original iterator record so queue mutation can repair its
+   lookahead, including mutations from callbacks that still use the PEF. */
+static int queue_iterator_event(const ROMlib_carbon_reference* ref, uint32_t queue, uint32_t address,
+                                uint32_t* event)
+{
+    if (!address || address == queue + 0x10) {
+        *event = 0;
+        return 1;
+    }
+    uint32_t key;
+    if (!event_key(ref, &key))
+        return 0;
+    *event = address ^ key;
+    return 1;
+}
+
+static int queue_iterator_current(const ROMlib_carbon_reference* ref, uint32_t iterator, uint32_t* event)
+{
+    *event = 0;
+    if (!iterator)
+        return 1;
+    const Byte* cursor = ROMlib_carbon_guest_memory(iterator, 12, 0);
+    return cursor && queue_iterator_event(ref, load_word(cursor, 0), load_word(cursor, 4), event);
+}
+
+static int queue_iterator_successor(uint32_t queue, uint32_t address, uint32_t* next)
+{
+    /* Skip the separators between the three priority lists. */
+    for (unsigned i = 0; i < 3; ++i) {
+        if (!address || !cfp_get(address + 4, next))
+            return 0;
+        address = *next;
+        if (address != queue + 0x60 && address != queue + 0xb0)
+            return 1;
+    }
+    return ROMlib_carbon_report_failure("Circular Carbon event queue separators");
+}
+
+static int queue_iterator_next(const ROMlib_carbon_reference* ref, uint32_t iterator, uint32_t* event)
+{
+    *event = 0;
+    if (!iterator)
+        return 1;
+    Byte* cursor = ROMlib_carbon_guest_memory(iterator, 12, 1);
+    if (!cursor)
+        return 0;
+    const uint32_t queue = load_word(cursor, 0);
+    uint32_t lock;
+    if (!cfp_get(queue + 0x118, &lock) || !enter_region(ref, lock))
+        return 0;
+
+    uint32_t old_event;
+    int ok = queue_iterator_event(ref, queue, load_word(cursor, 4), &old_event) &&
+             event_release_ref(ref, old_event);
+    if (ok) {
+        const uint32_t next = load_word(cursor, 8);
+        uint32_t successor;
+        ok = queue_iterator_successor(queue, next, &successor) &&
+             queue_iterator_event(ref, queue, next, event);
+        if (ok) {
+            store_word(cursor, 4, next);
+            store_word(cursor, 8, successor);
+            ok = event_retain_ref(ref, *event);
+        }
+    }
+    return leave_region(ref, lock) && ok;
+}
+
+static int queue_iterator_open(const ROMlib_carbon_reference* ref, uint32_t opaque_queue, uint32_t* iterator)
+{
+    uint32_t queue, address;
+    const uint32_t size = 16;
+    *iterator = 0;
+    if (!masked_ref(ref, -0xd74, opaque_queue, &queue))
+        return 0;
+    if (!queue)
+        return 1;
+    if (!cfp_private(ref, 0x49238, &size, 1, &address))
+        return 0;
+    if (!address)
+        return 1;
+
+    Byte* record = ROMlib_carbon_guest_memory(queue, 0x120, 1);
+    Byte* cursor = ROMlib_carbon_guest_memory(address, size, 1);
+    if (!record || !cursor || !cfp_private(ref, 0x4bfd8, &queue, 1, NULL))
+        return 0;
+    store_word(cursor, 0, queue);
+    const uint32_t observer_lock = load_word(record, 0x11c);
+    const uint32_t queue_lock = load_word(record, 0x118);
+    if (!enter_region(ref, observer_lock))
+        return 0;
+    int ok = enter_region(ref, queue_lock);
+    if (ok) {
+        uint32_t current, next, event;
+        ok = queue_iterator_successor(queue, queue + 0x10, &current) &&
+             queue_iterator_successor(queue, current, &next) &&
+             queue_iterator_event(ref, queue, current, &event);
+        if (ok) {
+            store_word(cursor, 4, current);
+            store_word(cursor, 8, next);
+            ok = event_retain_ref(ref, event);
+        }
+        if (ok) {
+            store_word(cursor, 12, load_word(record, 0x110));
+            store_word(record, 0x110, address);
+            *iterator = address;
+        }
+        ok = leave_region(ref, queue_lock) && ok;
+    }
+    return leave_region(ref, observer_lock) && ok;
+}
+
+static int queue_iterator_close(const ROMlib_carbon_reference* ref, uint32_t iterator)
+{
+    if (!iterator)
+        return 1;
+    const Byte* cursor = ROMlib_carbon_guest_memory(iterator, 16, 0);
+    if (!cursor)
+        return 0;
+    const uint32_t queue = load_word(cursor, 0);
+    uint32_t queue_lock, observer_lock, event;
+    if (!cfp_get(queue + 0x118, &queue_lock) || !cfp_get(queue + 0x11c, &observer_lock) ||
+        !enter_region(ref, queue_lock))
+        return 0;
+    int ok = queue_iterator_event(ref, queue, load_word(cursor, 4), &event) && event_release_ref(ref, event);
+    if (!leave_region(ref, queue_lock) || !ok || !enter_region(ref, observer_lock))
+        return 0;
+
+    uint32_t link = queue + 0x110, found;
+    while ((ok = cfp_get(link, &found)) && found && found != iterator)
+        link = found + 12;
+    if (ok && found == iterator)
+        ok = cfp_write(link, load_word(cursor, 12));
+    if (!leave_region(ref, observer_lock) || !ok)
+        return 0;
+    const int released = cfp_private(ref, 0x4bfe8, &queue, 1, NULL);
+    return cfp_private(ref, 0x49480, &iterator, 1, NULL) && released;
+}
+
+static int queue_iterator_skip_removed(const ROMlib_carbon_reference* ref, uint32_t queue, Byte* record,
+                                       uint32_t removed)
+{
+    const uint32_t lock = load_word(record, 0x11c);
+    if (!enter_region(ref, lock))
+        return 0;
+    int ok = 1;
+    uint32_t successor = 0;
+    int have_successor = 0;
+    for (uint32_t address = load_word(record, 0x110); ok && address;) {
+        Byte* cursor = ROMlib_carbon_guest_memory(address, 16, 1);
+        if (!cursor) {
+            ok = 0;
+            break;
+        }
+        if (load_word(cursor, 8) == removed) {
+            if (!have_successor) {
+                ok = queue_iterator_successor(queue, removed, &successor);
+                have_successor = ok;
+            }
+            if (ok)
+                store_word(cursor, 8, successor);
+        }
+        address = load_word(cursor, 12);
+    }
+    return leave_region(ref, lock) && ok;
+}
+
 /* All callers hold the queue lock. Notify registered iterators before
    rewriting the links or releasing the queue's reference to the event. */
 static int detach_queued_event(const ROMlib_carbon_reference* ref, uint32_t queue, Byte* record, uint32_t address,
                                Byte* event)
 {
-    const uint32_t observer_args[] = {queue, address};
-    if (load_word(record, 0x110) && !cfp_private(ref, 0x43120, observer_args, 2, NULL))
+    if (load_word(record, 0x110) && !queue_iterator_skip_removed(ref, queue, record, address))
         return 0;
     const uint32_t next = load_word(event, 4), previous = load_word(event, 8);
     if (!next || !previous)
@@ -1125,7 +1572,7 @@ static int unlink_queued_event(const ROMlib_carbon_reference* ref, uint32_t queu
     if (!status) {
         Byte* logging;
         const uint32_t opaque = call->words[1];
-        if (!cfp_private(ref, 0xb33f0, &opaque, 1, NULL) || !get_flag(ref, -0xd60, &logging))
+        if (!event_release_ref(ref, opaque) || !get_flag(ref, -0xd60, &logging))
             return 0;
         if (*logging) {
             uint32_t message;
@@ -1139,18 +1586,135 @@ static int unlink_queued_event(const ROMlib_carbon_reference* ref, uint32_t queu
     return result_word(call, status);
 }
 
+static int notify_event_loop(const ROMlib_carbon_reference* ref, uint32_t opaque_loop, unsigned notification, uint32_t* status)
+{
+    uint32_t loop;
+    if (!masked_ref(ref, -0xdc8, opaque_loop, &loop))
+        return 0;
+    *status = loop ? noErr : paramErr;
+    if (!loop)
+        return 1;
+
+    Byte* record = ROMlib_carbon_guest_memory(loop, 0x26, notification != 3);
+    if (!record)
+        return 0;
+    if (record[0x18]) {
+        const uint32_t arguments[] = {load_word(record, 0x20), notification, 0, 0};
+        return cfp_private(ref, 0xb22c8, arguments, NELEM(arguments), NULL);
+    }
+
+    if (notification != 3)
+        record[notification == 1 ? 0x24 : 0x25] = 1;
+    _Alignas(8) uint32_t process_serial_number[2] = {0};
+    const uint32_t process = US_TO_SYN68K(process_serial_number);
+    return cfp_native_frame(carbon_vector_GetCurrentProcess, &process, 1, NULL) &&
+           cfp_private(ref, 0xb7b18, &process, 1, NULL);
+}
+
+static int post_queued_event(const ROMlib_carbon_reference* ref, ROMlib_carbon_ppc_frame* call)
+{
+    const uint32_t opaque_queue = call->words[0], opaque_event = call->words[1];
+    const int16_t priority = call->words[2];
+    if (!opaque_queue || !opaque_event || priority < 0 || priority >= 3)
+        return result_word(call, paramErr);
+
+    uint32_t queue, address, key;
+    if (!masked_ref(ref, -0xd74, opaque_queue, &queue) || !unmask_event(ref, opaque_event, &address, &key))
+        return 0;
+    if (!queue || !address)
+        return result_word(call, paramErr);
+    Byte* record = ROMlib_carbon_guest_memory(queue, 0x11c, 1);
+    Byte* event = ROMlib_carbon_guest_memory(address, event_size, 1);
+    if (!record || !event)
+        return 0;
+    const uint32_t lock = load_word(record, 0x118);
+    if (!enter_region(ref, lock))
+        return 0;
+    if (load_word(event, 4))
+        return leave_region(ref, lock) && result_word(call, -9860);
+
+    uint32_t evicted = 0;
+    int ok = 1;
+    if (load_word(record, 0x10c) == 100) {
+        uint32_t tail = load_word(record, 0x18);
+        for (unsigned i = 0; ok && i < 2 && (tail == queue + 0x60 || tail == queue + 0xb0); ++i)
+            ok = cfp_get(tail + 8, &tail);
+        if (ok && (!tail || tail == queue + 0x10 || tail == queue + 0x60 || tail == queue + 0xb0))
+            ok = ROMlib_carbon_report_failure("Missing Carbon event queue tail");
+        if (ok) {
+            Byte* dropped = ROMlib_carbon_guest_memory(tail, event_size, 1);
+            ok = dropped && detach_queued_event(ref, queue, record, tail, dropped);
+            if (ok)
+                evicted = tail ^ key;
+        }
+    }
+
+    if (ok) {
+        const uint32_t next = load_word(record, 0x100 + 4 * (unsigned)priority);
+        Byte* successor = ROMlib_carbon_guest_memory(next, 12, 1);
+        const uint32_t previous = successor ? load_word(successor, 8) : 0;
+        Byte* predecessor = successor ? ROMlib_carbon_guest_memory(previous, 12, 1) : NULL;
+        ok = predecessor && event_retain_ref(ref, opaque_event);
+        if (ok) {
+            store_word(event, event_priority_field, (uint32_t)priority);
+            store_word(event, 0, opaque_queue);
+            store_word(event, 4, next);
+            store_word(event, 8, previous);
+            store_word(predecessor, 4, address);
+            store_word(successor, 8, address);
+            store_word(record, 0x10c, load_word(record, 0x10c) + 1);
+        }
+    }
+    if (!leave_region(ref, lock) || !ok)
+        return 0;
+
+    Byte* logging;
+    if (!get_flag(ref, -0xd60, &logging))
+        return 0;
+    uint32_t message = 0;
+    if (evicted) {
+        if (!event_release_ref(ref, evicted))
+            return 0;
+        if (*logging) {
+            if (!toc_pointer(ref, -0x190, &message))
+                return 0;
+            const uint32_t log_args[] = {message, opaque_event, 1};
+            if (!cfp_private(ref, 0x40d90, log_args, 3, NULL))
+                return 0;
+        }
+    }
+    const uint32_t loop = load_word(record, 0x114);
+    uint32_t wake_status, attributes;
+    if (!notify_event_loop(ref, loop, 2, &wake_status) ||
+        !notify_event_monitors(ref, 8, opaque_event) ||
+        !event_read_ref(ref, opaque_event, event_attributes_field, &attributes))
+        return 0;
+    if (attributes & 1) {
+        uint32_t last_input;
+        if (!toc_pointer(ref, -0xd5c, &last_input))
+            return 0;
+        Byte* time = ROMlib_carbon_guest_memory(last_input, sizeof(uint64_t), 1);
+        if (!time)
+            return 0;
+        store_double_bits(time, 0, load_double_bits(event, event_time_field));
+    }
+    if (*logging) {
+        if (!message && !toc_pointer(ref, -0x190, &message))
+            return 0;
+        const uint32_t log_args[] = {message + 0x27, opaque_event, 1};
+        if (!cfp_private(ref, 0x40d90, log_args, 3, NULL))
+            return 0;
+    }
+    return result_word(call, noErr);
+}
+
 static int queue_operation(const ROMlib_carbon_reference* ref, enum carbon_event_operation operation,
                            ROMlib_carbon_ppc_frame* call)
 {
     uint32_t queue, result = 0;
     const uint32_t opaque_queue = call->words[0], opaque_event = call->words[1];
-    if (operation == event_post_queue) {
-        const int16_t priority = call->words[2];
-        if (!opaque_queue || priority < 0 || priority >= 3)
-            return result_word(call, paramErr);
-        const uint32_t arguments[] = {opaque_queue, opaque_event, (uint32_t)priority, 1};
-        return cfp_private(ref, 0xb4c98, arguments, 4, &result) && result_word(call, result);
-    }
+    if (operation == event_post_queue)
+        return post_queued_event(ref, call);
     if (!masked_ref(ref, -0xd74, opaque_queue, &queue))
         return 0;
     if (operation == event_count_queue)
@@ -1221,7 +1785,7 @@ static int select_queued_events(const ROMlib_carbon_reference* ref, uint32_t que
         if (!sentinel && (selection == queue_flush || !load_word(event, 0x2c)) && event_matches(event, count, types)) {
             const uint32_t opaque = address ^ key;
             if (selection == queue_peek) {
-                ok = cfp_private(ref, 0xb3330, &opaque, 1, NULL);
+                ok = event_retain_ref(ref, opaque);
                 if (ok)
                     *result = opaque;
                 break;
@@ -1231,7 +1795,7 @@ static int select_queued_events(const ROMlib_carbon_reference* ref, uint32_t que
                 *result = opaque;
                 break;
             }
-            if (!ok || !cfp_private(ref, 0xb33f0, &opaque, 1, NULL)) {
+            if (!ok || !event_release_ref(ref, opaque)) {
                 ok = 0;
                 break;
             }
@@ -1272,7 +1836,7 @@ static int flush_event_queue(const ROMlib_carbon_reference* ref, ROMlib_carbon_p
         return 0;
     if (!queue || (matching && (!count || !types)))
         return result_word(call, paramErr);
-    if (!matching && !cfp_private(ref, 0xb34b0, NULL, 0, &main_queue))
+    if (!matching && !event_queue_ref(ref, 0, &main_queue))
         return 0;
     if ((matching || main_queue == call->words[0]) && !flush_classic_events(ref, matching))
         return 0;
@@ -1285,11 +1849,11 @@ static int compare_queued_events(const ROMlib_carbon_reference* ref, ROMlib_carb
     uint32_t iterator, event = 0;
     if (!queue || !comparator)
         return result_word(call, remove ? paramErr : 0);
-    if (!cfp_private(ref, 0x43bf0, &queue, 1, &iterator))
+    if (!queue_iterator_open(ref, queue, &iterator))
         return 0;
     if (!iterator)
         return result_word(call, 0);
-    int ok = cfp_private(ref, 0x43cfc, &iterator, 1, &event);
+    int ok = queue_iterator_current(ref, iterator, &event);
     while (ok && event) {
         const uint32_t args[] = {comparator, 0x3d0, event, call->words[2]};
         uint32_t match;
@@ -1300,14 +1864,14 @@ static int compare_queued_events(const ROMlib_carbon_reference* ref, ROMlib_carb
             if (!remove)
                 break;
             const uint32_t item[] = {queue, event};
-            if (!cfp_private(ref, 0xb33c0, item, NELEM(item), NULL)) {
+            if (!event_remove_ref(ref, item)) {
                 ok = 0;
                 break;
             }
         }
-        ok = cfp_private(ref, 0x43d8c, &iterator, 1, &event);
+        ok = queue_iterator_next(ref, iterator, &event);
     }
-    const int closed = cfp_private(ref, 0x43ed0, &iterator, 1, NULL);
+    const int closed = queue_iterator_close(ref, iterator);
     return ok && closed && result_word(call, remove ? noErr : event);
 }
 
@@ -1324,10 +1888,278 @@ static int install_handler(const ROMlib_carbon_reference* ref, ROMlib_carbon_ppc
     return cfp_private(ref, 0x46230, args, 7, &status) && result_word(call, status);
 }
 
+enum { dispatch_cache_entry_size = 16, dispatch_cache_key_size = 8 };
+
+static void sort_dispatch_cache(Byte* table, uint32_t count)
+{
+    /* The key contains two big-endian unsigned words. Preserve the
+       original exchange order and move the full entry with its key. */
+    for (uint32_t i = 0; i < count; ++i) {
+        Byte* first = table + i * dispatch_cache_entry_size;
+        for (uint32_t j = i + 1; j < count; ++j) {
+            Byte* next = table + j * dispatch_cache_entry_size;
+            if (memcmp(first, next, dispatch_cache_key_size) > 0) {
+                Byte entry[dispatch_cache_entry_size];
+                memcpy(entry, first, sizeof entry);
+                memcpy(first, next, sizeof entry);
+                memcpy(next, entry, sizeof entry);
+            }
+        }
+    }
+}
+
+static int dispatch_handler_list(const ROMlib_carbon_reference* ref, uint32_t target, uint32_t event_class,
+                                 uint32_t kind, uint32_t* handlers, uint32_t* count)
+{
+    const Byte* record = ROMlib_carbon_guest_memory(target, 0x51, 0);
+    if (!record)
+        return 0;
+    const uint32_t table = load_word(record, 0x4c);
+    const int dirty = record[0x50] != 0;
+    uint32_t size;
+    if (!cfp_native_frame(carbon_vector_GetHandleSize, &table, 1, &size))
+        return 0;
+
+    *handlers = *count = 0;
+    const uint32_t entries = size / dispatch_cache_entry_size;
+    Byte* data = NULL;
+    if (entries) {
+        uint32_t address;
+        if (!cfp_get(table, &address) || !address)
+            return 0;
+        data = ROMlib_carbon_guest_memory(address, entries * dispatch_cache_entry_size, dirty);
+        if (!data)
+            return 0;
+    }
+    if (dirty) {
+        Byte* flag = ROMlib_carbon_guest_memory(target + 0x50, 1, 1);
+        if (!flag)
+            return 0;
+        sort_dispatch_cache(data, entries);
+        *flag = 0;
+    }
+
+    uint32_t lower = 0, upper = entries;
+    while (lower < upper) {
+        const uint32_t index = lower + (upper - lower) / 2;
+        const Byte* entry = data + index * dispatch_cache_entry_size;
+        const uint32_t entry_class = load_word(entry, 0), entry_kind = load_word(entry, 4);
+        if (entry_class == event_class && entry_kind == kind) {
+            *handlers = load_word(entry, 8);
+            if (*handlers && !cfp_native_frame(carbon_vector_GetHandleSize, handlers, 1, &size))
+                return 0;
+            *count = *handlers ? size / 8 : 0;
+            break;
+        }
+        if (entry_class < event_class || (entry_class == event_class && entry_kind < kind))
+            lower = index + 1;
+        else
+            upper = index;
+    }
+    return 1;
+}
+
+static int dispose_dispatch_target(const ROMlib_carbon_reference* ref, uint32_t target)
+{
+    const Byte* record = ROMlib_carbon_guest_memory(target, 0x51, 0);
+    if (!record)
+        return 0;
+    const uint32_t anchor = target + 0x28;
+    uint32_t handler = load_word(record, 0x38);
+    while (handler != anchor) {
+        const Byte* entry = ROMlib_carbon_guest_memory(handler, 0x24, 0);
+        if (!entry)
+            return 0;
+        const uint32_t next = load_word(entry, 0x10), previous = load_word(entry, 0x14);
+        const uint32_t types = load_word(entry, 0x20), label = load_word(entry, 0x18);
+        if (!cfp_write(previous + 0x10, next) || !cfp_write(next + 0x14, previous) ||
+            (types && !cfp_private(ref, 0x49480, &types, 1, NULL)) ||
+            (label && !cfp_call("CFRelease", &label, 1, NULL)) ||
+            !cfp_private(ref, 0x49480, &handler, 1, NULL))
+            return 0;
+        handler = next;
+    }
+
+    const uint32_t table = load_word(record, 0x4c);
+    uint32_t size;
+    if (!cfp_native_frame(carbon_vector_GetHandleSize, &table, 1, &size))
+        return 0;
+    const uint16_t count = size / dispatch_cache_entry_size;
+    for (uint32_t index = 0; index < count; ++index) {
+        uint32_t entries, list;
+        if (!cfp_get(table, &entries) ||
+            !cfp_get(entries + index * dispatch_cache_entry_size + dispatch_cache_key_size, &list) ||
+            !cfp_native_frame(carbon_vector_DisposeHandle, &list, 1, NULL))
+            return 0;
+    }
+    if (!cfp_native_frame(carbon_vector_DisposeHandle, &table, 1, NULL))
+        return 0;
+    const uint32_t label = load_word(record, 0x1c);
+    return (!label || cfp_call("CFRelease", &label, 1, NULL)) &&
+           cfp_private(ref, 0x49480, &target, 1, NULL);
+}
+
+static int release_dispatch_target(const ROMlib_carbon_reference* ref, uint32_t target)
+{
+    uint32_t owners;
+    if (!cfp_get(target + 4, &owners) || !cfp_write(target + 4, owners - 1))
+        return 0;
+    return owners != 1 || dispose_dispatch_target(ref, target);
+}
+
+static int dispatch_target_handlers(const ROMlib_carbon_reference* ref, uint32_t target, uint32_t event,
+                                    Byte* context, uint32_t* status)
+{
+    const Byte* record = ROMlib_carbon_guest_memory(target, 0x21, 0);
+    if (!record)
+        return 0;
+    uint32_t tracing = 0;
+    if (record[0x20] && !cfp_private(ref, 0x40cd0, &event, 1, &tracing))
+        return 0;
+    const uint32_t initial_retain_count = load_word(record, 4);
+    const uint32_t trace_start[] = {target, event};
+    if (tracing && !cfp_private(ref, 0x46540, trace_start, NELEM(trace_start), NULL))
+        return 0;
+
+    uint32_t event_class, kind, handlers, count;
+    if (!event_read_ref(ref, event, event_class_field, &event_class) ||
+        !event_read_ref(ref, event, event_kind_field, &kind) ||
+        !dispatch_handler_list(ref, target, event_class, kind, &handlers, &count))
+        return 0;
+
+    const uint32_t resume_after = load_word(context, 4);
+    int ready = !resume_after;
+    *status = (uint32_t)-9874;
+    for (uint32_t index = 0; index < count; ++index) {
+        uint32_t entries, handler;
+        if (!cfp_get(handlers, &entries) || !cfp_get(entries + index * 8, &handler))
+            return 0;
+        if (!ready) {
+            ready = handler == resume_after;
+            continue;
+        }
+
+        const Byte* entry = ROMlib_carbon_guest_memory(handler, 12, 0);
+        if (!entry)
+            return 0;
+        store_word(context, 0, target);
+        store_word(context, 4, handler);
+        const uint32_t arguments[] = {load_word(entry, 4), 0xff0, US_TO_SYN68K(context), event,
+                                      load_word(entry, 8)};
+        int ok = cfp_private(ref, 0xb5670, arguments, NELEM(arguments), status);
+        if (ok && tracing) {
+            const uint32_t trace_handler[] = {handler, *status};
+            ok = cfp_private(ref, 0x465fc, trace_handler, NELEM(trace_handler), NULL);
+        }
+        store_word(context, 0, 0);
+        store_word(context, 4, 0);
+        if (!ok)
+            return 0;
+        if (context[8] || (!(load_word(context, 12) & 2) && (int32_t)*status != -9874) ||
+            load_word(record, 4) < initial_retain_count)
+            break;
+    }
+
+    if ((int32_t)*status == -9874) {
+        const uint32_t fallback = load_word(record, 0x14);
+        const uint32_t arguments[] = {fallback, 0xff0, 0, event, load_word(record, 0x18)};
+        if (fallback && !cfp_private(ref, 0xb5670, arguments, NELEM(arguments), status))
+            return 0;
+    }
+    if ((int32_t)*status == -9880)
+        *status = (uint32_t)-9874;
+    const uint32_t trace_end[] = {target, *status};
+    return !tracing || cfp_private(ref, 0x466e8, trace_end, NELEM(trace_end), NULL);
+}
+
+/* Resolve the next target with CarbonLib's 'etrg' query first, then
+   use the target's parent hook when nobody handles that query. */
+static int dispatch_target_chain(const ROMlib_carbon_reference* ref, uint32_t event, uint32_t target,
+                                 Byte* context, uint32_t* result);
+
+static int dispatch_next_target(const ROMlib_carbon_reference* ref, uint32_t target, uint32_t* next)
+{
+    const uint32_t routing = TICK("etrg");
+    uint32_t handlers, accepts_query;
+    if (!dispatch_handler_list(ref, target, routing, 1, &handlers, &accepts_query))
+        return 0;
+
+    *next = target;
+    uint32_t status = (uint32_t)-9874;
+    if (accepts_query) {
+        _Alignas(8) uint32_t query_event = 0, destination = CL(target);
+        ROMlib_carbon_ppc_frame creation = {.words = {0, routing, 1, 0, 0, 0, US_TO_SYN68K(&query_event)}};
+        if (!read_event_clock(ref, creation.floating) || !create_event(ref, &creation))
+            return 0;
+        status = creation.words[0];
+        if (!status) {
+            _Alignas(16) Byte query_context[16] = {0};
+            store_word(query_context, 12, 1);
+            const uint32_t query = CL(query_event);
+            int ok = dispatch_target_chain(ref, query, target, query_context, &status);
+            if (ok && !status) {
+                ROMlib_carbon_ppc_frame result = {.words = {query, routing, routing, 0, sizeof destination, 0,
+                                                            US_TO_SYN68K(&destination)}};
+                ok = event_record_access(ref, event_get_parameter, 0, &result);
+                status = result.words[0];
+                if (!status)
+                    *next = CL(destination);
+            }
+            if (!event_release_ref(ref, query) || !ok)
+                return 0;
+        }
+    }
+    if ((int32_t)status == -9874) {
+        uint32_t hook, object;
+        if (!cfp_get(target + 8, &hook) || !cfp_get(target, &object))
+            return 0;
+        *next = 0;
+        if (hook) {
+            void* procedure = ROMlib_carbon_guest_memory(hook, 8, 0);
+            const uint32_t arguments[] = {target, object};
+            if (!procedure || !ROMlib_carbon_invoke_callback(procedure, arguments, NELEM(arguments), next))
+                return 0;
+        }
+    }
+    return 1;
+}
+
+static int dispatch_target_chain(const ROMlib_carbon_reference* ref, uint32_t event, uint32_t target,
+                                 Byte* context, uint32_t* result)
+{
+    *result = (uint32_t)-9874;
+    if (!event || !target)
+        return 1;
+    if (!notify_event_monitors(ref, 0x20, event))
+        return 0;
+
+    while (target) {
+        Byte* record = ROMlib_carbon_guest_memory(target, 8, 1);
+        if (!record)
+            return 0;
+        store_word(record, 4, load_word(record, 4) + 1);
+        uint32_t next = 0;
+        int ok = (load_word(context, 12) & 1) || dispatch_next_target(ref, target, &next);
+        const uint32_t current = load_word(context, 0);
+        if (ok && (!current || current == target)) {
+            ok = dispatch_target_handlers(ref, target, event, context, result);
+            store_word(context, 0, 0);
+            store_word(context, 4, 0);
+            const int32_t status = *result;
+            if ((!(load_word(context, 12) & 2) && status != -9874) || context[8])
+                next = 0;
+        }
+        if (!release_dispatch_target(ref, target) || !ok)
+            return 0;
+        target = next;
+    }
+    return 1;
+}
+
 static int dispatch_event(const ROMlib_carbon_reference* ref, ROMlib_carbon_ppc_frame* call, int next)
 {
     _Alignas(16) Byte context[16] = {0};
-    uint32_t arguments[] = {call->words[0], call->words[1], US_TO_SYN68K(context)};
+    uint32_t event = call->words[0], target = call->words[1];
     if (next) {
         Byte* incoming = ROMlib_carbon_guest_memory(call->words[0], sizeof context, 1);
         if (!incoming || !call->words[0])
@@ -1335,11 +2167,11 @@ static int dispatch_event(const ROMlib_carbon_reference* ref, ROMlib_carbon_ppc_
         memcpy(context, incoming, sizeof context);
         incoming[8] = 1;
         context[8] = 0;
-        arguments[0] = call->words[1];
-        arguments[1] = load_word(context, 0);
+        event = call->words[1];
+        target = load_word(context, 0);
     }
     uint32_t status;
-    return cfp_private(ref, 0x46994, arguments, 3, &status) && result_word(call, status);
+    return dispatch_target_chain(ref, event, target, context, &status) && result_word(call, status);
 }
 
 static int handler_registry(const ROMlib_carbon_reference* ref, uint32_t* registry)
@@ -1426,6 +2258,120 @@ static double frame_time(const ROMlib_carbon_ppc_frame* call, unsigned index)
     return value;
 }
 
+static double timer_time(const Byte* timer, size_t offset);
+
+static int clock_seconds(const ROMlib_carbon_reference* ref, double* now)
+{
+    uint64_t bits;
+    if (!read_event_clock(ref, &bits))
+        return 0;
+    memcpy(now, &bits, sizeof *now);
+    return 1;
+}
+
+static int next_timer_deadline(const ROMlib_carbon_reference* ref, const Byte* loop, double* deadline,
+                               double* now, int* found)
+{
+    float never;
+    if (!toc_float(ref, -0x2540, 0, &never))
+        return 0;
+    const uint32_t lock = load_word(loop, 0x1c);
+    if (!enter_region(ref, lock))
+        return 0;
+    *deadline = never;
+    *found = 0;
+    int ok = clock_seconds(ref, now);
+    for (uint32_t address = load_word(loop, 0x10); ok && address;) {
+        const Byte* timer = ROMlib_carbon_guest_memory(address, 0x1c, 0);
+        if (!timer) {
+            ok = 0;
+            break;
+        }
+        const double next = timer_time(timer, 0x14);
+        if (next < *deadline) {
+            *deadline = next;
+            *found = 1;
+        }
+        address = load_word(timer, 0x10);
+    }
+    return leave_region(ref, lock) && ok;
+}
+
+static int wait_classic_event(const ROMlib_carbon_reference* ref, const ROMlib_carbon_ppc_frame* wait,
+                              uint32_t loop, double delay, uint32_t* reason)
+{
+    Byte* record = ROMlib_carbon_guest_memory(loop, 0x26, 1);
+    if (!record)
+        return 0;
+    _Alignas(8) Byte quit = 0;
+    ROMlib_carbon_ppc_frame sleep = *wait;
+    sleep.words[0] = loop;
+    sleep.words[2] = wait->words[3];
+    sleep.words[3] = US_TO_SYN68K(&quit);
+    memcpy(&sleep.floating[0], &delay, sizeof delay);
+    if (!cfx_private_frame(ref, 0x42a70, &sleep))
+        return 0;
+
+    if (sleep.words[0] || record[0x25])
+        *reason = 2;
+    else if (record[0x24])
+        *reason = 1;
+    else
+        *reason = quit ? 3 : 4;
+    record[0x24] = 0;
+    record[0x25] = 0;
+    return 1;
+}
+
+static int wait_event_loop(const ROMlib_carbon_reference* ref, ROMlib_carbon_ppc_frame* wait)
+{
+    const double timeout = frame_time(wait, 0);
+    uint32_t opaque_loop, loop;
+    if (!current_loop_ref(ref, &opaque_loop) || !masked_ref(ref, -0xdc8, opaque_loop, &loop))
+        return 0;
+    const Byte* record = loop ? ROMlib_carbon_guest_memory(loop, 0x26, 0) : NULL;
+    if (!record || record[0x18] || !isfinite(timeout))
+        return cfx_private_frame(ref, 0x41434, wait);
+
+    float forever, zero, never, ticks_per_second;
+    uint32_t constants;
+    uint64_t step_bits;
+    double now;
+    if (!toc_pointer(ref, -0x19c, &constants) || !toc_float(ref, -0x19c, 0, &forever) ||
+        !toc_float(ref, -0x19c, 0x20, &zero) || !toc_float(ref, -0x19c, 0x24, &ticks_per_second) ||
+        !read_double_bits(constants + 0x30, &step_bits) || !toc_float(ref, -0x2540, 0, &never) ||
+        !clock_seconds(ref, &now))
+        return 0;
+    double seconds_per_tick;
+    memcpy(&seconds_per_tick, &step_bits, sizeof seconds_per_tick);
+    const double deadline = timeout == forever ? never : now + timeout;
+    for (;;) {
+        double timer_deadline;
+        int timer_found;
+        if (!next_timer_deadline(ref, record, &timer_deadline, &now, &timer_found))
+            return 0;
+        const int timer_due_first = timer_found && timer_deadline < deadline;
+        const double wake = timer_due_first ? trunc(ticks_per_second * timer_deadline) * seconds_per_tick : deadline;
+        double delay = timeout == forever && !timer_due_first ? forever : wake - now;
+        if (delay < zero && !(timeout == forever && !timer_due_first))
+            delay = zero;
+
+        uint32_t reason;
+        if (!wait_classic_event(ref, wait, loop, delay, &reason) || !clock_seconds(ref, &now))
+            return 0;
+        if (reason == 3)
+            return result_word(wait, -9876);
+        if (reason == 2 && (wait->words[3] & 1))
+            return result_word(wait, noErr);
+        const int timed_out = reason == 4 && now >= deadline;
+        const int service = reason == 1 || (reason == 4 && timer_due_first && now >= wake);
+        if ((!timed_out || service) && !fire_event_loop_timers(ref, opaque_loop))
+            return 0;
+        if (timed_out)
+            return result_word(wait, event_loop_timed_out);
+    }
+}
+
 static int wait_for_events(const ROMlib_carbon_reference* ref, const ROMlib_carbon_ppc_frame* caller, double timeout,
                            uint32_t* status)
 {
@@ -1433,7 +2379,7 @@ static int wait_for_events(const ROMlib_carbon_reference* ref, const ROMlib_carb
     wait.words[2] = 0;
     wait.words[3] = 1;
     memcpy(&wait.floating[0], &timeout, sizeof timeout);
-    if (!cfx_private_frame(ref, 0x41434, &wait))
+    if (!wait_event_loop(ref, &wait))
         return 0;
     *status = wait.words[0];
     return 1;
@@ -1445,7 +2391,7 @@ static int run_current_event_loop(const ROMlib_carbon_reference* ref, ROMlib_car
     if (!isfinite(timeout) || timeout < 0.0) {
         call->words[2] = 0;
         call->words[3] = 0;
-        return cfx_private_frame(ref, 0x41434, call);
+        return wait_event_loop(ref, call);
     }
 
     uint64_t bits;
@@ -1473,14 +2419,13 @@ static int take_next_event(const ROMlib_carbon_reference* ref, uint32_t count, u
                            uint32_t* event)
 {
     uint32_t opaque, queue;
-    if (!cfp_private(ref, 0xb3300, NULL, 0, &opaque) || !masked_ref(ref, -0xd74, opaque, &queue) || !queue ||
+    if (!event_queue_ref(ref, 1, &opaque) || !masked_ref(ref, -0xd74, opaque, &queue) || !queue ||
         !select_queued_events(ref, queue, count, filters, remove ? queue_take : queue_peek, event))
         return 0;
     if (!*event || !remove)
         return 1;
     Byte* logging;
-    const uint32_t monitor[] = {0x10, *event};
-    if (!cfp_private(ref, 0xb4c80, monitor, 2, NULL) || !get_flag(ref, -0xd60, &logging))
+    if (!notify_event_monitors(ref, 0x10, *event) || !get_flag(ref, -0xd60, &logging))
         return 0;
     if (!*logging)
         return 1;
@@ -1538,7 +2483,7 @@ static int receive_next_event(const ROMlib_carbon_reference* ref, ROMlib_carbon_
     }
     if (output && !cfp_write(output, event))
         return 0;
-    if (event && (!output || (!remove && !retain_peeked)) && !cfp_private(ref, 0xb33f0, &event, 1, NULL))
+    if (event && (!output || (!remove && !retain_peeked)) && !event_release_ref(ref, event))
         return 0;
     return result_word(call, event ? noErr : status);
 }
@@ -1619,9 +2564,8 @@ static int tracking_mouse_point(const ROMlib_carbon_reference* ref, uint32_t por
 static int tracking_remove_event(const ROMlib_carbon_reference* ref, uint32_t event)
 {
     uint32_t args[] = {0, event};
-    const uint32_t monitor[] = {0x10, event};
-    return cfp_private(ref, 0xb3300, NULL, 0, &args[0]) && cfp_private(ref, 0xb33c0, args, NELEM(args), NULL) &&
-           cfp_private(ref, 0xb4c80, monitor, NELEM(monitor), NULL);
+    return event_queue_ref(ref, 1, &args[0]) && event_remove_ref(ref, args) &&
+           notify_event_monitors(ref, 0x10, event);
 }
 
 static int track_location_events(const ROMlib_carbon_reference* ref, ROMlib_carbon_ppc_frame* call, uint32_t port,
@@ -1629,7 +2573,7 @@ static int track_location_events(const ROMlib_carbon_reference* ref, ROMlib_carb
                                  uint32_t modifiers, uint16_t* outcome, uint32_t* status)
 {
     uint32_t queue, obsolete, filters;
-    if (!cfp_private(ref, 0xb3300, NULL, 0, &queue) || !toc_pointer(ref, -0xd38, &obsolete) ||
+    if (!event_queue_ref(ref, 1, &queue) || !toc_pointer(ref, -0xd38, &obsolete) ||
         !toc_pointer(ref, -0xd34, &filters))
         return 0;
     const uint32_t flush[] = {queue, 2, obsolete};
@@ -1651,7 +2595,7 @@ static int track_location_events(const ROMlib_carbon_reference* ref, ROMlib_carb
             return 1;
 
         uint32_t event_class, kind;
-        int ok = cfp_private(ref, 0xb3360, &event, 1, &event_class) && cfp_private(ref, 0xb33d8, &event, 1, &kind);
+        int ok = event_read_ref(ref, event, event_class_field, &event_class) && event_read_ref(ref, event, event_kind_field, &kind);
         if (ok && event_class == tracking_key_class) {
             uint32_t cancelled = 0;
             ok = (kind == 4 || cfp_private(ref, 0xb32a0, &event, 1, &cancelled)) && tracking_remove_event(ref, event);
@@ -1663,13 +2607,13 @@ static int track_location_events(const ROMlib_carbon_reference* ref, ROMlib_carb
         else if (ok) {
             ok = ((options & 1 && kind == 2) || tracking_remove_event(ref, event)) &&
                  tracking_parameter(ref, event, 1, point) && tracking_parameter(ref, event, 0, modifiers) &&
-                 (port == UINT32_MAX || cfp_private(ref, 0xb1668, &point, 1, NULL));
+                 (port == UINT32_MAX || cfp_native_frame(carbon_vector_GlobalToLocal, &point, 1, NULL));
             if (kind == 1 || kind == 2)
                 *outcome = CW(kind);
             else if (kind == 5 || kind == 6)
                 *outcome = CW(kind == 5 ? tracking_up : tracking_dragged);
         }
-        if (!cfp_private(ref, 0xb33f0, &event, 1, NULL) || !ok)
+        if (!event_release_ref(ref, event) || !ok)
             return 0;
     }
     return 1;
@@ -1700,8 +2644,8 @@ static int tracking_region_point(const ROMlib_carbon_reference* ref, uint32_t po
 {
     uint32_t argument[2], inside;
     argument[1] = region;
-    if ((port != UINT32_MAX && !cfp_private(ref, 0xb1668, &point, 1, NULL)) || !cfp_get(point, &argument[0]) ||
-        !cfp_private(ref, 0xb1680, argument, NELEM(argument), &inside))
+    if ((port != UINT32_MAX && !cfp_native_frame(carbon_vector_GlobalToLocal, &point, 1, NULL)) || !cfp_get(point, &argument[0]) ||
+        !cfp_native_frame(carbon_vector_PtInRgn, argument, NELEM(argument), &inside))
         return 0;
     if (inside != *was_inside) {
         *was_inside = inside != 0;
@@ -1718,7 +2662,7 @@ static int track_mouse_region(const ROMlib_carbon_reference* ref, ROMlib_carbon_
     if (!region || !was_inside || !outcome)
         return result_word(call, paramErr);
     uint32_t empty;
-    if (!cfp_private(ref, 0xb15c0, &region, 1, &empty))
+    if (!cfp_native_frame(carbon_vector_EmptyRgn, &region, 1, &empty))
         return 0;
     if (empty)
         return result_word(call, paramErr);
@@ -1738,31 +2682,21 @@ static int track_mouse_region(const ROMlib_carbon_reference* ref, ROMlib_carbon_
         ok = tracking_receive(ref, call, 3, filters, 1, timeout, &event, &status);
         if (!ok || status)
             break;
-        ok = cfp_private(ref, 0xb33d8, &event, 1, &kind);
+        ok = event_read_ref(ref, event, event_kind_field, &kind);
         if (ok && (kind == 1 || kind == 2))
             *outcome = CW(kind);
         else if (ok && kind == 6)
             ok = tracking_parameter(ref, event, 1, point) &&
                  tracking_region_point(ref, port, region, point, was_inside, outcome);
-        ok = cfp_private(ref, 0xb33f0, &event, 1, NULL) && ok;
+        ok = event_release_ref(ref, event) && ok;
     }
     return tracking_finish(ref, port, previous, call, ok, status);
 }
 
 static int quit_event_loop(const ROMlib_carbon_reference* ref, ROMlib_carbon_ppc_frame* call)
 {
-    uint32_t loop;
-    if (!masked_ref(ref, -0xdc8, call->words[0], &loop))
-        return 0;
-    if (!loop)
-        return result_word(call, paramErr);
-    const Byte* record = ROMlib_carbon_guest_memory(loop, 0x24, 0);
-    if (!record)
-        return 0;
-    if (!record[0x18])
-        return cfp_private(ref, 0x42710, NULL, 0, NULL) && result_word(call, noErr);
-    const uint32_t args[] = {load_word(record, 0x20), 3, 0, 0};
-    return cfp_private(ref, 0xb22c8, args, 4, NULL) && result_word(call, noErr);
+    uint32_t status;
+    return notify_event_loop(ref, call->words[0], 3, &status) && result_word(call, status);
 }
 
 static void store_time(Byte* record, unsigned offset, double value)
@@ -1770,6 +2704,90 @@ static void store_time(Byte* record, unsigned offset, double value)
     uint64_t bits;
     memcpy(&bits, &value, sizeof bits);
     store_double_bits(record, offset, bits);
+}
+
+static double timer_time(const Byte* timer, size_t offset)
+{
+    const uint64_t bits = load_double_bits(timer, offset);
+    double time;
+    memcpy(&time, &bits, sizeof time);
+    return time;
+}
+
+static void advance_event_loop_timer(Byte* timer, double now, float once, float never)
+{
+    const double interval = timer_time(timer, 0x1c);
+    double deadline = timer_time(timer, 0x14);
+    if (interval == once || deadline + interval >= never) {
+        store_time(timer, 0x14, never);
+        return;
+    }
+    if (deadline > now)
+        return;
+    if (interval <= 0 || deadline + interval <= deadline) {
+        store_time(timer, 0x14, never);
+        return;
+    }
+    /* Skip missed repeat intervals without issuing additional callbacks. */
+    const double elapsed = floor((now - deadline) / interval);
+    deadline += interval * (elapsed + 1);
+    store_time(timer, 0x14, deadline > now && deadline < never ? deadline : never);
+}
+
+static int fire_event_loop_timers(const ROMlib_carbon_reference* ref, uint32_t opaque_loop)
+{
+    uint32_t depth, loop;
+    if (!global_word(ref, -0xeac, &depth) || !masked_ref(ref, -0xdc8, opaque_loop, &loop))
+        return 0;
+    if (depth || !loop)
+        return 1;
+
+    Byte* record = ROMlib_carbon_guest_memory(loop, 0x20, 1);
+    float once, never;
+    if (!record || !toc_float(ref, -0x19c, 0x20, &once) || !toc_float(ref, -0x2540, 0, &never))
+        return 0;
+    const uint32_t lock = load_word(record, 0x1c);
+    if (!enter_region(ref, lock))
+        return 0;
+    uint64_t time_bits;
+    int ok = read_event_clock(ref, &time_bits);
+    double now;
+    if (ok)
+        memcpy(&now, &time_bits, sizeof now);
+    uint32_t address = load_word(record, 0x10);
+    while (ok && address) {
+        Byte* timer = ROMlib_carbon_guest_memory(address, 0x31, 1);
+        if (!timer) {
+            ok = 0;
+            break;
+        }
+        store_word(record, 0x14, load_word(timer, 0x10));
+        if (!timer[0x30] && now >= timer_time(timer, 0x14)) {
+            uint32_t opaque_timer;
+            if (!masked_ref(ref, -0xdc4, address, &opaque_timer) ||
+                !cfp_private(ref, 0x4bfd8, &address, 1, NULL)) {
+                ok = 0;
+                break;
+            }
+            timer[0x30] = 1;
+            const uint32_t callback[] = {load_word(timer, 0x24), 0x3c0, opaque_timer, load_word(timer, 0x28)};
+            const int unlocked = leave_region(ref, lock);
+            const int invoked = unlocked && cfp_private(ref, 0xb5670, callback, NELEM(callback), NULL);
+            if (unlocked && !enter_region(ref, lock)) {
+                timer[0x30] = 0;
+                cfp_private(ref, 0x4bfe8, &address, 1, NULL);
+                return 0;
+            }
+            timer[0x30] = 0;
+            if (invoked)
+                advance_event_loop_timer(timer, now, once, never);
+            const int released = cfp_private(ref, 0x4bfe8, &address, 1, NULL);
+            ok = invoked && released;
+        }
+        /* Removing a timer during its callback can update this link. */
+        address = load_word(record, 0x14);
+    }
+    return leave_region(ref, lock) && ok;
 }
 
 static int timer_fire_time(const ROMlib_carbon_reference* ref, double delay, int installing, double* result)
@@ -1823,7 +2841,8 @@ static int install_timer(const ROMlib_carbon_reference* ref, ROMlib_carbon_ppc_f
     store_word(entry, 0x2c, loop);
     store_word(entry, 0x10, load_word(record, 0x10));
     store_word(record, 0x10, timer);
-    return leave_region(ref, lock) && cfp_private(ref, 0x4172c, &opaque_loop, 1, NULL) &&
+    uint32_t notification_status;
+    return leave_region(ref, lock) && notify_event_loop(ref, opaque_loop, 1, &notification_status) &&
            (!output || (masked_ref(ref, -0xdc4, timer, &timer) && cfp_write(output, timer))) &&
            result_word(call, noErr);
 }
@@ -1877,7 +2896,8 @@ static int timer_operation(const ROMlib_carbon_reference* ref, enum carbon_event
     if (!timer_fire_time(ref, frame_time(call, 0), 0, &fire) || !masked_ref(ref, -0xdc8, loop, &opaque_loop))
         return 0;
     store_time(entry, 0x14, fire);
-    return cfp_private(ref, 0x4172c, &opaque_loop, 1, NULL) && result_word(call, noErr);
+    uint32_t notification_status;
+    return notify_event_loop(ref, opaque_loop, 1, &notification_status) && result_word(call, noErr);
 }
 
 static int copy_toc_record(const ROMlib_carbon_reference* ref, int slot, void* output, uint32_t length)
@@ -1892,7 +2912,7 @@ static int service_current_loop_timers(const ROMlib_carbon_reference* ref, uint3
 {
     uint32_t loop, opaque;
     return current_manager_object(ref, 1, &loop) && cfp_get(loop + 0x10, head) &&
-           (!*head || (masked_ref(ref, -0xdc8, loop, &opaque) && cfp_private(ref, 0x41298, &opaque, 1, NULL)));
+           (!*head || (masked_ref(ref, -0xdc8, loop, &opaque) && fire_event_loop_timers(ref, opaque)));
 }
 
 static int run_application_event_loop(const ROMlib_carbon_reference* ref, ROMlib_carbon_ppc_frame* call)
@@ -1904,7 +2924,7 @@ static int run_application_event_loop(const ROMlib_carbon_reference* ref, ROMlib
     float timeout;
     if (!copy_toc_record(ref, -0xe5c, filters, sizeof filters) || !toc_pointer(ref, -0xe60, &procedure) ||
         !toc_pointer(ref, -0xe4c, &depth_address) || !toc_float(ref, -0x1a4, 12, &timeout) ||
-        !cfp_private(ref, 0xb3570, NULL, 0, &target))
+        !application_target_ref(ref, &target))
         return 0;
     Byte* depth = ROMlib_carbon_guest_memory(depth_address, sizeof(uint32_t), 1);
     if (!depth)
@@ -1931,7 +2951,7 @@ static int run_application_event_loop(const ROMlib_carbon_reference* ref, ROMlib
             ok = wait_for_events(ref, call, timers ? 0.1 : timeout, &status) && take_next_event(ref, 0, 0, 1, &event);
             if (ok && event) {
                 const int dispatched = cfp_private(ref, 0xb4bd8, &event, 1, NULL);
-                ok = cfp_private(ref, 0xb33f0, &event, 1, NULL) && dispatched;
+                ok = event_release_ref(ref, event) && dispatched;
             }
         }
         store_word(depth, 0, load_word(depth, 0) - 1);
@@ -1961,10 +2981,10 @@ static int quit_application_event_loop(const ROMlib_carbon_reference* ref, const
         return 1;
     uint32_t send[] = {CL(event_output), 0};
     const int dispatched =
-        cfp_private(ref, 0xb3570, NULL, 0, &send[1]) && cfp_private(ref, 0xb35e8, send, NELEM(send), NULL);
-    const int released = cfp_private(ref, 0xb33f0, send, 1, NULL);
+        application_target_ref(ref, &send[1]) && event_dispatch_ref(ref, send, NULL);
+    const int released = event_release_ref(ref, send[0]);
     uint32_t loop;
-    return dispatched && released && cfp_private(ref, 0xb3450, NULL, 0, &loop) &&
+    return dispatched && released && current_loop_ref(ref, &loop) &&
            cfp_private(ref, 0xb3408, &loop, 1, NULL);
 }
 
@@ -2112,11 +3132,11 @@ static int install_standard_handler(const ROMlib_carbon_reference* ref, ROMlib_c
     uint32_t status = creation.words[0];
     if (status)
         return result_word(call, status);
-    _Alignas(16) uint32_t context[] = {0, 0, 0, CL(1)};
+    _Alignas(16) Byte context[16] = {0};
+    store_word(context, 12, 1);
     const uint32_t event = CL(event_word);
-    const uint32_t dispatch[] = {event, target, US_TO_SYN68K(context)};
-    const int delivered = cfp_private(ref, 0x46994, dispatch, 3, &status);
-    if (!cfp_private(ref, 0xb33f0, &event, 1, NULL) || !delivered)
+    const int delivered = dispatch_target_chain(ref, event, target, context, &status);
+    if (!event_release_ref(ref, event) || !delivered)
         return 0;
     if ((int32_t)status != -9874)
         return result_word(call, status);
@@ -2191,7 +3211,7 @@ static int classic_event_null(const ROMlib_carbon_reference* ref, uint32_t event
 {
     Byte* record = ROMlib_carbon_guest_memory(event, 16, 1);
     uint32_t modifiers, down;
-    if (!record || !cfp_private(ref, 0xb1098, NULL, 0, &modifiers) || !cfp_private(ref, 0xb5808, NULL, 0, &down))
+    if (!record || !cfp_private(ref, 0xb1098, NULL, 0, &modifiers) || !cfp_native_frame(carbon_vector_Button, NULL, 0, &down))
         return 0;
     memset(record, 0, 2);
     store_word(record, 2, 0);
@@ -2355,7 +3375,7 @@ static int modal_pump(const ROMlib_carbon_reference* ref, ROMlib_carbon_ppc_fram
             return 0;
         if (event) {
             const int dispatched = cfp_private(ref, 0x3dcfc, &event, 1, NULL);
-            if (!cfp_private(ref, 0xb33f0, &event, 1, NULL) || !dispatched)
+            if (!event_release_ref(ref, event) || !dispatched)
                 return 0;
         }
     }
@@ -2449,7 +3469,7 @@ static int hot_key_registration(const ROMlib_carbon_reference* ref, ROMlib_carbo
         return 0;
     if (!handle)
         return result_word(call, remove ? -9879 : -9868);
-    if (!cfp_private(ref, 0xb58c8, &handle, 1, &size) || !cfp_get(handle, &data) ||
+    if (!cfp_native_frame(carbon_vector_GetHandleSize, &handle, 1, &size) || !cfp_get(handle, &data) ||
         !toc_pointer(ref, -0xdec, &owner))
         return 0;
     Byte* records = size ? ROMlib_carbon_guest_memory(data, size, 1) : NULL;
@@ -2464,7 +3484,7 @@ static int hot_key_registration(const ROMlib_carbon_reference* ref, ROMlib_carbo
             const uint32_t remaining = size - offset - record_size;
             memmove(record, record + record_size, remaining);
             const uint32_t resize[] = {handle, size - record_size};
-            return cfp_private(ref, 0xb2118, resize, NELEM(resize), NULL) && result_word(call, noErr);
+            return cfp_native_frame(carbon_vector_SetHandleSize, resize, NELEM(resize), NULL) && result_word(call, noErr);
         }
         if (!remove && load_word(record, 20) == args[0] && load_word(record, 24) == args[1])
             return result_word(call, -9878);
@@ -2478,7 +3498,7 @@ static int hot_key_registration(const ROMlib_carbon_reference* ref, ROMlib_carbo
         return 0;
     const uint32_t resize[] = {handle, size + record_size};
     uint32_t status;
-    if (!cfp_private(ref, 0xb2118, resize, NELEM(resize), NULL) ||
+    if (!cfp_native_frame(carbon_vector_SetHandleSize, resize, NELEM(resize), NULL) ||
         !cfp_private(ref, 0xb5928, NULL, 0, &status))
         return 0;
     if (status)
@@ -2592,7 +3612,7 @@ static int toolbox_class_registration(const ROMlib_carbon_reference* ref, ROMlib
     const uint32_t copy_events[] = {args[3], event_copy, event_size};
     const uint32_t record[] = {0, CL(name), CL(parent), 0, 0, CL(args[4]), CL(args[5]), CL(args[2]), CL(event_copy)};
     void* target = ROMlib_carbon_guest_memory(entry, sizeof record, 1);
-    if (!target || !cfp_private(ref, 0xb58b0, copy_events, NELEM(copy_events), NULL))
+    if (!target || !cfp_native_frame(carbon_vector_BlockMoveData, copy_events, NELEM(copy_events), NULL))
         return 0;
     memcpy(target, record, sizeof record);
     const uint32_t insert_token[] = {by_token, entry, entry}, insert_name[] = {by_id, name, entry};
@@ -2636,43 +3656,33 @@ int ROMlib_carbon_process_hi_command(ROMlib_carbon_ppc_frame* call)
         return result_word(call, event_not_handled);
 
     _Alignas(8) uint32_t encoded_event = 0;
-    uint32_t entry;
-    memcpy(&entry, ref.function, sizeof entry);
-    const uint32_t code = CL(entry) - ref.code_offset;
-    _Alignas(16) uint32_t vector[2] = {CL(code + 0xb3288), CL(US_TO_SYN68K(ref.toc))};
-    ROMlib_carbon_ppc_frame event_call = *call;
-    if (!ROMlib_carbon_invoke_frame(vector, &event_call))
+    ROMlib_carbon_ppc_frame creation = {.words = {0, TICK("cmds"), 1, 0, 0, 0, US_TO_SYN68K(&encoded_event)}};
+    if (!read_event_clock(&ref, creation.floating) || !create_event(&ref, &creation))
         return 0;
-    /* GetCurrentEventTime returns in f1. CreateEvent consumes that same
-       register and leaves its two argument slots reserved in the GPRs. */
-    vector[0] = CL(code + 0xb32d0);
-    const uint32_t create[] = {0, TICK("cmds"), 1, 0, 0, 0, US_TO_SYN68K(&encoded_event), 0};
-    memcpy(event_call.words, create, sizeof create);
-    if (!ROMlib_carbon_invoke_frame(vector, &event_call))
-        return 0;
-    uint32_t status = event_call.words[0];
+    uint32_t status = creation.words[0];
     if (status)
         return result_word(call, status);
 
     const uint32_t event = CL(encoded_event);
-    const uint32_t parameter[] = {event, TICK("----"), TICK("hcmd"), 14, command};
-    int ok = cfp_private(&ref, 0xb3480, parameter, NELEM(parameter), NULL);
+    ROMlib_carbon_ppc_frame parameter = {.words = {event, TICK("----"), TICK("hcmd"), 14, command}};
+    int ok = event_record_access(&ref, event_set_parameter, 0, &parameter);
     status = event_not_handled;
     if (ok && (flags & 1)) {
-        uint32_t menu, target;
-        ok = cfp_get(command + 8, &menu) && cfp_private(&ref, 0xb3558, &menu, 1, &target);
-        if (ok && target) {
-            const uint32_t dispatch[] = {event, target, 1};
-            ok = cfp_private(&ref, 0x46bb8, dispatch, NELEM(dispatch), &status);
+        ROMlib_carbon_ppc_frame menu = {0};
+        ok = cfp_get(command + 8, &menu.words[0]) && get_object_target(&ref, 2, &menu);
+        if (ok && menu.words[0]) {
+            _Alignas(16) Byte context[16] = {0};
+            store_word(context, 12, 1);
+            ok = dispatch_target_chain(&ref, event, menu.words[0], context, &status);
         }
     }
     if (ok && (int32_t)status == event_not_handled) {
-        uint32_t target;
-        ok = cfp_private(&ref, 0xb3588, NULL, 0, &target);
-        const uint32_t dispatch[] = {event, ok ? target : 0};
-        ok = ok && cfp_private(&ref, 0xb35e8, dispatch, NELEM(dispatch), &status);
+        ROMlib_carbon_ppc_frame focus = {0};
+        _Alignas(16) Byte context[16] = {0};
+        ok = get_global_target(&ref, -0xe0c, &focus) &&
+             dispatch_target_chain(&ref, event, focus.words[0], context, &status);
     }
-    const int released = cfp_private(&ref, 0xb33f0, &event, 1, NULL);
+    const int released = event_release_ref(&ref, event);
     return ok && released && result_word(call, status);
 }
 
@@ -2817,8 +3827,7 @@ int ROMlib_carbon_event_access(const char* name, uint32_t offset, enum carbon_ev
         return global_word(&ref, field, &result) && masked_ref(&ref, -0xdc8, result, &result) &&
                result_word(call, result);
     case event_current_loop:
-        return current_manager_object(&ref, 1, &result) && masked_ref(&ref, -0xdc8, result, &result) &&
-               result_word(call, result);
+        return current_loop_ref(&ref, &result) && result_word(call, result);
     case event_main_queue:
     case event_current_queue:
         return get_queue(&ref, call, operation == event_current_queue);

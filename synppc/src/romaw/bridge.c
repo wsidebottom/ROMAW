@@ -965,9 +965,20 @@ void* ROMlib_carbon_timezone_storage(uint32_t size, uint32_t* address)
 int ROMlib_carbon_native_ppc_callback(const char* name, int (*function)(ROMlib_carbon_ppc_frame*), uint32_t* vector)
 {
     ppc_context* ctx = ppc_active_context;
+    if (!ctx || cfm_architecture(ctx) != kPowerPCArch)
+        return 0;
+    static const char prefix[] = "CarbonCFCallbacks:";
     const ppc_import binding = {.function = function, .magic = ROMLIB_CARBON_PPC_FRAME};
-    return ctx && cfm_architecture(ctx) == kPowerPCArch &&
-           ppc_install_import(ctx, binding, "CarbonCFCallbacks", name, 2, vector);
+    for (unsigned index = 0; index < ctx->n_imports; ++index) {
+        const ppc_import* imported = &ctx->imports[index];
+        if (imported->function == binding.function && imported->magic == binding.magic && imported->name &&
+            !strncmp(imported->name, prefix, sizeof prefix - 1) &&
+            !strcmp(imported->name + sizeof prefix - 1, name)) {
+            *vector = imported->vector;
+            return 1;
+        }
+    }
+    return ppc_install_import(ctx, binding, "CarbonCFCallbacks", name, 2, vector);
 }
 
 int ROMlib_carbon_is_cf_system_allocator_worker(unsigned index, uint32_t address)

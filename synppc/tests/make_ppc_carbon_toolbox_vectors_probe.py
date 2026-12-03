@@ -11749,14 +11749,29 @@ def window_metadata_operations(probe, window, base):
     probe.scalar("InstallWindowContentPaintProc", [window, 0, 1, 0], -50)
     probe.scalar("EraseWindowRegion", [0, paint_region], -50)
     probe.scalar("EraseWindowRegion", [window, 0], -50)
-    paint_results = probe.far_raw(bytes(8))
+    paint_results = probe.far_raw(bytes(12))
     paint_callback = probe.far_raw(bytes(8))
+    restored_drawing = probe.far_raw(bytes(4))
     p.routines.append(
         (
             paint_callback[1],
-            [0x90A80000, 0x81280004, 0x39290001, 0x91280004, 0x3860FD66, 0x4E800020],
+            [
+                0x7C0802A6, 0x90010008, 0x9421FFC0, 0x90410014,
+                0x90A80000, 0x81280004, 0x39290001, 0x91280004,
+                0x81880008, 0x7CC33378, 0x7CE43B78,  # Copy the input clip to the painted region.
+                0x800C0000, 0x804C0004, 0x7C0903A6, 0x4E800421,
+                0x80410014, 0x3860FD66, 0x38210040, 0x80010008, 0x7C0803A6, 0x4E800020,
+            ],
         )
     )
+    copy_index = p.imports.index(("CarbonLib", "CopyRgn", 2))
+    copy_offset = p.import_base + copy_index * 4
+    probe.arguments([paint_results], 0)
+    if copy_offset < 0x8000:
+        p.emit(0x809E0000 | copy_offset)
+    else:
+        p.emit(0x3D9E0000 | ((copy_offset + 0x8000) >> 16), 0x808C0000 | (copy_offset & 0xFFFF))
+    p.emit(0x90830008)
     probe.call("NewWindowPaintUPP", [paint_callback])
     p.nonzero("build the window paint routine descriptor")
     store(features)
@@ -11765,8 +11780,20 @@ def window_metadata_operations(probe, window, base):
     for side in (0, 1):
         probe.call("InstallWindowContentPaintProc", [window, probe.slot(features), 0, paint_results], side=side)
         p.expect(0, "install the current window's client paint callback")
+        probe.call("SetPortPenSize", [window, 0x00030004])
+        probe.call("QDSetPatternOrigin", [0xFFF7000C])
         probe.call("EraseWindowRegion", [window, paint_region], side=1 - side)
         p.expect(0, "either erase implementation uses the installed client")
+        probe.call("GetPortPenSize", [window, restored_drawing])
+        probe.arguments([restored_drawing], 0)
+        p.emit(0x80630000)
+        p.expect(0x00030004, "erasing the window preserves its pen size")
+        probe.call("QDGetPatternOrigin", [restored_drawing])
+        probe.arguments([restored_drawing], 0)
+        p.emit(0x80630000)
+        p.expect(0xFFF7000C, "erasing the window preserves its pattern origin")
+        probe.call("EraseWindowRegion", [window, paint_region], side=1 - side)
+        p.expect(0, "the installed window painter can be called again")
         probe.arguments([paint_results, window], 0)
         p.emit(0x80630000)
         p.equal("paint callback receives the window and the caller's refCon")
@@ -11776,7 +11803,7 @@ def window_metadata_operations(probe, window, base):
         p.expect(0, "erasing after removal uses the normal system paint path")
         probe.arguments([paint_results], 0)
         p.emit(0x80630004)
-        p.expect(side + 1, "removing the painter stops its callbacks")
+        p.expect((side + 1) * 2, "removing the painter stops its callbacks")
     probe.call("SetPort", [probe.slot(target)])
     probe.call("DisposeWindowPaintUPP", [probe.slot(features)])
     probe.call("DisposeRgn", [paint_region])

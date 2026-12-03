@@ -163,12 +163,17 @@ def event_sections(probe):
             require("GetEventParameter", [event, name, kind, 0, 0, probe.ptr(scratch + 28), 0], -9870, side=side)
             require("SetEventParameter", [event, name, kind, 5, probe.ptr(data)], side=side)
             check_parameter(event, b"ABCDE", 5, 1 - side)
+            require("SetEventParameter", [event, name + 1, kind, 6, probe.ptr(changed)], side=side)
+            require("SetEventParameter", [event, name + 2, kind, 5, probe.ptr(data)], side=side)
             probe.call("CopyEvent", [event], side=side)
             p.nonzero("copy event with parameter storage")
             save_word(scratch + 4)
             copy = probe.slot(scratch + 4)
             require("SetEventParameter", [event, name, kind, 6, probe.ptr(changed)], side=1 - side)
             check_parameter(copy, b"ABCDE", 5, 1 - side)
+            for parameter, size in ((name + 1, 6), (name + 2, 5)):
+                require("GetEventParameter", [copy, parameter, kind, 0, 0, probe.ptr(scratch + 28), 0], side=1 - side)
+                check_word(scratch + 28, size, "copy retains the other entries of a balanced parameter tree")
             check_parameter(event, b"second", 6, side)
             probe.call("RetainEvent", [copy], side=side)
             p.emit(0x809E0000 | scratch + 4)
@@ -178,6 +183,16 @@ def event_sections(probe):
             require("GetEventRetainCount", [copy], 1, side=side)
             probe.call("ReleaseEvent", [copy], side=side)
             probe.call("ReleaseEvent", [event], side=1 - side)
+        for order in ((2, 1, 0), (0, 2, 1), (2, 0, 1)):
+            create(scratch)
+            event = probe.slot(scratch)
+            for index in order:
+                require("SetEventParameter", [event, name + index, kind, index + 1, probe.ptr(data)])
+            for index in range(3):
+                require("GetEventParameter", [event, name + index, kind, 0, 0, probe.ptr(scratch + 28), 0], side=1)
+                check_word(scratch + 28, index + 1, "saved lookup can read every entry after a native rotation")
+            probe.call("ReleaseEvent", [event], side=1)
+
         require("CreateEvent", [0, event_class, 1, 0, 0, 0x100, probe.ptr(scratch)], -50)
         check_word(scratch, 0, "invalid attributes clear output")
         require("SetEventParameter", [0, name, kind, 0, 0], -50)
@@ -205,6 +220,7 @@ def event_sections(probe):
             save_word(scratch + 12)
             require("PostEventToQueue", [queue, event, 3], -50, side=side)
             require("PostEventToQueue", [queue, event, 2], side=side)
+            require("PostEventToQueue", [queue, event, 0], -9860, side=1 - side)
             require("IsEventInQueue", [queue, event], 1, side=1 - side)
             require("GetEventPriority", [event], 2, side=1 - side)
             require("GetEventRetainCount", [event], 2, side=1 - side)
@@ -219,6 +235,29 @@ def event_sections(probe):
             p.emit(0x809E0000 | scratch + 12)
             p.equal("remove restores the queue count")
             probe.call("ReleaseEvent", [event], side=1 - side)
+
+        for side in (0, 1):
+            require("FlushEventQueue", [queue])
+            create(scratch + 24)
+            low = probe.slot(scratch + 24)
+            require("PostEventToQueue", [queue, low, 0], side=side)
+            for _ in range(99):
+                create(scratch)
+                require("PostEventToQueue", [queue, probe.slot(scratch), 2], side=side)
+                probe.call("ReleaseEvent", [probe.slot(scratch)])
+            require("GetNumEventsInQueue", [queue], 100)
+            require("GetEventRetainCount", [low], 2)
+            create(scratch)
+            high = probe.slot(scratch)
+            require("PostEventToQueue", [queue, high, 2], side=side)
+            require("GetNumEventsInQueue", [queue], 100)
+            require("IsEventInQueue", [queue, high], 1)
+            require("IsEventInQueue", [queue, low], 0)
+            require("GetEventRetainCount", [low], 1)
+            require("FlushEventQueue", [queue])
+            require("GetEventRetainCount", [high], 1)
+            probe.call("ReleaseEvent", [high])
+            probe.call("ReleaseEvent", [low])
 
     def receive_events():
         queue = probe.slot(scratch + 4)
@@ -369,6 +408,45 @@ def event_sections(probe):
             require("FlushSpecificEventsFromQueue", [queue, comparator_upp, probe.ptr(scratch + 16)], side=side)
             require("GetNumEventsInQueue", [queue], 0)
             require("GetEventRetainCount", [events[1]], 1)
+            for event in events:
+                probe.call("ReleaseEvent", [event])
+        probe.call("DisposeEventComparatorUPP", [comparator_upp])
+
+        _, removing_comparator = probe.far_raw(bytes(8))
+        p.routines.append(
+            (
+                removing_comparator,
+                [
+                    0x7C0802A6, 0x90010008, 0x9421FFC0, 0x90410014,
+                    0x80A40010, 0x38A50001, 0x90A40010,  # Increment the visit count.
+                    0x8004000C, 0x7C030000, 0x4182002C,  # Return true for the final event.
+                    0x81840000, 0x80640004, 0x80840008,
+                    0x800C0000, 0x804C0004, 0x7C0903A6, 0x4E800421,
+                    0x80410014, 0x38600000, 0x48000008,
+                    0x38600001, 0x38210040, 0x80010008, 0x7C0803A6, 0x4E800020,
+                ],
+            )
+        )
+        context = scratch + 64
+        save_import("RemoveEventFromQueue", context)
+        probe.call("NewEventComparatorUPP", [probe.ptr(removing_comparator)])
+        p.nonzero("create a queue-mutating comparator")
+        save_word(scratch + 28)
+        for side in (0, 1):
+            for event, offset in zip(events, (0, 16, 24)):
+                create(scratch + offset)
+                require("PostEventToQueue", [queue, event, 1])
+            for offset, value in ((4, queue), (8, events[1]), (12, events[2]), (16, 0)):
+                probe.arguments([value], 0)
+                save_word(context + offset)
+            probe.call("FindSpecificEventInQueue", [queue, comparator_upp, probe.ptr(context)], side=side)
+            p.emit(0x809E0000 | scratch + 24)
+            p.equal("comparator traversal reaches the event after the removed lookahead")
+            p.emit(0x807E0000 | context + 16)
+            p.expect(2, "comparator traversal skips the removed event")
+            require("IsEventInQueue", [queue, events[1]], 0)
+            require("GetEventRetainCount", [events[1]], 1)
+            require("FlushEventQueue", [queue])
             for event in events:
                 probe.call("ReleaseEvent", [event])
         probe.call("DisposeEventComparatorUPP", [comparator_upp])
