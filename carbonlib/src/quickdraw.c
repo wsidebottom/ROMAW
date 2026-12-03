@@ -52,6 +52,7 @@
 #include "rsys/mman.h"
 #include "rsys/pattern_origin.h"
 #include "rsys/region.h"
+#include "toolbox_vectors.h"
 
 void ROMlib_carbon_set_qd_error(INTEGER error)
 {
@@ -114,7 +115,7 @@ static int region_bits_devices(const ROMlib_carbon_reference* ref, unsigned mode
                                uint32_t* index)
 {
     uint32_t device;
-    if (!cfp_private(ref, 0xb17a0, NULL, 0, &device))
+    if (!cfp_native_frame(carbon_vector_GetDeviceList, NULL, 0, &device))
         return 0;
     while (device) {
         _Alignas(8) Rect device_rect;
@@ -131,9 +132,9 @@ static int region_bits_devices(const ROMlib_carbon_reference* ref, unsigned mode
             const uint32_t clip[] = {clipped, box, intersection};
             const uint32_t offset[] = {intersection, (int16_t)-CW(device_rect.left), (int16_t)-CW(device_rect.top)};
             const uint32_t pixel_worker[] = {mode, intersection, device, buffer, count, US_TO_SYN68K(index)};
-            if (!cfp_private(ref, 0xb1200, rectangle, NELEM(rectangle), NULL) ||
-                !cfp_private(ref, 0xb1560, clip, NELEM(clip), NULL) ||
-                !cfp_private(ref, 0xb1530, offset, NELEM(offset), NULL) ||
+            if (!cfp_native_frame(carbon_vector_RectRgn, rectangle, NELEM(rectangle), NULL) ||
+                !cfp_native_frame(carbon_vector_SectRgn, clip, NELEM(clip), NULL) ||
+                !cfp_native_frame(carbon_vector_OffsetRgn, offset, NELEM(offset), NULL) ||
                 !cfp_private(ref, 0x7116c, pixel_worker, NELEM(pixel_worker), NULL))
                 return 0;
         }
@@ -148,14 +149,14 @@ static int region_bits_walk(const ROMlib_carbon_reference* ref, unsigned mode, u
     uint32_t clipped = 0, box = 0, intersection = 0, empty, count, origin_slot, shield_slot;
     int shielded = 0;
     *end = 1;
-    int ok = cfp_private(ref, 0xb1488, NULL, 0, &clipped);
+    int ok = cfp_native_frame(carbon_vector_NewRgn, NULL, 0, &clipped);
     if (!ok || !clipped)
         return ok;
     const uint32_t clip[] = {clipped, region, clipped};
-    ok = cfp_private(ref, 0xb1230, &clipped, 1, NULL) && cfp_private(ref, 0xb1560, clip, NELEM(clip), NULL) &&
-         cfp_private(ref, 0xb15c0, &clipped, 1, &empty);
+    ok = cfp_native_frame(carbon_vector_GetClip, &clipped, 1, NULL) && cfp_native_frame(carbon_vector_SectRgn, clip, NELEM(clip), NULL) &&
+         cfp_native_frame(carbon_vector_EmptyRgn, &clipped, 1, &empty);
     if (ok && !empty) {
-        ok = cfp_private(ref, 0xb1488, NULL, 0, &box) && (!box || cfp_private(ref, 0xb1488, NULL, 0, &intersection));
+        ok = cfp_native_frame(carbon_vector_NewRgn, NULL, 0, &box) && (!box || cfp_native_frame(carbon_vector_NewRgn, NULL, 0, &intersection));
         if (ok && box && intersection) {
             _Alignas(8) Point origin;
             _Alignas(8) Rect bounds;
@@ -163,14 +164,14 @@ static int region_bits_walk(const ROMlib_carbon_reference* ref, unsigned mode, u
             const uint32_t bounds_args[] = {clipped, US_TO_SYN68K(&bounds)};
             uint32_t origin_bits, shield_offset;
             ok = cfp_get(US_TO_SYN68K(ref->toc) - 0x4ac, &origin_slot) && cfp_get(origin_slot, &origin_bits) &&
-                 cfp_write(point, origin_bits) && cfp_private(ref, 0xb1650, &point, 1, NULL) &&
+                 cfp_write(point, origin_bits) && cfp_native_frame(carbon_vector_LocalToGlobal, &point, 1, NULL) &&
                  cfp_get(US_TO_SYN68K(ref->toc) - 0x4a8, &shield_slot) && cfp_get(shield_slot, &shield_offset);
             if (ok) {
                 const uint32_t delta[] = {clipped, (int16_t)CW(origin.h), (int16_t)CW(origin.v)};
                 const uint32_t cursor[] = {bounds_args[1], shield_offset};
-                ok = cfp_private(ref, 0xb1530, delta, NELEM(delta), NULL) &&
-                     cfp_private(ref, 0xb18f0, bounds_args, NELEM(bounds_args), NULL) &&
-                     cfp_private(ref, 0xb1818, cursor, NELEM(cursor), NULL);
+                ok = cfp_native_frame(carbon_vector_OffsetRgn, delta, NELEM(delta), NULL) &&
+                     ROMlib_carbon_region_bounds(SYN68K_TO_US(clipped), &bounds) &&
+                     cfp_native_frame(carbon_vector_ShieldCursor, cursor, NELEM(cursor), NULL);
                 shielded = ok;
                 _Alignas(8) uint32_t index = CL(1);
                 ok = ok && cfp_get(buffer, &count) &&
@@ -180,12 +181,12 @@ static int region_bits_walk(const ROMlib_carbon_reference* ref, unsigned mode, u
         }
     }
     if (shielded)
-        ok = cfp_private(ref, 0xb1368, NULL, 0, NULL) && ok;
+        ok = cfp_native_frame(carbon_vector_ShowCursor, NULL, 0, NULL) && ok;
     if (intersection)
-        ok = cfp_private(ref, 0xb14d0, &intersection, 1, NULL) && ok;
+        ok = cfp_native_frame(carbon_vector_DisposeRgn, &intersection, 1, NULL) && ok;
     if (box)
-        ok = cfp_private(ref, 0xb14d0, &box, 1, NULL) && ok;
-    return cfp_private(ref, 0xb14d0, &clipped, 1, NULL) && ok;
+        ok = cfp_native_frame(carbon_vector_DisposeRgn, &box, 1, NULL) && ok;
+    return cfp_native_frame(carbon_vector_DisposeRgn, &clipped, 1, NULL) && ok;
 }
 
 int ROMlib_carbon_region_bits(const char* name, uint32_t offset, ROMlib_carbon_ppc_frame* call)
@@ -200,7 +201,7 @@ int ROMlib_carbon_region_bits(const char* name, uint32_t offset, ROMlib_carbon_p
     const uint32_t region = call->words[0], snapshot = call->words[1];
     if (offset == 0x71908) {
         call->words[0] = region ? noErr : paramErr;
-        return !region || cfp_private(&ref, 0xb21a8, &region, 1, NULL);
+        return !region || cfp_native_frame(carbon_vector_DisposePtr, &region, 1, NULL);
     }
     uint32_t end;
     if (offset == 0x71940) {
@@ -210,7 +211,7 @@ int ROMlib_carbon_region_bits(const char* name, uint32_t offset, ROMlib_carbon_p
         }
         const int restored = region_bits_walk(&ref, region_bits_restore, region, snapshot, &end);
         call->words[0] = noErr;
-        return cfp_private(&ref, 0xb21a8, &snapshot, 1, NULL) && restored;
+        return cfp_native_frame(carbon_vector_DisposePtr, &snapshot, 1, NULL) && restored;
     }
 
     call->words[0] = 0;
@@ -225,16 +226,16 @@ int ROMlib_carbon_region_bits(const char* name, uint32_t offset, ROMlib_carbon_p
     ++count;
     const uint32_t size = count * 4;
     uint32_t output;
-    if (!cfp_private(&ref, 0xb2178, &size, 1, &output))
+    if (!cfp_native_frame(carbon_vector_NewPtr, &size, 1, &output))
         return 0;
     if (!output)
         return 1;
     if (!cfp_write(output, count) || !region_bits_walk(&ref, region_bits_save, region, output, &end)) {
-        cfp_private(&ref, 0xb21a8, &output, 1, NULL);
+        cfp_native_frame(carbon_vector_DisposePtr, &output, 1, NULL);
         return 0;
     }
     if (end != count)
-        return cfp_private(&ref, 0xb21a8, &output, 1, NULL);
+        return cfp_native_frame(carbon_vector_DisposePtr, &output, 1, NULL);
     call->words[0] = output;
     return 1;
 }

@@ -6,7 +6,7 @@
 
   Classes:   None.
 
-  Functions: cfp_call, cfp_callback, cfp_clear, cfp_collection, cfp_failure, cfp_get, cfp_get_port, cfp_handle_data, cfp_move, cfp_private, cfp_read, cfp_reference,
+  Functions: cfp_call, cfp_callback, cfp_clear, cfp_collection, cfp_failure, cfp_get, cfp_get_port, cfp_handle_data, cfp_move, cfp_native_frame, cfp_private, cfp_read, cfp_reference,
              cfp_set_port, cfp_toc, cfp_write
 
   Origin:    Existing repository source in packages/carbonlib/src; original attribution and provenance comments are
@@ -49,6 +49,20 @@ int cfp_private(const ROMlib_carbon_reference* reference, uint32 offset, const u
     memcpy(&entry, reference->function, 4);
     _Alignas(16) uint32 vector[2] = {CL(CL(entry) - reference->code_offset + offset), CL(US_TO_SYN68K(reference->toc))};
     return ROMlib_carbon_invoke_callback(vector, arguments, count, result);
+}
+
+int cfp_native_frame(ROMlib_carbon_frame_entry entry, const uint32_t* args, unsigned count, uint32_t* result)
+{
+    ROMlib_carbon_ppc_frame request = {0};
+    if (count > NELEM(request.words))
+        return 0;
+    if (count)
+        memcpy(request.words, args, count * sizeof *args);
+    if (!entry(&request))
+        return 0;
+    if (result)
+        *result = request.words[0];
+    return 1;
 }
 
 int cfp_collection(const ROMlib_carbon_reference* reference, uint32 offset,

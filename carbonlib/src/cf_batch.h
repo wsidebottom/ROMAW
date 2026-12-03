@@ -29,6 +29,7 @@ int cfp_reference(const char* name, uint32 offset, const uint32* arguments, unsi
 int cfp_call(const char* name, const uint32* arguments, unsigned count, uint32* result);
 int cfp_private(const ROMlib_carbon_reference* reference, uint32 offset, const uint32* arguments, unsigned count,
                 uint32* result);
+int cfp_native_frame(ROMlib_carbon_frame_entry entry, const uint32_t* args, unsigned count, uint32_t* result);
 int cfp_collection(const ROMlib_carbon_reference* reference, uint32 offset,
                    enum carbon_collection_operation operation, const uint32* arguments, unsigned count,
                    uint32* result);
