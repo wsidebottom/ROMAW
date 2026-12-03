@@ -2305,6 +2305,58 @@ def file_spec_operations(probe):
         probe.arguments([translation], 0)
         p.emit(0x80630000 | offset)
         p.expect(expected, "native document opening writes the built-in translation record")
+
+    desktop_dispatch = probe.far_raw(
+        struct.pack(
+            ">22H",
+            0x0C40, 0x0020, 0x660A,  # Compare the selector with PBDTGetPath.
+            0x317C, 0x1234, 0x0018, 0x7000, 0x4E75,  # Return a desktop refnum.
+            0x2268, 0x0020,  # Load the destination buffer.
+            0x22BC, 0x5445, 0x5854,  # Store TEXT.
+            0x237C, 0x5049, 0x4354, 0x0004,  # Store PICT.
+            0x42A9, 0x0008,  # Terminate the types.
+            0x317C, 0x000C, 0x002A,  # Store the low word of ioDTActCount.
+        )
+        + struct.pack(">2H", 0x7000, 0x4E75)
+    )
+    saved_desktop_dispatch = probe.far_raw(bytes(8))
+    desktop_code = probe.slot(saved_desktop_dispatch[1] + 4)
+    probe.call("NewPtrSys", [48])
+    p.nonzero("allocate guest memory for the Desktop Manager trap")
+    p.emit(0x7C651B78)
+    probe.arguments([0, probe.ptr(saved_desktop_dispatch[1] + 4)], 0)
+    p.emit(0x90A40000)
+    probe.call("BlockMoveData", [desktop_dispatch, desktop_code, 48])
+    probe.arguments([saved_desktop_dispatch, desktop_code], 0)
+    p.emit(0x81600580, 0x91630000, 0x90800580)
+    desktop_probe = probe.far_raw(bytes(108))
+    call("PBDTGetPath", [desktop_probe])
+    probe.arguments([desktop_probe], 0)
+    p.emit(0xA0630018)
+    p.expect(0x1234, "the desktop trap writes its reference number into the parameter block")
+    desktop_probe_buffer = probe.far_raw(bytes(16))
+    probe.arguments([desktop_probe, desktop_probe_buffer], 0)
+    p.emit(0x90830020)
+    call("PBDTGetIconSync", [desktop_probe])
+    probe.arguments([desktop_probe_buffer], 0)
+    p.emit(0x80630000)
+    p.expect(type_code, "the desktop icon trap writes the requested application type data")
+
+    type_output = probe.far_raw(bytes([0xA5]) * 260)
+    call("GetFileTypesThatAppCanNativelyOpen", [volume, creator, type_output])
+    for offset, expected in ((0, type_code), (4, 0x50494354), (8, 0), (12, 0xA5A5A5A5)):
+        probe.arguments([type_output], 0)
+        p.emit(0x80630000 | offset)
+        p.expect(expected, "the Translation Manager copies the terminated desktop type list")
+    probe.arguments([open_method], 0)
+    p.emit(0x38800000, 0xB0830000)
+    call("CanDocBeOpened", [original, volume, creator, 0, 1, open_method, translation])
+    probe.arguments([open_method], 0)
+    p.emit(0x80630000)
+    p.expect(0x0001BEEF, "document opening uses registered desktop types when the list is omitted")
+    probe.arguments([probe.slot(saved_desktop_dispatch[1])], 0)
+    p.emit(0x90600580)
+    probe.call("DisposePtr", [desktop_code])
     p.emit(
         0x387E0000 | (base + 6),
         0x907E0000 | (catalog + 0x12),
@@ -17154,7 +17206,8 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
                              "RedrawCachedMenuPixels", "SetMenuItemData"))
         native_names.update(("CurResFile", "InsertOverrideFile", "InsertSystemOverrideFile"))
         native_names.update(("NSLNewThread", "NSLDisposeThread"))
-        native_names.add("CanDocBeOpened")
+        native_names.update(("CanDocBeOpened", "GetFileTypesThatAppCanNativelyOpen", "PBDTGetPath", "PBDTGetIconSync"))
+        native_names.add("NewPtrSys")
         geometry = (ROOT / "carbonlib/src/geometry.h").read_text()
         native_names.update(re.findall(r"^static int carbon_([A-Z]\w*)\(", geometry, re.M))
         native_names.update(

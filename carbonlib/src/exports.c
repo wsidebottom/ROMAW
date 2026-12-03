@@ -642,6 +642,88 @@ static int carbon_TransliterateText(ROMlib_carbon_ppc_frame* call)
 #include "url_access.h"
 #include "upp_entries.h"
 #include "color_pictures.h"
+static bool translation_get_desktop_types(int16_t volume, uint32_t creator, uint32_t types[64], size_t* length)
+{
+    struct {
+        DTPBRec desktop;
+        uint32_t data[64];
+    } *work = (void*)NewPtrSysClear(sizeof *work);
+    if (!work)
+        return false;
+
+    work->desktop.ioVRefNum = CW(volume);
+    ROMlib_carbon_ppc_frame request = {.words = {US_TO_SYN68K(&work->desktop)}};
+    if (!carbon_file_PBDTGetPath(&request) || (int16_t)request.words[0])
+        goto done;
+
+    PP_ASSIGN(work->desktop.ioDTBuffer, &work->data[0]);
+    work->desktop.ioDTReqCount = CL(sizeof work->data);
+    work->desktop.ioFileCreator = CL(creator);
+    work->desktop.ioFileType = CL(TICK("paul"));
+    work->desktop.ioIconType = -1;
+    request.words[0] = US_TO_SYN68K(&work->desktop);
+    if (!carbon_file_PBDTGetIconSync(&request) || (int16_t)request.words[0])
+        goto done;
+
+    const uint32_t copied = CL(work->desktop.ioDTActCount);
+    if (copied && copied <= sizeof work->data && copied % sizeof *types == 0) {
+        for (size_t index = 0; index < copied / sizeof *types; ++index) {
+            if (!work->data[index]) {
+                *length = (index + 1) * sizeof *types;
+                memcpy(types, work->data, *length);
+                break;
+            }
+        }
+    }
+
+done:
+    DisposPtr((Ptr)work);
+    return *length != 0;
+}
+
+static size_t translation_lookup_desktop_types(int16_t hint, uint32_t creator, uint32_t types[64])
+{
+    size_t length = 0;
+    if ((hint != -1 && translation_get_desktop_types(hint, creator, types, &length)) ||
+        translation_get_desktop_types(-1, creator, types, &length))
+        return length;
+
+    union {
+        ParamBlockRec parameters;
+        HParamBlockRec volume;
+    } query = {0};
+    for (int index = 1; index <= INT16_MAX; ++index) {
+        query.volume.volumeParam.ioVolIndex = CW(index);
+        if (PBGetVInfo(&query.parameters, FALSE))
+            break;
+        const int16_t volume = CW(query.volume.volumeParam.ioVRefNum);
+        if (volume != hint && volume != -1 && translation_get_desktop_types(volume, creator, types, &length))
+            break;
+    }
+    return length;
+}
+
+static int carbon_GetFileTypesThatAppCanNativelyOpen(ROMlib_carbon_ppc_frame* call)
+{
+    const uint32_t output_address = call->words[2];
+    if (output_address) {
+        _Alignas(16) uint32_t types[64];
+        const size_t length = translation_lookup_desktop_types((int16_t)call->words[0], call->words[1], types);
+        if (length) {
+            void* output = ROMlib_carbon_try_guest_memory(output_address, length, true);
+            if (!output)
+                return 0;
+            memcpy(output, types, length);
+            call->words[0] = noErr;
+            return 1;
+        }
+    }
+
+    ROMlib_carbon_reference reference;
+    return ROMlib_carbon_load_reference("Translation", "GetFileTypesThatAppCanNativelyOpen", &reference) &&
+           ROMlib_carbon_invoke_frame(reference.function, call);
+}
+
 static int carbon_CanDocBeOpened(ROMlib_carbon_ppc_frame* call)
 {
     const uint32_t* args = call->words;
@@ -651,15 +733,20 @@ static int carbon_CanDocBeOpened(ROMlib_carbon_ppc_frame* call)
     void* spec_output = NULL;
     uint16_t method = 0;
     bool classified = false;
-    if (document && args[3] && (uint8_t)args[4]) {
+    if (document && (uint8_t)args[4]) {
         FSSpec file = *document;
         method_output = args[5] ? ROMlib_carbon_try_guest_memory(args[5], sizeof method, true) : NULL;
         spec_output = args[6] ? ROMlib_carbon_try_guest_memory(args[6], 12 * sizeof(uint32_t), true) : NULL;
         if (method_output && spec_output && !C_FSpGetFInfo(&file, &info)) {
             const uint32_t type = CL(info.fdType);
-            for (unsigned index = 0; index < 64 && args[3] <= UINT32_MAX - index * 4; ++index) {
+            _Alignas(16) uint32_t desktop_types[64];
+            const size_t count = args[3] ? 64 :
+                translation_lookup_desktop_types((int16_t)args[1], args[2], desktop_types) / sizeof *desktop_types;
+            for (size_t index = 0; index < count; ++index) {
                 uint32_t allowed;
-                if (!cfp_get(args[3] + index * 4, &allowed))
+                if (!args[3])
+                    allowed = CL(desktop_types[index]);
+                else if (args[3] > UINT32_MAX - index * 4 || !cfp_get(args[3] + index * 4, &allowed))
                     break;
                 if (!allowed) {
                     classified = true;
@@ -3351,6 +3438,8 @@ static const ROMlib_carbon_export exports[] = {
      ROMLIB_CARBON_PPC_ONLY},
     {"NavDisposeReply", carbon_NavDisposeReply, ROMLIB_CARBON_PPC_FRAME, 0xb83, "NavigationLib.CL",
      ROMLIB_CARBON_PPC_ONLY},
+    {"GetFileTypesThatAppCanNativelyOpen", carbon_GetFileTypesThatAppCanNativelyOpen, ROMLIB_CARBON_PPC_FRAME, 0x9cc,
+     "Translation", ROMLIB_CARBON_PPC_ONLY},
     {"CanDocBeOpened", carbon_CanDocBeOpened, ROMLIB_CARBON_PPC_FRAME, 0x9c7, "Translation", ROMLIB_CARBON_PPC_ONLY},
     {"URLGetURLAccessVersion", carbon_URLGetURLAccessVersion, ROMLIB_CARBON_PPC_FRAME, 0x9ee, "URLAccessLib",
      ROMLIB_CARBON_PPC_ONLY},
