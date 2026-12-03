@@ -284,6 +284,27 @@ static int carbon_CMNewProfile(ROMlib_carbon_ppc_frame* call)
     return color_profile_open(call, 1);
 }
 
+typedef struct color_owned_profile_source {
+    struct color_owned_profile_source* next;
+    uint32_t profile;
+    Handle backing;
+} color_owned_profile_source;
+
+static color_owned_profile_source* color_owned_profile_sources;
+
+static void color_release_owned_source(uint32_t profile)
+{
+    color_owned_profile_source** link = &color_owned_profile_sources;
+    while (*link && (*link)->profile != profile)
+        link = &(*link)->next;
+    if (*link) {
+        color_owned_profile_source* source = *link;
+        *link = source->next;
+        DisposHandle(source->backing);
+        free(source);
+    }
+}
+
 static int color_profile_close_memory(ROMlib_carbon_ppc_frame* call, unsigned char* record,
                                       const ROMlib_carbon_reference* reference)
 {
@@ -307,6 +328,7 @@ static int color_profile_close_memory(ROMlib_carbon_ppc_frame* call, unsigned ch
         DisposHandle(SYN68K_TO_US(edit_handle));
     DisposHandle(SYN68K_TO_US(directory));
     DisposHandle(SYN68K_TO_US(profile));
+    color_release_owned_source(profile);
     return color_profile_result(call, noErr);
 }
 

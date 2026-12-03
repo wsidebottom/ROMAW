@@ -15,8 +15,11 @@
 #ifndef ROMAW_CARBON_SPEECH_GRAMMAR_H
 #define ROMAW_CARBON_SPEECH_GRAMMAR_H
 
+#include "rsys/speech.h"
+
 enum {
     sr_system = 1,
+    sr_recognizer = 2,
     sr_model = 0x6c6d6f62,
     sr_path = 0x70617468,
     sr_phrase = 0x70687261,
@@ -34,9 +37,11 @@ typedef struct sr_object {
     struct sr_object* next;
     uint32_t token, system, kind, references;
     uint32_t length, refcon;
+    uint32_t speech_channel;
     Byte enabled, optional, repeatable, rejectable;
     uint32_t rejection;
     bool marked;
+    uint32_t archive_id;
     Byte* text;
     struct sr_object** items;
     size_t count;
@@ -63,6 +68,11 @@ static int sr_saved(const char* name, ROMlib_carbon_ppc_frame* call, OSErr statu
 
 static void sr_free(sr_object* object)
 {
+    if (object->speech_channel) {
+        const uint32_t arguments[] = {object->speech_channel};
+        uint32_t ignored;
+        ROMlib_speech_service(0x021c000c, arguments, &ignored); /* DisposeSpeechChannel */
+    }
     free(object->items);
     free(object->text);
     free(object);
@@ -88,9 +98,8 @@ static void sr_collect(void)
     } while (removed);
 }
 
-static OSErr sr_set_text(sr_object* object, uint32_t address, uint32_t length)
+static OSErr sr_assign_text(sr_object* object, const Byte* input, uint32_t length)
 {
-    const Byte* input = length ? ROMlib_carbon_guest_memory(address, length, 0) : NULL;
     if ((int32_t)length < 0 || (length && !input))
         return paramErr;
     Byte* copy = length ? malloc(length) : NULL;
@@ -104,12 +113,17 @@ static OSErr sr_set_text(sr_object* object, uint32_t address, uint32_t length)
     return noErr;
 }
 
-static OSErr sr_new(uint32_t system, uint32_t kind, uint32_t address, uint32_t length, sr_object** result)
+static OSErr sr_set_text(sr_object* object, uint32_t address, uint32_t length)
+{
+    return sr_assign_text(object, length ? ROMlib_carbon_guest_memory(address, length, 0) : NULL, length);
+}
+
+static OSErr sr_new_from_bytes(uint32_t system, uint32_t kind, const Byte* input, uint32_t length, sr_object** result)
 {
     sr_object* object = sr_serial < 0xecffffff ? calloc(1, sizeof *object) : NULL;
     if (!object)
         return memFullErr;
-    const OSErr status = sr_set_text(object, address, length);
+    const OSErr status = sr_assign_text(object, input, length);
     if (status) {
         sr_free(object);
         return status;
@@ -124,6 +138,12 @@ static OSErr sr_new(uint32_t system, uint32_t kind, uint32_t address, uint32_t l
     sr_objects = object;
     *result = object;
     return noErr;
+}
+
+static OSErr sr_new(uint32_t system, uint32_t kind, uint32_t address, uint32_t length, sr_object** result)
+{
+    return sr_new_from_bytes(system, kind, length ? ROMlib_carbon_guest_memory(address, length, 0) : NULL, length,
+                             result);
 }
 
 static int carbon_SROpenRecognitionSystem(ROMlib_carbon_ppc_frame* call)
@@ -251,7 +271,7 @@ static bool sr_contains(sr_object* root, const sr_object* sought)
 
 static OSErr sr_install_item(sr_object* base, sr_object* item, size_t index, bool append)
 {
-    if (!sr_container(base) || !item || item->system != base->system || item->kind == sr_system ||
+    if (!sr_container(base) || !item || item->system != base->system || (item->kind == sr_system || item->kind == sr_recognizer) ||
         (base->kind == sr_phrase && item->kind != sr_word))
         return sr_cant_add;
     if (sr_contains(item, base))
@@ -295,7 +315,7 @@ static int sr_edit_object(ROMlib_carbon_ppc_frame* call, const char* name, enum 
         return sr_saved(name, call, sr_released);
     const uint32_t first = call->words[1], second = call->words[2];
     if (operation == sr_change)
-        return font_result(call, base->kind == sr_system ? paramErr : sr_set_text(base, first, second));
+        return font_result(call, base->kind == sr_system || base->kind == sr_recognizer ? paramErr : sr_set_text(base, first, second));
     if (!sr_container(base))
         return font_result(call, sr_no_items);
 
