@@ -39,6 +39,8 @@ extern void* tooltraptable[NTOOLENTRIES];
 extern void* ostraptable[NOSENTRIES];
 
 extern syn68k_addr_t PascalToCCall(syn68k_addr_t ignoreme, ptocblock_t* infop);
+extern int ROMlib_native_pascal_trap(const ptocblock_t* entry, uint32 proc_info, const uint32* words,
+                                    unsigned available, uint32* result);
 /* Use a full width encoding for argument lists computed at runtime. */
 extern intptr_t ROMlib_CToPascalCall64(void*, uint64, ...);
 

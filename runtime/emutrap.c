@@ -5,7 +5,7 @@
 
   Classes:   None.
 
-  Functions: CToPascalCall, PascalToCCall, ROMlib_CToPascalCall64
+  Functions: CToPascalCall, PascalToCCall, ROMlib_CToPascalCall64, ROMlib_native_pascal_trap
 
   Origin:    Existing repository source in executor/src/runtime; original attribution and provenance comments are
              preserved below.
@@ -45,14 +45,9 @@
         ((intptr_t)__t == -1) ? (int32) - 1 : US_TO_SYN68K_CHECK0(__t); \
     })
 
-PUBLIC syn68k_addr_t PascalToCCall(syn68k_addr_t ignoreme, ptocblock_t* infop)
+static intptr_t call_pascal_handler(void* funcp, const intptr_t args[11], unsigned count)
 {
-    unsigned short pth, ptv;
-    intptr_t args[11], retval;
-    unsigned long long magic;
-    int count, rettype;
-    void* funcp;
-    int sizeflag;
+    intptr_t retval;
     typedef intptr_t (*func0argsp_t)(void);
     typedef intptr_t (*func1argsp_t)(intptr_t);
     typedef intptr_t (*func2argsp_t)(intptr_t, intptr_t);
@@ -68,6 +63,60 @@ PUBLIC syn68k_addr_t PascalToCCall(syn68k_addr_t ignoreme, ptocblock_t* infop)
                                       intptr_t, intptr_t);
     typedef intptr_t (*func11argsp_t)(intptr_t, intptr_t, intptr_t, intptr_t, intptr_t, intptr_t, intptr_t, intptr_t,
                                       intptr_t, intptr_t, intptr_t);
+    switch (count) {
+    case 0:
+        retval = (*(func0argsp_t)funcp)();
+        break;
+    case 1:
+        retval = (*(func1argsp_t)funcp)(args[0]);
+        break;
+    case 2:
+        retval = (*(func2argsp_t)funcp)(args[1], args[0]);
+        break;
+    case 3:
+        retval = (*(func3argsp_t)funcp)(args[2], args[1], args[0]);
+        break;
+    case 4:
+        retval = (*(func4argsp_t)funcp)(args[3], args[2], args[1], args[0]);
+        break;
+    case 5:
+        retval = (*(func5argsp_t)funcp)(args[4], args[3], args[2], args[1], args[0]);
+        break;
+    case 6:
+        retval = (*(func6argsp_t)funcp)(args[5], args[4], args[3], args[2], args[1], args[0]);
+        break;
+    case 7:
+        retval = (*(func7argsp_t)funcp)(args[6], args[5], args[4], args[3], args[2], args[1], args[0]);
+        break;
+    case 8:
+        retval = (*(func8argsp_t)funcp)(args[7], args[6], args[5], args[4], args[3], args[2], args[1], args[0]);
+        break;
+    case 9:
+        retval =
+            (*(func9argsp_t)funcp)(args[8], args[7], args[6], args[5], args[4], args[3], args[2], args[1], args[0]);
+        break;
+    case 10:
+        retval = (*(func10argsp_t)funcp)(args[9], args[8], args[7], args[6], args[5], args[4], args[3], args[2],
+                                         args[1], args[0]);
+        break;
+    case 11:
+        retval = (*(func11argsp_t)funcp)(args[10], args[9], args[8], args[7], args[6], args[5], args[4], args[3],
+                                         args[2], args[1], args[0]);
+        break;
+    default:
+        retval = 0;
+    }
+
+    return retval;
+}
+
+PUBLIC syn68k_addr_t PascalToCCall(syn68k_addr_t ignoreme, ptocblock_t* infop)
+{
+    unsigned short pth, ptv;
+    intptr_t args[11], retval;
+    unsigned long long magic;
+    int count, rettype;
+    int sizeflag;
     syn68k_addr_t retaddr;
 
     count = 0;
@@ -114,52 +163,7 @@ PUBLIC syn68k_addr_t PascalToCCall(syn68k_addr_t ignoreme, ptocblock_t* infop)
         magic >>= 3;
     }
 
-    funcp = infop->wheretogo;
-    switch (count) {
-    case 0:
-        retval = (*(func0argsp_t)funcp)();
-        break;
-    case 1:
-        retval = (*(func1argsp_t)funcp)(args[0]);
-        break;
-    case 2:
-        retval = (*(func2argsp_t)funcp)(args[1], args[0]);
-        break;
-    case 3:
-        retval = (*(func3argsp_t)funcp)(args[2], args[1], args[0]);
-        break;
-    case 4:
-        retval = (*(func4argsp_t)funcp)(args[3], args[2], args[1], args[0]);
-        break;
-    case 5:
-        retval = (*(func5argsp_t)funcp)(args[4], args[3], args[2], args[1], args[0]);
-        break;
-    case 6:
-        retval = (*(func6argsp_t)funcp)(args[5], args[4], args[3], args[2], args[1], args[0]);
-        break;
-    case 7:
-        retval = (*(func7argsp_t)funcp)(args[6], args[5], args[4], args[3], args[2], args[1], args[0]);
-        break;
-    case 8:
-        retval = (*(func8argsp_t)funcp)(args[7], args[6], args[5], args[4], args[3], args[2], args[1], args[0]);
-        break;
-    case 9:
-        retval =
-            (*(func9argsp_t)funcp)(args[8], args[7], args[6], args[5], args[4], args[3], args[2], args[1], args[0]);
-        break;
-    case 10:
-        retval = (*(func10argsp_t)funcp)(args[9], args[8], args[7], args[6], args[5], args[4], args[3], args[2],
-                                         args[1], args[0]);
-        break;
-    case 11:
-        retval = (*(func11argsp_t)funcp)(args[10], args[9], args[8], args[7], args[6], args[5], args[4], args[3],
-                                         args[2], args[1], args[0]);
-        break;
-#if !defined(LETGCCWAIL)
-    default:
-        retval = 0;
-#endif
-    }
+    retval = call_pascal_handler(infop->wheretogo, args, count);
 
     switch (rettype) {
     case 1:
@@ -177,6 +181,92 @@ PUBLIC syn68k_addr_t PascalToCCall(syn68k_addr_t ignoreme, ptocblock_t* infop)
         break;
     }
     return retaddr;
+}
+
+/* The PPC words have the same order as Pascal parameters. The host trap
+ * signature describes them in stack-pop order, from last to first. */
+int ROMlib_native_pascal_trap(const ptocblock_t* entry, uint32 proc_info, const uint32* words,
+                             unsigned available, uint32* result)
+{
+    if (entry->magic == PTOC_A10_MAGIC || entry->magic == PTOC_A11_MAGIC || (proc_info & 15))
+        return 0;
+
+    const unsigned result_type = entry->magic & 7;
+    const unsigned result_width = (proc_info >> 4) & 3;
+    if ((result_width == 3 && result_type != 4 && result_type != 5) ||
+        (result_width != 3 && result_type != result_width))
+        return 0;
+
+    unsigned count = 0;
+    for (uint32 widths = proc_info >> 6; widths; widths >>= 2) {
+        if (!(widths & 3) || ++count > available || count > 11)
+            return 0;
+    }
+
+    uint64 signature = entry->magic >> 3;
+    uint32 widths = proc_info >> 6;
+    intptr_t args[11];
+    for (unsigned i = 0; i < count; ++i) {
+        const unsigned index = count - i - 1;
+        const unsigned width = (widths >> (index * 2)) & 3;
+        const unsigned type = signature & 7;
+        const uint32 word = words[index];
+        if (!type || type > 5 || width != (type >= 3 ? 3 : type))
+            return 0;
+        signature >>= 3;
+        switch (type) {
+        case 1:
+            args[i] = (int8)word;
+            break;
+        case 2:
+            args[i] = (int16)word;
+            break;
+        case 3:
+#ifdef LITTLEENDIAN
+            args[i] = (word << 16) | (word >> 16);
+#else
+            args[i] = word;
+#endif
+            break;
+        case 4:
+            args[i] = (int32)word;
+            break;
+        case 5:
+            args[i] = (intptr_t)SYN68K_TO_US_CHECK0_CHECKNEG1((int32)word);
+            break;
+        }
+    }
+    if (signature)
+        return 0;
+
+    /* Preserve the same register boundary and stack result slot as Mixed Mode. */
+    M68kReg saved[16];
+    memcpy(saved, cpu_state.regs, sizeof saved);
+    if (result_width == 3)
+        PUSHUL(0);
+    else if (result_width)
+        PUSHUW(0);
+    intptr_t value = call_pascal_handler(entry->wheretogo, args, count);
+    memcpy(cpu_state.regs, saved, sizeof saved);
+
+    switch (result_type) {
+    case 0:
+        *result = 0;
+        break;
+    case 1:
+        *result = (int8)value;
+        break;
+    case 2:
+        *result = (int16)value;
+        break;
+    case 4:
+        *result = (uint32)value;
+        break;
+    case 5:
+        *result = US_TO_SYN68K_CHECK0_CHECKNEG1(value);
+        break;
+    }
+    return 1;
 }
 
 PRIVATE intptr_t CToPascalCall_m68k(void* wheretogo, unsigned long long magic, va_list ap)

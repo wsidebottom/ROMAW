@@ -511,6 +511,10 @@ def region_operations(probe):
         p.expect(0, "opposite binding sees a nonempty region")
         p.emit(0x807E1830, 0x80630000, 0x80630002)
         p.expect(0xFFF9FFFC, "region stores signed top and left coordinates")
+        probe.call("PtInRgn", [0xFFFAFFFE, probe.slot(0x1830)], side)
+        p.expect(1, "a point with signed coordinates lies inside the region")
+        probe.call("PtInRgn", [0xFFFEFFFA, probe.slot(0x1830)], side)
+        p.expect(0, "swapping horizontal and vertical point fields leaves the region")
         probe.call("DisposeRgn", [probe.slot(0x1830)], 1 - side)
 
     if "RgnToHandle" not in probe.native_names:

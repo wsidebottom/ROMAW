@@ -8816,6 +8816,14 @@ PUBLIC int ROMlib_carbon_call_toolbox_vector(uint32_t address, uint32_t info, ui
     /* A classic System without AVL leaves this slot on the unimplemented trap. */
     if (address == 0x1800 && (!procedure || procedure == (uint32)(uintptr_t)toolstuff[0x9f].orig))
         return ROMlib_carbon_avl_dispatch(selector, call_frame, result);
+    /* ExitToShell reaches Mixed Mode so it can terminate this PPC closure. */
+    const toolstuff_t* entry = &toolstuff[(address - 0xe00) / 4];
+    if (address != 0x15d0 && (info & 15) == kPascalStackBased && ctx->native_caller && call_frame && result && procedure &&
+        procedure == (uint32)(uintptr_t)entry->orig && FETCH_INTERRUPT_STATUS() != INTERRUPT_STATUS_CHANGED &&
+        callback_function(procedure) == (callback_handler_t)PascalToCCall &&
+        callback_argument(procedure) == &entry->ptoc &&
+        ROMlib_native_pascal_trap(&entry->ptoc, info, call_frame->words, NELEM(call_frame->words), result))
+        return 1;
     return ppc_carbon_pascal_call(ctx, procedure, info, selector, call_frame, result);
 }
 
