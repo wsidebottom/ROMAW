@@ -111,13 +111,20 @@ static int icon_status(ROMlib_carbon_ppc_frame* call, int32_t result)
     return 1;
 }
 
+static bool icon_services_dispatch_installed(void)
+{
+    enum { icon_services_dispatch_slot = 0x275 };
+    uint32 dispatch;
+    return cfp_get(0x17d4, &dispatch) && dispatch &&
+           dispatch != (uint32)(uintptr_t)toolstuff[icon_services_dispatch_slot].orig;
+}
+
 static int icon_saved_reference(const char* name, ROMlib_carbon_reference* saved)
 {
     if (!ROMlib_carbon_probe_reference("IconServicesLib", name, saved))
         return 0;
-    /* System 9.2.1's fragment forwards to the installed IconDispatch vector. */
-    uint32 dispatch;
-    return saved->code_size != 0x16fd0 || (cfp_get(0x17d4, &dispatch) && dispatch != 0);
+    // The stock System 9.2.1 fragment needs a live Icon Services dispatcher.
+    return saved->code_size != 0x16fd0 || icon_services_dispatch_installed();
 }
 
 static int icon_fallback(ROMlib_carbon_ppc_frame* call, const char* name, int32_t unavailable)
@@ -1095,8 +1102,7 @@ static int icon_variant_dispatch(ROMlib_carbon_ppc_frame* call, const char* name
     if (ROMlib_carbon_probe_reference("IconServicesLib", name, &saved) && saved.code_size != 0x16fd0)
         return ROMlib_carbon_invoke_frame(saved.function, call);
 
-    uint32 dispatch;
-    if (cfp_get(0x17d4, &dispatch) && dispatch)
+    if (icon_services_dispatch_installed())
         return ROMlib_carbon_call_toolbox_vector(0x17d4, info, selector, call, &call->words[0]);
     return icon_status(call, unavailable);
 }
