@@ -91,19 +91,50 @@ static void completion_case(unsigned config, unsigned page, unsigned busy, unsig
     assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
     if (expected_vector) {
         assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.step.vector == expected_vector && cpu.pc == 0x10002);
+        cpu.pc = 0x10006; /* Run the handler's FSAVE without building an exception stack. */
     }
-    else {
+    else
         assert(run.reason == SYN68K_MAPPED_BUDGET && cpu.pc == 0x10006);
-        assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
-        assert(run.reason == SYN68K_MAPPED_BUDGET && cpu.pc == 0x10008);
-        unsigned address = physical(0x20100);
-        assert(ram[address] == 0x41 && !ram[address + 1] && !ram[address + 2] && !ram[address + 3]);
-        for (unsigned i = 4; i < 100; ++i)
-            assert(ram[address + i] == 0xa5);
+
+    uint8 expected_frame[100] = {0x41};
+    unsigned save_size = 4;
+    if (expected_vector) {
+        unsigned skip = busy && expected_vector == 54 ? 48 : 0;
+        save_size = size - skip;
+        memcpy(expected_frame, cpu_state.fpu.frame + skip, save_size);
+        expected_frame[0] = 0x41;
+        expected_frame[1] = save_size - 4;
+        expected_frame[2] = expected_frame[3] = 0;
     }
+    assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+    assert(run.reason == SYN68K_MAPPED_BUDGET && cpu.pc == 0x10008);
+    assert(!cpu_state.fpu.frame_size && !cpu_state.fpu.pending_vector);
+    unsigned address = physical(0x20100);
+    assert(!memcmp(ram + address, expected_frame, save_size));
+    for (unsigned i = save_size; i < 100; ++i)
+        assert(ram[address + i] == 0xa5);
     assert(!memcmp(before.regs, cpu_state.fpu.regs, sizeof before.regs));
     assert(before.fpcr == cpu_state.fpu.fpcr && before.fpsr == cpu_state.fpu.fpsr &&
            before.fpiar == cpu_state.fpu.fpiar);
+
+    if (busy == 2 && expected_vector == 53 && flags_kind == 3) {
+        /* The handler has acknowledged the older overflow. Restore its saved
+           frame again with the younger SNAN still pending. */
+        cpu_state.fpu.fpsr &= ~0x1000u;
+        cpu.pc = 0x10000;
+        EM_A0 = 0x20100;
+        require_direct_restore = config & 1;
+        assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+        require_direct_restore = 0;
+        assert(run.reason == SYN68K_MAPPED_BUDGET && cpu.pc == 0x10002);
+        assert(EM_A0 == 0x20100 + post * size);
+        assert(cpu_state.fpu.frame_size == size && cpu_state.fpu.pending_vector == 54);
+        assert((cpu_state.fpu.frame[0x48] & 6) == 4);
+        before.regs[0] = (Syn68kFP80){0x3fff, UINT64_C(0x8000000000000000)};
+        assert(!memcmp(before.regs, cpu_state.fpu.regs, sizeof before.regs));
+        assert(before.fpcr == cpu_state.fpu.fpcr && (before.fpsr & ~0x1000u) == cpu_state.fpu.fpsr &&
+               before.fpiar == cpu_state.fpu.fpiar);
+    }
 }
 
 int main(int argc, char** argv)
