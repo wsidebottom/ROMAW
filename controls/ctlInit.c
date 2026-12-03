@@ -33,7 +33,7 @@
 #include "rsys/cquick.h"
 #include "rsys/resource.h"
 #if defined(CYGWIN32) && defined(SDL) && defined(SYN68K)
-#include "carbonlib.h"
+#include "carbonlib/include/carbonlib.h"
 #endif
 
 PUBLIC BOOLEAN ROMlib_cdef0_is_rectangular = FALSE;
