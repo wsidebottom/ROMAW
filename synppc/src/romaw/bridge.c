@@ -4039,6 +4039,14 @@ PRIVATE int ppc_resolve(void* opaque, const char* library, const char* name, uns
         if (found)
             return found > 0;
     }
+    /* Saved ATS and Font Manager fragments use the FontObjects record layout
+       and store pointers in their own caches. Keep their imports in the saved
+       provider so those caches only receive the provider's actual records. */
+    if (ctx->requester && !ctx->requester->memory_address && !strcmp(library, "FontObjects")) {
+        const int found = ppc_external_symbol(ctx, library, name, symbol_class, address);
+        if (found)
+            return found > 0;
+    }
     memset(&binding, 0, sizeof binding);
     if (!strcmp(library, "WindowsLib") && !strcmp(name, "TransitionWindow")) {
         int found = ppc_external_symbol(ctx, library, name, symbol_class, address);
@@ -4304,6 +4312,20 @@ PRIVATE int ppc_resolve(void* opaque, const char* library, const char* name, uns
     }
     {
         const ROMlib_carbon_export* native = ROMlib_carbon_find_library_export(library, name, symbol_class);
+        if (!native && !strcmp(library, "ATSUnicodeLib")) {
+            /* WindowDefinitions imports these APIs from the system ATS library.
+               Keep its style and layout objects on the same Carbon ATS backend. */
+            static const char* const layout_exports[] = {
+                "ATSUCreateStyle", "ATSUCreateTextLayout", "ATSUDisposeStyle", "ATSUDisposeTextLayout",
+                "ATSUDrawText", "ATSUFONDtoFontID", "ATSUGetAttribute", "ATSUGetRunStyle",
+                "ATSUMeasureTextImage", "ATSUSetAttributes", "ATSUSetRunStyle", "ATSUSetTextPointerLocation",
+            };
+            for (size_t i = 0; i < sizeof layout_exports / sizeof layout_exports[0]; ++i)
+                if (!strcmp(name, layout_exports[i])) {
+                    native = ROMlib_carbon_find_export(name, symbol_class);
+                    break;
+                }
+        }
         if (!native && (!strcmp(library, "FontManager") || !strcmp(library, "InterfaceLib")) &&
             !strcmp(name, "QDTextBounds"))
             native = ROMlib_carbon_find_export(name, symbol_class);
@@ -5438,7 +5460,17 @@ int ROMlib_carbon_call_romaw_service(const char* name, ROMlib_carbon_ppc_frame* 
         return 0;
     if (!strcmp(name, "MakeDataExecutable"))
         return ppc_make_code_executable(ctx, call_frame->words[0], call_frame->words[1], NULL, NULL);
+    /* FlushToExecute is an isync. The native import exits the translated block
+       and resumes guest dispatch after earlier cache operations have completed. */
+    if (!strcmp(name, "FlushToExecute"))
+        return 1;
     if (!strcmp(name, "DebugStr"))
+        return ppc_debug_pascal_string(ctx, call_frame->words[0]);
+    if (!strcmp(name, "Debugger") || !strcmp(name, "SysBreak")) {
+        fprintf(stderr, "%s: guest requested a debugger break at 0x%08x\n", name, ctx->native_caller->lr);
+        return 1;
+    }
+    if (!strcmp(name, "SysBreakStr") || !strcmp(name, "SysBreakFunc"))
         return ppc_debug_pascal_string(ctx, call_frame->words[0]);
     const ppc_native_import* native = ppc_find_native_import(name);
     if (!native || (native->magic & ROMLIB_CARBON_PPC_FRAME))

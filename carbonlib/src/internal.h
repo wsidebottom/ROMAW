@@ -22,6 +22,14 @@
 
 GrafPtr ROMlib_carbon_window_port(WindowPtr window);
 
+enum carbon_window_unicode_operation {
+    window_unicode_get,
+    window_unicode_set,
+    window_unicode_has,
+};
+
+int ROMlib_carbon_window_unicode_title(enum carbon_window_unicode_operation operation, ROMlib_carbon_ppc_frame* call);
+
 enum carbon_property_operation {
     property_get,
     property_size,

@@ -5,7 +5,8 @@
 
   Classes:   None.
 
-  Functions: ROMlib_carbon_set_port_window_port, ROMlib_carbon_set_window_standard_state,
+  Functions: ROMlib_carbon_window_unicode_title,
+             ROMlib_carbon_set_port_window_port, ROMlib_carbon_set_window_standard_state,
              ROMlib_carbon_set_window_user_state, ROMlib_carbon_window_from_port, ROMlib_carbon_window_hilited,
              ROMlib_carbon_clear_window_title, ROMlib_carbon_control_property, ROMlib_carbon_window_port,
              ROMlib_carbon_window_port_bounds, ROMlib_carbon_window_owners, ROMlib_carbon_window_closed,
@@ -6145,6 +6146,59 @@ static int window_metadata(const ROMlib_carbon_reference* ref, enum carbon_prope
         return 0;
     const uint32_t regroup[] = {window, UINT32_MAX, window, 1};
     return (status || cfp_private(ref, 0xf694, regroup, 4, NULL)) && window_result(call, status);
+}
+
+int ROMlib_carbon_window_unicode_title(enum carbon_window_unicode_operation operation, ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_probe_reference("CarbonLib", "SetWindowTitleWithCFString", &ref) ||
+        !window_property_layout(&ref, 0x0fca8))
+        return 0;
+
+    const uint32_t window = call->words[0];
+    uint32_t valid;
+    if (!cfp_private(&ref, 0xb2c28, &window, 1, &valid))
+        return 0;
+    if (!valid)
+        return window_result(call, operation == window_unicode_has ? 0 : window_invalid);
+
+    const uint32_t characters = call->words[1], capacity = call->words[2];
+    if (operation == window_unicode_set) {
+        if ((int32_t)capacity < 0 || (capacity && !ROMlib_carbon_guest_memory(characters, (size_t)capacity * 2, 0)))
+            return window_result(call, paramErr);
+        _Alignas(8) uint16_t empty = 0;
+        const uint32_t string = ROMlib_cfstring_characters(0, capacity ? characters : US_TO_SYN68K(&empty), capacity);
+        if (!string)
+            return window_result(call, memFullErr);
+        ROMlib_carbon_ppc_frame request = *call;
+        request.words[1] = string;
+        const int applied = window_title(&ref, property_title_set, false, &request, true);
+        return cfp_private(&ref, 0xb6330, &string, 1, NULL) && applied && window_result(call, request.words[0]);
+    }
+
+    _Alignas(128) uint32_t record[17] = {0};
+    uint32_t status;
+    if (!window_info_record(&ref, property_get, window, US_TO_SYN68K(record), &status))
+        return 0;
+    const uint32_t string = !status ? CL(record[window_title_field]) : 0;
+    if (operation == window_unicode_has)
+        return window_result(call, string != 0);
+
+    const uint32_t actual = call->words[3];
+    if ((int32_t)capacity < 0 || (actual && !ROMlib_carbon_guest_memory(actual, 4, 1)))
+        return window_result(call, paramErr);
+    uint32_t length = 0;
+    if (string && !cfp_call("CFStringGetLength", &string, 1, &length))
+        return 0;
+    const uint32_t copied = capacity < length ? capacity : length;
+    if (copied) {
+        if (!ROMlib_carbon_guest_memory(characters, (size_t)copied * 2, 1))
+            return window_result(call, paramErr);
+        const uint32_t args[] = {string, 0, copied, characters};
+        if (!cfp_call("CFStringGetCharacters", args, NELEM(args), NULL))
+            return 0;
+    }
+    return (!actual || cfp_write(actual, length)) && window_result(call, string ? noErr : paramErr);
 }
 
 int ROMlib_carbon_clear_window_title(uint32_t window)

@@ -48,7 +48,12 @@ CARBON_ROMAW_SERVICE(SndSoundManagerVersion)
 CARBON_ROMAW_SERVICE(TSMGetActiveDocument)
 CARBON_ROMAW_SERVICE(UpperString)
 CARBON_ROMAW_SERVICE(DebugStr)
+CARBON_ROMAW_SERVICE(Debugger)
+CARBON_ROMAW_SERVICE(SysBreak)
+CARBON_ROMAW_SERVICE(SysBreakStr)
+CARBON_ROMAW_SERVICE(SysBreakFunc)
 CARBON_ROMAW_SERVICE(MakeDataExecutable)
+CARBON_ROMAW_SERVICE(FlushToExecute)
 
 static int carbon_romaw_MakeExecutable(ROMlib_carbon_ppc_frame* call)
 {

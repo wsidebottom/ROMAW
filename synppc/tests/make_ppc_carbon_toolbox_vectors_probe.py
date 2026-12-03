@@ -4398,9 +4398,21 @@ def classic_utility_operations(probe):
         probe.arguments([0x38600000 | value], 0)
         p.emit(0x907E0000 | (base + 16))  # li r3,value
         probe.call("MPDataToCode", [entry, 8])
+        probe.call("FlushToExecute", [0x70777063])
+        p.expect(0x70777063, "the instruction synchronization boundary preserves the architecture register")
         p.emit(0x399E0000 | (base + 16), 0x7D8903A6, 0x4E800421)
         p.expect(value, "MPDataToCode publishes the changed instruction")
     probe.call("MPDataToCode", [0xFFFFFFFF, 0])
+
+    message = probe.far_raw(b"\x13ROMAW Toolbox break")
+    for name, argument in (("Debugger", 9), ("SysBreak", 9), ("SysBreakStr", message), ("SysBreakFunc", message)):
+        probe.call(name, [argument])
+        if isinstance(argument, int):
+            p.expect(argument, f"{name} returns to the caller with its argument register preserved")
+        else:
+            p.emit(0x7C641B78)
+            probe.arguments([argument], 0)
+            p.equal(f"{name} preserves the guest Pascal string address")
 
     for name, vectors in (
         ("Long2Fix", ((-32769, -2147483648), (-3, -196608), (32767, 2147418112), (32768, 2147483647))),
@@ -4776,7 +4788,22 @@ FONT_OBJECT_IMPORTS = (
     "FOFindFontObjectFromID", "FOGetFormat", "FOCountTables", "FOCountNames", "FOCountVariations",
     "FOCountEncodings", "FOGetUnitsPerEm", "FOCountGlyphs", "FOGetMinRealFontSize", "FOGetFontID",
     "FOGetTableTag", "FOFindTableIndex", "FOGetGeneration", "FOGetFontGeneration",
-    "FOGetFontFamilyGeneration",
+    "FOGetFontFamilyGeneration", "FOGetFontTableDirectory", "FOGetFontTable",
+    "FOGetName", "FOFindName", "FOMatchName", "FOGetEncoding", "FOGetFontContainer", "FOFindEncoding",
+    "FOApplyEncoding", "GetHighByteArrayForScript",
+    "FOGetSpecialGlyphIDs", "FOGetFontFamilyCount", "FOCountFontObjects", "FOGetFontObject",
+    "FOFontObjectFromRsrcKey", "FOGetStorageReference",
+    "FORegisterFontsInFile", "FOUnregisterFontsInFile", "FOFindFontObjectsFromFile",
+    "FOActivateFontFile", "FODeactivateFontFile",
+    "FOActivateFonts", "FODeactivateFonts",
+    "FOGetDirectory", "FOReleaseDirectory", "FOGetTable", "FOFindTable", "FOGetTableParts",
+    "FOFindTableParts", "FOReleaseTable", "FOReadTableBytes",
+    "FOGetFontFamilyName", "FOGetFontFamilyFromName", "FOGetFontFamilyTextEncoding",
+    "FOGetFontFromFontFamilyInstance", "FOGetFontFamilyInstanceFromFont",
+    "FOCreateFontIterator", "FOResetFontIterator", "FODisposeFontIterator", "FOGetNextFont",
+    "FOCreateFontFamilyIterator", "FOResetFontFamilyIterator", "FODisposeFontFamilyIterator", "FOGetNextFontFamily",
+    "FOCreateFontFamilyInstanceIterator", "FOResetFontFamilyInstanceIterator",
+    "FODisposeFontFamilyInstanceIterator", "FOGetNextFontFamilyInstance",
 )
 
 
@@ -4874,10 +4901,10 @@ def font_catalog_operations(probe):
         p.emit(0x90A30000)
         for symbol, value in (
             ("FOGetFormat", 0x74727565),
-            ("FOCountTables", 1),
+            ("FOCountTables", 2),
             ("FOCountNames", 1),
             ("FOCountVariations", 0),
-            ("FOCountEncodings", 0),
+            ("FOCountEncodings", 3),
             ("FOGetUnitsPerEm", 2048),
             ("FOCountGlyphs", 258),
             ("FOGetMinRealFontSize", 9),
@@ -4895,6 +4922,275 @@ def font_catalog_operations(probe):
         fo("FOFindTableIndex", [obj, 0x6E616D65, match])
         p.expect(32, "tag search returns the table length")
         font_word(match, 1, "tag search returns a one-based index")
+        object_name = probe.far_raw(bytes(16))
+        fo("FOGetFontTableDirectory", [obj, 8, object_name, match])
+        p.expect(0, "FontObjects copies the requested directory prefix")
+        font_word(object_name, 0x00010000, "the directory retains the original scaler tag")
+        font_word(match, 44, "directory size is independent of the buffer capacity")
+        fo("FOGetFontTable", [obj, 0x6E616D65, 18, 4, object_name, match])
+        p.expect(0, "FontObjects copies a table range")
+        font_word(object_name, 0x524F4D41, "the table range starts at the requested offset")
+        font_word(match, 32, "the table query returns the complete length")
+        fo("FOGetFontTable", [obj, 0x6E616D65, 31, 2, object_name, match])
+        p.expect(-50, "FontObjects rejects a range beyond the table")
+        font_word(object_name, 0x524F4D41, "a rejected read leaves the buffer intact")
+        font_word(match, 32, "a rejected read still reports the table length")
+        fo("FOGetName", [obj, 1, code, platform, script, language, object_name])
+        p.expect(14, "the indexed FontObjects query returns the byte length")
+        for pointer, value in ((code, 1), (platform, 1), (script, 0), (language, 0)):
+            font_word(pointer, value, "indexed FontObjects metadata matches the name record")
+        font_word(object_name, 0x524F4D41, "the indexed query copies the name")
+        fo("FOGetName", [obj, 0, 0, 0, 0, 0, 0])
+        p.expect(0, "FontObjects name indexes start at one")
+        fo("FOFindName", [obj, 1, -1, -1, -1, object_name, name_index])
+        p.expect(14, "wildcard name lookup returns the byte length")
+        font_word(name_index, 1, "wildcard lookup returns a one-based index")
+        fo("FOMatchName", [obj, 1, 1, 0, 0x100, 14, object_name])
+        p.expect(1, "exact name matching compares the low language byte")
+        fo("FOMatchName", [obj, 1, 1, 1, 0, 14, object_name])
+        p.expect(0, "exact name matching rejects a different script")
+        fo("FOGetEncoding", [obj, 4, script, language])
+        p.expect(-1, "an out-of-range index has no encoding")
+        font_word(script, 0xFFFFFFFF, "a missing encoding clears the script")
+        font_word(language, 0xFFFFFFFF, "a missing encoding clears the language")
+        fo("FOGetEncoding", [obj, 2, script, language])
+        p.expect(1, "the second cmap record uses the Macintosh platform")
+        font_word(script, 1, "the indexed cmap record reports its script")
+        font_word(language, 0, "the cmap language field is one-based")
+        fo("FOFindEncoding", [obj, 1, 1, 0])
+        p.expect(2, "an exact encoding lookup returns the second cmap record")
+        fo("FOFindEncoding", [obj, 1, 1, 9])
+        p.expect(2, "encoding lookup relaxes language before script")
+        fo("FOFindEncoding", [obj, 1, 9, 9])
+        p.expect(1, "encoding lookup falls back to the first script on the platform")
+        fo("FOFindEncoding", [obj, 3, -1, -1])
+        p.expect(0, "encoding lookup keeps an explicit platform constraint")
+        input_bytes = probe.far_raw(b"AB")
+        input_length = probe.far_raw(struct.pack(">I", 1))
+        glyphs = probe.far_raw(bytes.fromhex("a5a5a5a5"))
+        glyph_flags = probe.far_raw(bytes.fromhex("a5a5a5a5"))
+        fo("FOApplyEncoding", [obj, 1, input_length, input_bytes, 2, glyphs, glyph_flags])
+        p.expect(1, "glyph conversion honors the input byte extent")
+        font_word(input_length, 1, "glyph conversion reports bytes consumed")
+        font_word(glyphs, 0x0007A5A5, "the format-zero map writes just one glyph")
+        font_word(glyph_flags, 0x00A5A5A5, "a single-byte input produces a zero width flag")
+        fo("FOApplyEncoding", [obj, 1, 0, input_bytes, 2, glyphs, glyph_flags])
+        p.expect(2, "glyph conversion accepts a count without a byte extent")
+        font_word(glyphs, 0x00070000, "an unmapped character yields the missing glyph")
+        fo("GetHighByteArrayForScript", [1])
+        p.nonzero("the Japanese script has a lead-byte table")
+        p.emit(0x88630081)
+        p.expect(1, "the lead-byte table marks the first Shift-JIS double-byte prefix")
+        fo("GetHighByteArrayForScript", [1])
+        p.emit(0x886300A0)
+        p.expect(0, "the Japanese lead-byte table excludes 0xa0")
+        fo("GetHighByteArrayForScript", [0])
+        p.expect(0, "the Roman script does not use lead bytes")
+        japanese = probe.far_raw(bytes.fromhex("814081"))
+        japanese_length = probe.far_raw(struct.pack(">I", 3))
+        fo("FOApplyEncoding", [obj, 2, japanese_length, japanese, 2, glyphs, glyph_flags])
+        p.expect(1, "the Japanese converter stops at an incomplete lead byte")
+        font_word(japanese_length, 2, "the Japanese glyph consumes two bytes")
+        font_word(glyphs, 0x00270000, "the format-six table maps the full Macintosh character code")
+        font_word(glyph_flags, 0x0100A5A5, "a Macintosh lead byte produces a two-byte width flag")
+        fo("FOGetFontContainer", [obj, 0])
+        p.expect(-50, "the container query requires an output FSSpec")
+        loan_slot = probe.far_raw(bytes(4))
+        loan = probe.slot(loan_slot[1])
+
+        def remember_loan(label):
+            p.nonzero(label)
+            p.emit(0x7C651B78)
+            probe.arguments([loan_slot], 0)
+            p.emit(0x90A30000)
+
+        fo("FOGetDirectory", [obj])
+        remember_loan("borrow the native font directory")
+        font_word(loan, 0x00010000, "borrowed directory starts at the scaler tag")
+        fo("FOReleaseDirectory", [obj, loan])
+        fo("FOGetTable", [obj, 1])
+        remember_loan("borrow the first native font table")
+        fo("FOFindTable", [obj, 0x6E616D65])
+        p.emit(0x7C651B78)
+        probe.arguments([loan], 0)
+        p.emit(0x7C642B78)
+        p.equal("the tag and index borrow the same table")
+        fo("FOReleaseTable", [obj, loan])
+        font_word(loan, 1, "the second borrow keeps the table live")
+        fo("FOReleaseTable", [obj, loan])
+        for symbol, index in (("FOGetTableParts", 1), ("FOFindTableParts", 0x6E616D65)):
+            fo(symbol, [obj, index, 18, 4])
+            remember_loan(symbol + " returns a range")
+            font_word(loan, 0x524F4D41, "borrowed table ranges start at the requested offset")
+            fo("FOReleaseTable", [obj, loan])
+        fo("FOReadTableBytes", [obj, 1, 18, 4, object_name])
+        p.expect(4, "direct table reads return the copied length")
+        font_word(object_name, 0x524F4D41, "direct reads copy bytes from the requested range")
+        fo("FOReadTableBytes", [obj, 1, 31, 2, object_name])
+        p.expect(0, "direct reads reject an out-of-range request")
+        family_name = probe.far_raw(bytes(256))
+        family_resource = probe.far_raw(bytes(4))
+        family_label = probe.far_raw(b"\x08ROMAW FO")
+        probe.call("NewHandleClear", [54])
+        p.nonzero("allocate the named FontObjects family resource")
+        p.emit(0x7C651B78)
+        probe.arguments([family_resource], 0)
+        p.emit(0x90A30000)
+        family_handle = probe.slot(family_resource[1])
+        probe.call("AddResource", [family_handle, 0x464F4E44, 32001, family_label])
+        checked("ResError", [])
+        fo("FOGetFontFamilyName", [32001, family_name])
+        p.expect(0, "FontObjects reads the fixture family name")
+        fo("FOGetFontFamilyFromName", [family_name])
+        p.expect(32001, "the family name resolves to the same family")
+        probe.call("RemoveResource", [family_handle])
+        checked("ResError", [])
+        probe.call("DisposeHandle", [family_handle])
+        encoding_fields = probe.far_raw(bytes.fromhex("a5a5a5a5a5a5a5a5"))
+        script_out = probe.ptr(encoding_fields[1])
+        language_out = probe.ptr(encoding_fields[1] + 4)
+        fo("FOGetFontFamilyTextEncoding", [16010, script_out, language_out])
+        p.expect(0, "FontObjects resolves script and language for an outline font")
+        font_word(script_out, 0x0000A5A5, "the font script is a signed word")
+        font_word(language_out, 0x0000A5A5, "the font language is a signed word")
+        fo("FOGetFontFromFontFamilyInstance", [16010, 0x100, match, script_out])
+        p.expect(0, "FontObjects selects a face using the low style byte")
+        probe.arguments([probe.slot(match[1]), font_id], 0)
+        p.equal("family instance selection returns the native face ID")
+        font_word(script_out, 0x0000A5A5, "family instance selection returns the intrinsic style")
+        fo("FOGetFontFamilyInstanceFromFont", [obj, script_out, language_out])
+        p.expect(0, "the native object resolves to a family instance")
+        font_word(script_out, (16010 << 16) | 0xA5A5, "reverse lookup returns the signed family ID")
+        font_word(language_out, 0x0000A5A5, "reverse lookup preserves the style output guard")
+        fo("FOGetFontFamilyInstanceFromFont", [obj, script_out, 0])
+        p.expect(-50, "FontObjects reverse lookup requires both outputs")
+        for kind, output, width in (("Font", match, 4), ("FontFamily", script_out, 2)):
+            iterator = probe.far_raw(bytes(64))
+            create = "FOCreate" + kind + "Iterator"
+            reset = "FOReset" + kind + "Iterator"
+            advance = "FOGetNext" + kind
+            dispose = "FODispose" + kind + "Iterator"
+            fo(create, [0, 0, 0, iterator])
+            p.expect(0, create + " opens a catalog cursor")
+            fo(advance, [iterator, output])
+            p.expect(0, advance + " writes the first result")
+            load = 0x80630000 if width == 4 else 0xA0630000
+            probe.arguments([output], 0)
+            p.emit(load, 0x7C651B78)
+            probe.arguments([loan_slot], 0)
+            p.emit(0x90A30000)
+            fo(reset, [0, 0, 0, iterator])
+            p.expect(0, reset + " rewinds the cursor")
+            fo(advance, [iterator, output])
+            p.expect(0, advance + " reads the rewound result")
+            probe.arguments([output, loan], 0)
+            p.emit(load)
+            p.equal(advance + " returns the same first catalog entry")
+            fo(dispose, [iterator])
+            p.expect(0, dispose + " clears the cursor")
+            fo(dispose, [iterator])
+            p.expect(-50, dispose + " rejects an already disposed cursor")
+        instance_iterator = probe.far_raw(bytes(64))
+        fo("FOCreateFontFamilyInstanceIterator", [16010, instance_iterator])
+        p.expect(0, "FontObjects opens an outline family instance cursor")
+        fo("FOGetNextFontFamilyInstance", [instance_iterator, match, script_out, language_out])
+        p.expect(0, "FontObjects reads the outline family instance")
+        probe.arguments([probe.slot(match[1]), font_id], 0)
+        p.equal("the instance cursor returns the native face ID")
+        font_word(language_out, 0x0000A5A5, "an outline instance has a zero bitmap size")
+        fo("FOGetNextFontFamilyInstance", [instance_iterator, match, 0, 0])
+        p.expect(-980, "the fixture family has only one instance")
+        fo("FOResetFontFamilyInstanceIterator", [16010, instance_iterator])
+        p.expect(0, "the instance cursor rewinds")
+        fo("FOGetNextFontFamilyInstance", [instance_iterator, match, 0, 0])
+        p.expect(0, "the rewound instance cursor reads its first face")
+        fo("FODisposeFontFamilyInstanceIterator", [instance_iterator])
+        p.expect(0, "FontObjects disposes the instance cursor")
+        fo("FOGetNextFontFamilyInstance", [instance_iterator, match, 0, 0])
+        p.expect(-50, "a disposed instance cursor rejects reads")
+        special_glyphs = probe.far_raw(bytes.fromhex("a5a5a5a5a5a5a5a5"))
+        special_second = probe.ptr(special_glyphs[1] + 4)
+        fo("FOGetSpecialGlyphIDs", [obj, special_glyphs, special_second])
+        p.expect(2, "the sfnt mapper processes both special characters")
+        font_word(special_glyphs, 0x0001A5A5, "TrueType uses the default first special glyph")
+        font_word(special_second, 0x0002A5A5, "TrueType uses the default second special glyph")
+        fo("FOGetFontFamilyCount", [0, match])
+        p.expect(0, "FontObjects counts visible resource-backed families")
+        probe.arguments([probe.slot(match[1])], 0)
+        p.nonzero("the fixture contributes families to the catalog")
+        fo("FOGetFontFamilyCount", [0, 0])
+        p.expect(-50, "a family count requires output storage")
+        fo("FOCountFontObjects", [])
+        p.nonzero("the outline fixture contributes to the object count")
+        p.emit(0x38630001, 0x7C651B78)
+        probe.arguments([loan_slot], 0)
+        p.emit(0x90A30000)
+        fo("FOGetFontObject", [loan])
+        p.expect(0, "the ordinal after the object count is out of range")
+        fo("FOGetFontObject", [0])
+        p.expect(0, "font object ordinals are one-based")
+        fo("FOGetFontObject", [1])
+        remember_loan("the first outline ordinal returns a font object")
+        fo("FOGetFontID", [loan])
+        p.nonzero("an ordinal lookup yields an object with a font ID")
+        storage_type, resource_key = (probe.far_raw(bytes(4)) for _ in range(2))
+        fo("FOGetStorageReference", [obj, storage_type, resource_key])
+        remember_loan("the fixture font has a storage resource file")
+        font_word(storage_type, 0, "the font uses an sfnt resource")
+        probe.arguments([probe.slot(resource_key[1])], 0)
+        p.emit(0x5463843E)
+        p.expect(3006, "the storage key carries the signed sfnt resource ID")
+        fo("FOFontObjectFromRsrcKey", [loan, probe.slot(resource_key[1]), 0x73666E74])
+        p.emit(0x7C651B78)
+        probe.arguments([obj], 0)
+        p.emit(0x7C642B78)
+        p.equal("the same native font object is found by its backing resource")
+        file_slot = probe.far_raw(bytes(8))
+        probe.arguments([loan, file_slot], 0)
+        p.emit(0x90640000)
+        font_file = probe.slot(file_slot[1])
+        fo("FORegisterFontsInFile", [font_file, 0])
+        remember_loan("the sfnt resource file registers a native catalog index")
+        fo("FOFindFontObjectsFromFile", [loan, 0, 0])
+        p.nonzero("a count-only file lookup reports registered fonts")
+        p.emit(0x7C651B78)
+        probe.arguments([file_slot], 0)
+        p.emit(0x90A30004)
+        file_fonts = probe.far_raw(bytes.fromhex("a5a5a5a5a5a5a5a5"))
+        fo("FOFindFontObjectsFromFile", [loan, 1, file_fonts])
+        p.emit(0x7C651B78)
+        probe.arguments([probe.slot(file_slot[1] + 4)], 0)
+        p.emit(0x7C642B78)
+        p.equal("a capped file lookup still returns the complete count")
+        probe.arguments([probe.slot(file_fonts[1])], 0)
+        p.nonzero("the list contains a native font ID")
+        font_word(file_fonts, 0xA5A5A5A5, "file lookup respects the output capacity", 4)
+        font_file_spec = probe.far_raw(bytes(70))
+        activation_index = probe.far_raw(bytes.fromhex("a5a5a5a5"))
+        fo("FOGetFontContainer", [obj, font_file_spec])
+        p.expect(0, "the resource-backed font has a file specification")
+        fo("FODeactivateFontFile", [font_file_spec])
+        p.expect(0, "the registered font file can be deactivated")
+        fo("FOFindFontObjectFromID", [font_id])
+        p.expect(0, "deactivated font objects are hidden from native lookup")
+        fo("FOActivateFontFile", [font_file_spec, 3, activation_index])
+        p.expect(0, "reactivation restores the existing font registration")
+        probe.arguments([activation_index, loan], 0)
+        p.emit(0xA0630000)
+        p.equal("reactivation preserves the catalog index")
+        fo("FOFindFontObjectFromID", [font_id])
+        p.nonzero("reactivated font objects are visible again")
+        fo("FODeactivateFonts", [font_file_spec, 0, 0, 1])
+        p.expect(0, "global unfiltered deactivation accepts a registered font file")
+        fo("FOFindFontObjectFromID", [font_id])
+        p.expect(0, "unfiltered deactivation hides the native font")
+        fo("FOActivateFonts", [font_file_spec, 0, 0, 1])
+        p.expect(0, "global unfiltered activation restores the registered font file")
+        fo("FOFindFontObjectFromID", [font_id])
+        p.nonzero("unfiltered activation restores native object lookup")
+        fo("FOUnregisterFontsInFile", [font_file])
+        fo("FOFindFontObjectsFromFile", [loan, 0, 0])
+        p.expect(0, "unregistration invalidates the catalog index")
         fo("FOGetGeneration", [])
         p.nonzero("FontObjects reports a catalog generation")
         p.emit(0x7C651B78)
@@ -4913,6 +5209,30 @@ def font_catalog_operations(probe):
     direct_ref = probe.slot(direct[1])
     second_ref = probe.slot(family_ref[1])
     system_info = probe.far_raw(bytes.fromhex("00000001") + bytes(24))
+    preferences_volume = probe.far_raw(bytes(8))
+    preferences_folder = probe.far_raw(bytes(4))
+    preferences_spec = probe.far_raw(bytes(70))
+    preferences_name = probe.far_raw(b"\x10ROMAW Font Prefs")
+    preferences_file = probe.far_raw(bytes(8))
+    preferences_size = probe.far_raw(bytes.fromhex("0000000a"))
+    preferences_data = probe.far_raw(bytes.fromhex("00010000010000000001"))
+    checked("FindFolder", [-32768, 0x70726566, 1, preferences_volume, preferences_folder])
+    probe.arguments([preferences_volume], 0)
+    p.emit(0xA8830000, 0x90830004)
+    checked(
+        "FSMakeFSSpec",
+        [probe.slot(preferences_volume[1] + 4), probe.slot(preferences_folder[1]), preferences_name, preferences_spec],
+        -43,
+    )
+    checked("FSpCreate", [preferences_spec, 0x666E7363, 0x70726566, 0])
+    checked("FSpOpenDF", [preferences_spec, 2, preferences_file])
+    probe.arguments([preferences_file], 0)
+    p.emit(0xA8830000, 0x90830004)
+    preferences_fork = probe.slot(preferences_file[1] + 4)
+    checked("FSWrite", [preferences_fork, preferences_size, preferences_data])
+    checked("FSClose", [preferences_fork])
+    checked("FNSEnabled", [], 1)
+    checked("FSpDelete", [preferences_spec])
     probe.call("FNSSysInfoGet", [system_info])
     checked("FNSReferenceCreate", [font_id, 0, direct])
     checked("FNSReferenceCreateFromFamily", [16010, 0, 0, family_ref, family_style])
@@ -11067,6 +11387,280 @@ def window_metadata_operations(probe, window, base):
     monitor_desktop_operations(probe, base)
 
 
+ICA_OBJECT_APIS = (
+    "ICAGetDeviceList", "ICDNewObject", "ICDDisposeObject", "ICAGetChildCount", "ICAGetNthChild",
+    "ICAGetObjectInfo", "ICAGetParentOfObject", "ICAGetRootOfObject", "ICAGetObjectRefCon", "ICASetObjectRefCon",
+    "ICDNewProperty", "ICDDisposeProperty", "ICAGetPropertyCount", "ICAGetNthProperty", "ICAGetPropertyByType",
+    "ICAGetPropertyInfo", "ICAGetParentOfProperty", "ICAGetRootOfProperty", "ICAGetPropertyRefCon",
+    "ICASetPropertyRefCon", "ICAGetPropertyData", "ICASetPropertyData",
+    "ICADownloadFile", "ICAObjectSendMessage", "ICARegisterEventNotification",
+)
+
+
+def image_capture_objects(probe):
+    p = probe.p
+    root = probe.far_raw(bytes(12))
+    child = probe.far_raw(bytes(24))
+    query = probe.far_raw(bytes(28))
+
+    def call(name, block, status=0):
+        probe.call(name, [block, 0])
+        p.expect(status, f"{name} returns the expected Image Capture status")
+
+    def copy_identifier(source, offset, target):
+        probe.arguments([source, target], 0)
+        p.emit(0x80A30000 | offset, 0x90A40006)
+
+    def word(block, offset, expected, description):
+        probe.arguments([block], 0)
+        p.emit(0x80630000 | offset)
+        p.expect(expected, description)
+
+    call("ICAGetDeviceList", root)
+    copy_identifier(root, 6, child)
+    probe.arguments([child, 0x64697265, 0x696D6167], 0)
+    p.emit(0x9083000A, 0x90A3000E)
+    call("ICDNewObject", child)
+    copy_identifier(root, 6, query)
+    call("ICAGetChildCount", query)
+    word(query, 10, 1, "the device list contains the new object")
+    probe.arguments([query, 0], 0)
+    p.emit(0x9083000A)
+    call("ICAGetNthChild", query)
+    word(query, 18, 0x64697265, "enumeration returns the stored object type")
+    copy_identifier(child, 18, query)
+    call("ICAGetObjectInfo", query)
+    word(query, 14, 0x696D6167, "an object retains its declared subtype")
+    call("ICAGetParentOfObject", query)
+    word(query, 14, 0x6F626A6C, "the new object belongs to an object list")
+    call("ICAGetRootOfObject", query)
+    word(query, 14, 0x64697265, "the top-level device object is its own device root")
+    probe.arguments([query, 0x12345678], 0)
+    p.emit(0x9083000A)
+    call("ICASetObjectRefCon", query)
+    probe.arguments([query, 0], 0)
+    p.emit(0x9083000A)
+    call("ICAGetObjectRefCon", query)
+    word(query, 10, 0x12345678, "object refcon is independent of the parameter block")
+
+    message = probe.far_raw(bytes(36))
+    registration = probe.far_raw(bytes(20))
+    received = probe.far_raw(bytes(4))
+    callback_code = probe.far_raw(bytes(8))
+    p.routines.append((callback_code[1], [0x80830002, 0x80A3000A, 0x90A40000, 0x4E800020]))
+    copy_identifier(child, 18, message)
+    copy_identifier(child, 18, registration)
+
+    def send(kind, status=0):
+        probe.arguments([message, kind], 0)
+        p.emit(0x9083000A)
+        call("ICAObjectSendMessage", message, status)
+
+    reset = 0x72657365
+    device_reset = 0x65647672
+    send(reset, -9902)
+    send(0x6F70656E)
+    send(0x63686B64)
+    word(message, 30, 1, "an open native device reports a connected state")
+    probe.arguments([registration, received, device_reset, callback_code], 0)
+    p.emit(0x90830002, 0x90A3000A, 0x90C3000E)
+    call("ICARegisterEventNotification", registration)
+    send(reset)
+    word(received, 0, device_reset, "native reset delivers the notification with the registered refcon")
+    probe.arguments([registration, received, 0], 0)
+    p.emit(0x90A3000E, 0x90A40000)
+    call("ICARegisterEventNotification", registration)
+    send(reset)
+    word(received, 0, 0, "unregistering the notification prevents further callback delivery")
+    send(0x636C6F73)
+    send(0x63686B64)
+    word(message, 30, 0, "closing a native device clears its connected state")
+    property_type = 0x69646174
+    data_type = 0x64617461
+    property_create = probe.far_raw(bytes(6) + struct.pack(">5I", 0, property_type, data_type, 4, 1) + bytes(4))
+    property_query = probe.far_raw(bytes(36))
+    input_data = probe.far_raw(b"TEST")
+    output_data = probe.far_raw(b"....")
+    copy_identifier(child, 18, property_create)
+    call("ICDNewProperty", property_create)
+    copy_identifier(child, 18, property_query)
+    call("ICAGetPropertyCount", property_query)
+    word(property_query, 10, 1, "the new property is linked to its object")
+    probe.arguments([property_query, 0], 0)
+    p.emit(0x9083000A)
+    call("ICAGetNthProperty", property_query)
+    word(property_query, 18, property_type, "property index lookup returns its type")
+    probe.arguments([property_query, property_type], 0)
+    p.emit(0x9083000A)
+    call("ICAGetPropertyByType", property_query)
+    word(property_query, 22, data_type, "property type lookup returns its data type")
+    copy_identifier(property_create, 26, property_query)
+    call("ICAGetPropertyInfo", property_query)
+    word(property_query, 18, 4, "property metadata reports its declared length")
+    call("ICAGetParentOfProperty", property_query)
+    word(property_query, 14, 0x64697265, "the property parent is the owning object")
+    call("ICAGetRootOfProperty", property_query)
+    word(property_query, 14, 0x64697265, "the property root is the owning top-level object")
+    probe.arguments([property_query, 0x31415926], 0)
+    p.emit(0x9083000A)
+    call("ICASetPropertyRefCon", property_query)
+    probe.arguments([property_query, 0], 0)
+    p.emit(0x9083000A)
+    call("ICAGetPropertyRefCon", property_query)
+    word(property_query, 10, 0x31415926, "property refcon survives a separate call")
+    probe.arguments([property_query, 0, input_data, 4, data_type], 0)
+    p.emit(0x9083000A, 0x90A3000E, 0x90C30012, 0x90E30016)
+    call("ICASetPropertyData", property_query)
+    probe.arguments([property_query, 1, 4, output_data], 0)
+    p.emit(0x9083000A, 0x90A3000E, 0x90C30012)
+    call("ICAGetPropertyData", property_query)
+    word(property_query, 22, 3, "partial reads report the bytes available from the requested offset")
+    word(output_data, 0, 0x4553542E, "partial reads preserve the trailing output byte")
+    call("ICDDisposeProperty", property_query)
+    call("ICAGetPropertyInfo", property_query, -9906)
+    call("ICDNewProperty", property_create)
+    call("ICDDisposeObject", query)
+    call("ICAGetObjectInfo", query, -9905)
+    copy_identifier(property_create, 26, property_query)
+    call("ICAGetPropertyInfo", property_query, -9906)
+    copy_identifier(root, 6, query)
+    call("ICAGetChildCount", query)
+    word(query, 10, 0, "disposing the object removes it from its parent's list")
+
+    copy_identifier(root, 6, registration)
+    probe.arguments([registration, 0x65646561, callback_code], 0)
+    p.emit(0x9083000A, 0x90A3000E)
+    call("ICARegisterEventNotification", registration)
+    copy_identifier(root, 6, child)
+    probe.arguments([child, 0x66696C65], 0)
+    p.emit(0x9083000A)
+    call("ICDNewObject", child)
+    word(received, 0, 0x65646561, "adding a top-level object emits the device-added notification")
+    probe.arguments([registration, 0, 0], 0)
+    p.emit(0x90A3000E)
+    call("ICARegisterEventNotification", registration)
+    probe.arguments([registration, 0x65646572, callback_code], 0)
+    p.emit(0x9083000A, 0x90A3000E)
+    call("ICARegisterEventNotification", registration)
+    filename = b"ROMAW ICA download.txt\0"
+    filename_data = probe.far_raw(filename)
+
+    def create_download_property(kind, contents, size):
+        copy_identifier(child, 18, property_create)
+        probe.arguments([property_create, kind, data_type, size], 0)
+        p.emit(0x9083000A, 0x90A3000E, 0x90C30012)
+        call("ICDNewProperty", property_create)
+        copy_identifier(property_create, 26, property_query)
+        probe.arguments([property_query, 0, contents, size, data_type], 0)
+        p.emit(0x9083000A, 0x90A3000E, 0x90C30012, 0x90E30016)
+        call("ICASetPropertyData", property_query)
+
+    create_download_property(0x6966696C, filename_data, len(filename))
+    create_download_property(property_type, input_data, 4)
+    directory = probe.far_raw(bytes(80))
+    reference = probe.far_raw(bytes(80))
+    download = probe.far_raw(bytes(36))
+    spec = probe.far_raw(bytes(70))
+    fork = probe.far_raw(bytes(8))
+    size = probe.far_raw(struct.pack(">I", 4))
+    copied = probe.far_raw(bytes(4))
+    probe.call("FSFindFolder", [-32768, 0x70726566, 1, directory])
+    p.expect(0, "locate the destination for the Image Capture download")
+    copy_identifier(child, 18, download)
+    probe.arguments([download, directory, 0x11, 0x54455854, 0x524F4D41, reference], 0)
+    p.emit(0x9083000A, 0x90A3000E, 0x90C30012, 0x90E30016, 0x9103001E)
+    call("ICADownloadFile", download)
+    word(received, 0, 0x65646572, "delete-after-download emits the device-removed notification")
+    probe.arguments([registration, 0], 0)
+    p.emit(0x9083000E)
+    call("ICARegisterEventNotification", registration)
+    probe.call("FSGetCatalogInfo", [reference, 0, 0, 0, spec, 0])
+    p.expect(0, "the download publishes a usable destination FSRef")
+    probe.call("FSpOpenDF", [spec, 1, fork])
+    p.expect(0, "open the downloaded data fork")
+    probe.arguments([fork], 0)
+    p.emit(0xA8830000, 0x90830004)
+    fork_ref = probe.slot(fork[1] + 4)
+    probe.call("FSRead", [fork_ref, size, copied])
+    p.expect(0, "read the complete downloaded data fork")
+    word(copied, 0, 0x54455354, "the downloaded file contains the original Image Capture bytes")
+    probe.call("FSClose", [fork_ref])
+    p.expect(0, "close the downloaded file")
+    probe.call("FSDeleteObject", [reference])
+    p.expect(0, "clean up the downloaded fixture")
+    copy_identifier(child, 18, query)
+    call("ICAGetObjectInfo", query, -9905)
+
+
+SR_GRAMMAR_APIS = (
+    "SROpenRecognitionSystem", "SRCloseRecognitionSystem", "SRNewLanguageModel", "SRNewPath", "SRNewPhrase",
+    "SRNewWord", "SRGetReference", "SRReleaseObject", "SRAddLanguageObject", "SRAddText",
+    "SRRemoveLanguageObject", "SREmptyLanguageObject", "SRChangeLanguageObject", "SRCountItems",
+    "SRGetIndexedItem", "SRSetIndexedItem", "SRRemoveIndexedItem", "SRGetProperty", "SRSetProperty",
+)
+
+
+def speech_grammar_objects(probe):
+    p = probe.p
+    system, model, path, phrase, word, result, count, size = (probe.far_raw(bytes(4)) for _ in range(8))
+    data = probe.far_raw(bytes(8))
+    text = probe.far_raw(b"open")
+    replacement = probe.far_raw(b"file")
+    system_id, model_id, path_id, phrase_id, word_id, result_id = (
+        probe.slot(output[1]) for output in (system, model, path, phrase, word, result)
+    )
+
+    def call(name, args, error=0):
+        probe.call(name, args)
+        p.expect(error, f"{name} returns the expected Speech Recognition status")
+
+    def expect(output, expected, description):
+        probe.arguments([output], 0)
+        p.emit(0x80630000)
+        p.expect(expected, description)
+
+    call("SROpenRecognitionSystem", [system, 0])
+    call("SRNewLanguageModel", [system_id, model, text, 4])
+    call("SRNewPath", [system_id, path])
+    call("SRNewPhrase", [system_id, phrase, text, 4])
+    call("SRNewWord", [system_id, word, replacement, 4])
+    call("SRGetReference", [word_id, result])
+    probe.arguments([result_id, word_id], 0)
+    p.equal("retaining a language object preserves its identity")
+    call("SRReleaseObject", [result_id])
+    call("SRAddLanguageObject", [model_id, path_id])
+    call("SRAddLanguageObject", [path_id, phrase_id])
+    call("SRAddLanguageObject", [phrase_id, word_id])
+    call("SRAddLanguageObject", [path_id, model_id], -5129)
+    call("SRAddText", [phrase_id, text, 4, 0x11223344])
+    call("SRCountItems", [phrase_id, count])
+    expect(count, 2, "the phrase contains both inserted language objects")
+    call("SRGetIndexedItem", [phrase_id, result, 1])
+    call("SRGetProperty", [result_id, 0x72656663, 0, size])
+    expect(size, 4, "the reference constant is a four-byte property")
+    call("SRGetProperty", [result_id, 0x72656663, data, size])
+    expect(data, 0x11223344, "SRAddText preserves the inserted reference constant")
+    call("SRReleaseObject", [result_id])
+    call("SRSetIndexedItem", [phrase_id, word_id, 1])
+    call("SRRemoveIndexedItem", [phrase_id, 0])
+    call("SRGetIndexedItem", [phrase_id, result, 0])
+    call("SRChangeLanguageObject", [result_id, text, 4])
+    call("SRGetProperty", [word_id, 0x7370656C, data, size])
+    expect(data, 0x6F70656E, "the indexed reference and original reference share spelling")
+    call("SRSetProperty", [result_id, 0x7370656C, replacement, 4])
+    call("SRGetProperty", [word_id, 0x7370656C, data, size])
+    expect(data, 0x66696C65, "the original reference observes property writes")
+    call("SRReleaseObject", [result_id])
+    call("SRRemoveLanguageObject", [phrase_id, word_id])
+    call("SRCountItems", [phrase_id, count])
+    expect(count, 0, "removing by reference leaves the phrase empty")
+    call("SREmptyLanguageObject", [model_id])
+    call("SRCountItems", [model_id, count])
+    expect(count, 0, "emptying a model releases its item references")
+    call("SRCloseRecognitionSystem", [system_id])
+    call("SRReleaseObject", [word_id], -5125)
+
+
 def control_manager_operations(probe):
     state = probe.far_raw(bytes(12))
     p = probe.p
@@ -11578,12 +12172,36 @@ def control_manager_operations(probe):
     p.expect(0x12345678, "the version 2 record restores the saved refCon")
     call("GetWindowClass", [value, out])
     word(8, 11, "the version 2 record restores the saved sheet class")
+    units = probe.far_raw(unicode_title)
+    copy = probe.far_raw(bytes.fromhex("a5a5a5a5"))
+    actual = probe.far_raw(bytes(4))
+    probe.call("WindowHasUnicodeTitle", [value])
+    p.expect(1, "the private window title query detects the collection Unicode title")
+    call("SetWindowUnicodeTitle", [value, units, 2])
+    call("GetWindowUnicodeTitle", [value, 0, 0, actual])
+    probe.arguments([actual], 0)
+    p.emit(0x80630000)
+    p.expect(2, "the private window title API reports UTF-16 length without a buffer")
+    call("GetWindowUnicodeTitle", [value, copy, 1, actual])
+    probe.arguments([copy], 0)
+    p.emit(0x80630000)
+    p.expect(0x0041A5A5, "a short private title buffer preserves its trailing sentinel")
+    probe.arguments([actual], 0)
+    p.emit(0x80630000)
+    p.expect(2, "a short private title buffer still reports the complete length")
+    call("GetWindowUnicodeTitle", [value, copy, 2, actual])
+    probe.arguments([copy], 0)
+    p.emit(0x80630000)
+    p.expect(0x00416F22, "the private window title API copies the shared UTF-16 title")
     call("CopyWindowTitleAsCFString", [value, out])
     probe.call("CFStringGetLength", [result])
     p.expect(2, "the copied window title uses the UTF-16 overlay")
     probe.call("CFStringGetCharacterAtIndex", [result, 1])
     p.expect(0x6F22, "the Unicode title preserves a character outside MacRoman")
     probe.call("CFRelease", [result])
+    probe.call("SetWTitle", [value, probe.far_raw(b"\x06Legacy")])
+    probe.call("WindowHasUnicodeTitle", [value])
+    p.expect(0, "setting a Pascal title clears the previous Unicode title")
     probe.call("DisposeCollection", [slot(base + 28)])
     call("HideSheetWindow", [value], -50)
     probe.call("ShowWindow", [window])
@@ -17824,6 +18442,8 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
                 "MPBlockClear",
                 "MPBlockCopy",
                 "MPDataToCode",
+                "FlushToExecute",
+                "Debugger", "SysBreak", "SysBreakStr", "SysBreakFunc",
                 "_MPIsFullyInitialized",
                 "_MPLibraryVersion",
                 "MPProcessors",
@@ -17850,13 +18470,16 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
                 "FNSProfileGetIndReference", "FNSProfileMatchReference", "FNSProfileRemoveIndReference",
                 "FNSProfileClear", "FNSProfileCompact", "FNSProfileAddReference", "FNSProfileRemoveReference",
                 "FNSReferenceUnflatten", "FNSReferenceFlatten", "FNSReferenceFlattenedSize",
-                "FNSSysInfoGet", "FNSReferenceCreate", "FNSReferenceCreateFromFamily", "FNSReferenceGetVersion",
+                "FNSEnabled", "FNSSysInfoGet", "FNSReferenceCreate", "FNSReferenceCreateFromFamily", "FNSReferenceGetVersion",
                 "FNSReferenceCountNames", "FNSReferenceGetFamilyInfo", "FNSReferenceGetIndName",
                 "FNSReferenceFindName", "FNSReferenceMatch", "FNSMatchDefaultsGet",
                 "FNSReferenceMatchFonts", "FNSReferenceMatchFamilies", "FNSReferenceDispose",
             )
         )
         native_names.update(FONT_CATALOG_APIS)
+        native_names.update(ICA_OBJECT_APIS)
+        native_names.update(SR_GRAMMAR_APIS)
+        native_names.update(("GetWindowUnicodeTitle", "SetWindowUnicodeTitle", "WindowHasUnicodeTitle"))
         native_names.update(("SetThemeCursor", "SetAnimatedThemeCursor", "SetThemeCursorWithOptions"))
         native_names.update(
             (
@@ -18658,6 +19281,8 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
             probe.section("Collections companion records", lambda: collections_companion_operations(probe))
         probe.section("Multiprocessing Services storage and synchronization", lambda: multiprocessing_sync_operations(probe))
         probe.section("Classic Component Manager", lambda: component_operations(probe))
+        probe.section("Classic Image Capture object tree", lambda: image_capture_objects(probe))
+        probe.section("Classic Speech Recognition grammar objects", lambda: speech_grammar_objects(probe))
         probe.section(
             "Component manager message selectors and payloads",
             lambda: internet_config_operations(probe, internet_config, typed_messages),
@@ -18751,7 +19376,15 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
         roman_outline = fontsync_fond(16010, 0, b"alpha")
         font_name = b"ROMAW Encoding"
         names = struct.pack(">9H", 0, 1, 18, 1, 0, 0, 1, len(font_name), 0) + font_name
-        named_sfnt = struct.pack(">I4H4sIII", 0x00010000, 1, 16, 0, 0, b"name", 0, 28, len(names)) + names
+        cmap = struct.pack(">4HIHHIHHI", 0, 3, 1, 0, 28, 1, 1, 290, 0, 0, 28)
+        glyph_map = bytearray(256)
+        glyph_map[ord("A")] = 7
+        cmap += struct.pack(">3H", 0, 262, 1) + glyph_map
+        cmap += struct.pack(">6H", 6, 12, 1, 0x8140, 1, 39)
+        named_sfnt = struct.pack(
+            ">I4H4sIII4sIII", 0x00010000, 2, 32, 1, 0, b"name", 0, 44, len(names),
+            b"cmap", 0, 44 + len(names), len(cmap)
+        ) + names + cmap
         resources.extend(((b"FOND", 16010, roman_outline), (b"sfnt", 3006, named_sfnt)))
         resources.extend((b"NFNT", identifier, bytes(26)) for identifier in (3002, 3003, 3005))
     import_end = probe.p.import_base + 4 * len(probe.p.imports)

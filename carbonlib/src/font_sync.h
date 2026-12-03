@@ -83,6 +83,47 @@ static int fns_fallback(ROMlib_carbon_ppc_frame* call, const char* export_name, 
     return font_result(call, unavailable);
 }
 
+static int carbon_FNSEnabled(ROMlib_carbon_ppc_frame* call)
+{
+    FSSpec spec = {0};
+    INTEGER volume;
+    LONGINT directory;
+    if (C_FindFolder(kOnSystemDisk, kPreferencesFolderType, TRUE, &volume, &directory))
+        return fns_fallback(call, "FNSEnabled", 0);
+    spec.vRefNum = volume;
+    spec.parID = directory;
+
+    Str255 name;
+    for (int index = 1; index <= INT16_MAX; ++index) {
+        CInfoPBRec catalog = {0};
+        PP_ASSIGN(catalog.hFileInfo.ioNamePtr, (StringPtr)name);
+        catalog.hFileInfo.ioVRefNum = spec.vRefNum;
+        catalog.hFileInfo.ioDirID = spec.parID;
+        catalog.hFileInfo.ioFDirIndex = CW(index);
+        if (PBGetCatInfo(&catalog, FALSE))
+            break;
+        if ((catalog.hFileInfo.ioFlAttrib & 0x10) ||
+            CL(catalog.hFileInfo.ioFlFndrInfo.fdType) != TICK("pref") ||
+            CL(catalog.hFileInfo.ioFlFndrInfo.fdCreator) != TICK("fnsc"))
+            continue;
+        if (name[0] >= sizeof spec.name)
+            break;
+        memcpy(spec.name, name, name[0] + 1);
+        INTEGER refnum;
+        if (C_FSpOpenDF(&spec, fsRdPerm, &refnum))
+            break;
+        const int16_t file = CW(refnum);
+        Byte preferences[10];
+        LONGINT length = sizeof preferences;
+        const OSErr status = FSRead(file, &length, preferences);
+        FSClose(file);
+        if (!status && length == sizeof preferences && font_read16(preferences) == 1)
+            return font_result(call, preferences[4]);
+        break;
+    }
+    return fns_fallback(call, "FNSEnabled", 0);
+}
+
 static int carbon_FNSSysInfoGet(ROMlib_carbon_ppc_frame* call)
 {
     ROMlib_carbon_reference original;
@@ -150,6 +191,7 @@ static void fns_free_reference(fns_reference* ref)
 
 void ROMlib_carbon_font_sync_reset(void)
 {
+    font_object_reset();
     while (fns_profiles) {
         fns_profile* profile = fns_profiles;
         fns_profiles = profile->next;
@@ -343,6 +385,105 @@ static bool fns_open_names(const carbon_font_resource* font, fns_name_table* nam
         return false;
     *names = (fns_name_table){table + 6, table + strings, count, length - strings};
     return true;
+}
+
+static bool font_object_names(uint32_t object, fns_name_table* names)
+{
+    carbon_font_resource resource;
+    return font_object_resource(object, &resource) && fns_open_names(&resource, names);
+}
+
+static const Byte* font_object_name_bytes(const fns_name_table* names, const Byte* record, uint32_t* length)
+{
+    *length = font_read16(record + 8);
+    const uint32_t offset = font_read16(record + 10);
+    if (offset > names->string_bytes || *length > names->string_bytes - offset)
+        return NULL;
+    return names->strings + offset;
+}
+
+static bool font_object_name_field(const Byte* record, unsigned offset, int16_t requested, uint16_t mask)
+{
+    return requested == -1 || (font_read16(record + offset) & mask) == ((uint16_t)requested & mask);
+}
+
+static bool font_object_name_matches(const Byte* record, const uint32_t* criteria, uint16_t language_mask)
+{
+    return font_object_name_field(record, 6, criteria[0], UINT16_MAX) &&
+           font_object_name_field(record, 0, criteria[1], UINT16_MAX) &&
+           font_object_name_field(record, 2, criteria[2], UINT16_MAX) &&
+           font_object_name_field(record, 4, criteria[3], language_mask);
+}
+
+static int carbon_FOGetName(ROMlib_carbon_ppc_frame* call)
+{
+    if (!font_is_native(call->words[0]))
+        return font_object_reference(call, "FOGetName", 0);
+    fns_name_table names;
+    const uint32_t index = call->words[1];
+    if (!index || !font_object_names(call->words[0], &names) || index > names.count)
+        return font_result(call, 0);
+
+    const Byte* record = names.records + (index - 1) * 12;
+    uint32_t length;
+    const Byte* bytes = font_object_name_bytes(&names, record, &length);
+    void* destination = font_output(call->words[6], length);
+    if (!bytes || (call->words[6] && length && !destination))
+        return font_result(call, 0);
+
+    const unsigned positions[] = {6, 0, 2, 4};
+    for (unsigned i = 0; i < sizeof positions / sizeof positions[0]; ++i)
+        font_store32(font_output(call->words[2 + i], 4), font_read16(record + positions[i]));
+    if (destination && length)
+        memmove(destination, bytes, length);
+    return font_result(call, length);
+}
+
+static int carbon_FOFindName(ROMlib_carbon_ppc_frame* call)
+{
+    if (!font_is_native(call->words[0]))
+        return font_object_reference(call, "FOFindName", 0);
+    fns_name_table names;
+    if (!font_object_names(call->words[0], &names))
+        return font_result(call, 0);
+
+    for (uint32_t index = 0; index < names.count; ++index) {
+        const Byte* record = names.records + index * 12;
+        if (!font_object_name_matches(record, call->words + 1, UINT16_MAX))
+            continue;
+        uint32_t length;
+        const Byte* bytes = font_object_name_bytes(&names, record, &length);
+        void* destination = font_output(call->words[5], length);
+        if (!bytes || (call->words[5] && length && !destination))
+            return font_result(call, 0);
+        font_store32(font_output(call->words[6], 4), index + 1);
+        if (destination && length)
+            memmove(destination, bytes, length);
+        return font_result(call, length);
+    }
+    return font_result(call, 0);
+}
+
+static int carbon_FOMatchName(ROMlib_carbon_ppc_frame* call)
+{
+    if (!font_is_native(call->words[0]))
+        return font_object_reference(call, "FOMatchName", 0);
+    const uint32_t requested_length = call->words[5];
+    const Byte* requested = font_output(call->words[6], requested_length);
+    fns_name_table names;
+    if ((requested_length && !requested) || !font_object_names(call->words[0], &names))
+        return font_result(call, 0);
+
+    for (uint32_t index = 0; index < names.count; ++index) {
+        const Byte* record = names.records + index * 12;
+        if (!font_object_name_matches(record, call->words + 1, 0xff))
+            continue;
+        uint32_t length;
+        const Byte* bytes = font_object_name_bytes(&names, record, &length);
+        if (bytes && length == requested_length && (!length || !memcmp(bytes, requested, length)))
+            return font_result(call, index + 1);
+    }
+    return font_result(call, 0);
 }
 
 static bool fns_reference_names(const fns_reference* ref, fns_name_table* names)
