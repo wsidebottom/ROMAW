@@ -226,13 +226,14 @@ build_targets=(ROMAW.exe generated/ROMAW.rsrc)
 if [[ ${1:-} == --libraries ]]; then
   build_targets=("${module_targets[@]}" classic-ui/libromaw-classic-ui.a images/libromaw-images.a finder-metadata/libromaw-finder-metadata.a)
 fi
+# Resolve GCC quad comparisons before scanning Rust compiler-builtins in StuffIt.
 BUILD_CC="$build_cc" BUILD_CFLAGS='-fno-pie -no-pie' \
   make -j"${JOBS:-1}" "${build_targets[@]}" \
   "${cmake_options[@]}" \
   OBJCLD="$cxx -static-libgcc -static-libstdc++" \
   CCLD="$cxx -static-libgcc -static-libstdc++" \
   EXTRA_ROMAW_DEPENDENCIES="$prefix/lib/libsyn68k.a $ppc_obj/libsynppc-romaw.a $ppc_obj/libsynppc.a $carbon_library $finder_dependencies" \
-  LIBS="$ppc_obj/libsynppc-romaw.a $carbon_library $ppc_obj/libsynppc.a $finder_libs -lsyn68k -lSDL -lgdi32 -luser32 -lwinmm -ldxguid -lcomdlg32 -lshell32 -lole32 -lwindowscodecs -lmscms -luuid -lwinpthread -Wl,-Bstatic -lquadmath -Wl,-Bdynamic -lm"
+  LIBS="$ppc_obj/libsynppc-romaw.a $carbon_library $ppc_obj/libsynppc.a -Wl,-Bstatic -lquadmath -lgcc -Wl,-Bdynamic $finder_libs -lsyn68k -lSDL -lgdi32 -luser32 -lwinmm -ldxguid -lcomdlg32 -lshell32 -lole32 -lwindowscodecs -lmscms -luuid -lwinpthread -lm"
 
 archive_stage=${ROMAW_LIBRARY_STAGE_DIR:-$stage/libraries/x64}
 if [[ $mode == optimized && -z ${ROMAW_LIBRARY_STAGE_DIR:-} ]]; then
