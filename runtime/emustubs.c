@@ -92,6 +92,7 @@
 #include "rsys/emustubs.h"
 #include "rsys/gestalt.h"
 #include "rsys/toolevent.h"
+#include "rsys/wind.h"
 #include "rsys/romaw.h"
 #include "rsys/mixed_mode.h"
 #include "rsys/cfm.h"
@@ -2098,6 +2099,39 @@ STUB(DialogDispatch)
         WRITEUW(EM_A7, 0);
         WRITEUB(EM_A7, cancel);
         return retaddr;
+    }
+    const uint16 selector = EM_D0 & 0xffff;
+    if (selector == 0x0201 || selector == 0x0402) {
+        // EventsLib queries the current modal state. MacDialogsLib can query a specific dialog.
+        const syn68k_addr_t return_address = POPADDR();
+        const uint32 state = POPUL();
+        DialogPtr dialog = NULL;
+        if (selector == 0x0402)
+            dialog = SYN68K_TO_US_CHECK0(POPUL());
+        const bool valid_state = state && syn68k_memory_span(state, sizeof(INTEGER));
+        const bool valid_dialog = selector == 0x0201 || (dialog && ROMlib_valid_window(dialog));
+        if (valid_state)
+            WRITEUW(state, valid_dialog && ROMlib_dialog_modal_active(dialog) ? 1 : 0);
+        WRITEUW(EM_A7, valid_state && valid_dialog ? noErr : paramErr);
+        return return_address;
+    }
+    if ((EM_D0 & 0xffff) == 0x110c) {
+        const syn68k_addr_t return_address = POPADDR();
+        const uint32 flags = POPUL();
+        const Handle items = SYN68K_TO_US_CHECK0(POPUL());
+        const LONGINT refcon = POPUL();
+        const BOOLEAN go_away = POPUW() >> 8;
+        const uint32 behind_address = POPUL();
+        const WindowPtr behind = behind_address == UINT32_MAX ? (WindowPtr)-1 : SYN68K_TO_US_CHECK0(behind_address);
+        const INTEGER proc_id = POPUW();
+        const BOOLEAN visible = POPUW() >> 8;
+        const StringPtr title = SYN68K_TO_US_CHECK0(POPUL());
+        Rect* bounds = SYN68K_TO_US_CHECK0(POPUL());
+        const Ptr storage = SYN68K_TO_US_CHECK0(POPUL());
+        DialogPtr dialog = ROMlib_new_features_dialog(storage, bounds, title, visible, proc_id, behind, go_away,
+                                                      refcon, items, flags);
+        WRITEUL(EM_A7, US_TO_SYN68K_CHECK0(dialog));
+        return return_address;
     }
     return do_selector_block(dialog_dispatch_block, EM_D0 & 0xFFFF, DialogDispatch);
 }

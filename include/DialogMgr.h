@@ -166,6 +166,18 @@ extern int32 ROMlib_GetModalDialogEventMask(DialogPtr dialog, uint16* mask);
 extern int32 ROMlib_SetDialogTimeout(DialogPtr dialog, INTEGER item, uint32 duration);
 extern int32 ROMlib_GetDialogTimeout(DialogPtr dialog, INTEGER* item, uint32* duration, uint32* remaining);
 
+enum {
+    ROMLIB_DIALOG_THEME_BACKGROUND = 1,
+    ROMLIB_DIALOG_CONTROL_HIERARCHY = 2,
+    ROMLIB_DIALOG_MOVABLE_MODAL = 4,
+    ROMLIB_DIALOG_THEME_CONTROLS = 8,
+    ROMLIB_DIALOG_FEATURE_MASK = 15
+};
+
+extern DialogPtr ROMlib_new_features_dialog(Ptr storage, Rect* bounds, StringPtr title, BOOLEAN visible,
+                                           INTEGER proc_id, WindowPtr behind, BOOLEAN go_away, LONGINT refcon,
+                                           Handle items, uint32 flags);
+extern BOOLEAN ROMlib_dialog_modal_active(DialogPtr dialog);
 extern void ROMlib_run_internal_modal_dialog(DialogPtr dialog, ProcPtr fp, INTEGER* item);
 extern pascal trap void C_ModalDialog(ProcPtr fp, INTEGER* item);
 extern pascal trap BOOLEAN C_IsDialogEvent(EventRecord* evt);

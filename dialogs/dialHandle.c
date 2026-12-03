@@ -5,7 +5,7 @@
 
   Classes:   None.
 
-  Functions: ROMlib_run_internal_modal_dialog, ROMlib_SetModalDialogEventMask, ROMlib_GetModalDialogEventMask, ROMlib_SetDialogTimeout,
+  Functions: ROMlib_run_internal_modal_dialog, ROMlib_dialog_modal_active, ROMlib_SetModalDialogEventMask, ROMlib_GetModalDialogEventMask, ROMlib_SetDialogTimeout,
              ROMlib_GetDialogTimeout, BEEPER, DlgCopy, DlgCut, DlgDelete, DlgPaste, ROMlib_drawiptext,
              dialog_draw_item, get_item_style_info.
 
@@ -252,6 +252,13 @@ static boolean_t dialog_timeout_filter(ROMlib_window_metadata* metadata, const E
     return TRUE;
 }
 
+static DialogPtr active_modal_dialog;
+
+BOOLEAN ROMlib_dialog_modal_active(DialogPtr dialog)
+{
+    return active_modal_dialog && (!dialog || active_modal_dialog == dialog);
+}
+
 static void modal_dialog(DialogPeek dp, ProcPtr fp, INTEGER* item, BOOLEAN internal)
 {
     /*
@@ -272,6 +279,8 @@ static void modal_dialog(DialogPeek dp, ProcPtr fp, INTEGER* item, BOOLEAN inter
         if (!dp || (dp->window.windowKind != CWC(dialogKind) && CW(dp->window.windowKind) >= 0))
             *item = CWC(-1);
         else {
+            const DialogPtr previous_modal_dialog = active_modal_dialog;
+            active_modal_dialog = (DialogPtr)dp;
             idle = (Cx(dp->editField) == -1) ? 0 : PPR(dp->textH);
             if (fp)
                 fp2 = fp;
@@ -312,13 +321,22 @@ static void modal_dialog(DialogPeek dp, ProcPtr fp, INTEGER* item, BOOLEAN inter
                     break;
                 }
                 else if (mousedown_p && mousedown_where != inMenuBar &&
-                         !(mousedown_where == inContent && temp_wp == (WindowPtr)dp))
-                    BEEP(1);
+                         !(mousedown_where == inContent && temp_wp == (WindowPtr)dp)) {
+                    const AuxWinHandle aux = HIDDEN_NATIVE(*lookup_aux_win((WindowPtr)dp));
+                    if (mousedown_where == inDrag && temp_wp == (WindowPtr)dp && aux &&
+                        (Hx(aux, awFlags) & ROMlib_movable_modal_dialog)) {
+                        Rect drag = GD_RECT(MR(MainDevice));
+                        DragWindow((WindowPtr)dp, whereunswapped, &drag);
+                    }
+                    else
+                        BEEP(1);
+                }
                 else {
                     if (IsDialogEvent(&evt) && DialogSelect(&evt, &ndp, item))
                         done = TRUE;
                 }
             }
+            active_modal_dialog = previous_modal_dialog;
         }
     });
 }

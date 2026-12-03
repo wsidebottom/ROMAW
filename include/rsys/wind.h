@@ -69,6 +69,7 @@ extern LONGINT ROMlib_windcall(WindowPtr wind, INTEGER mess, intptr_t param);
 #define ROMlib_appearance_dialog_frame 2
 #define ROMlib_theme_window_background 4
 #define ROMlib_pending_grow_icon 8
+#define ROMlib_movable_modal_dialog 16
 
 extern void ROMlib_refresh_grow_icons(void);
 extern void ROMlib_offset_update_vis(GrafPtr port, INTEGER dh, INTEGER dv);

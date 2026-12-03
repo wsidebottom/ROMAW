@@ -5,7 +5,7 @@
 
   Classes:   None.
 
-  Functions: ROMlib_get_new_dialog, dialog_compute_rect, dialog_create_item
+  Functions: ROMlib_get_new_dialog, ROMlib_new_features_dialog, dialog_compute_rect, dialog_create_item
 
   Origin:    Existing repository source in executor/src/dialogs; original attribution and provenance comments are
              preserved below.
@@ -273,6 +273,45 @@ P9(PUBLIC pascal trap, DialogPtr, NewDialog, Ptr, storage, /* IMI-412 */
     return ROMlib_new_dialog_common((DialogPtr)storage,
                                     /* not color */ FALSE, NULL, NULL, bounds, title, visible_p, proc_id, behind,
                                     wind_close_flag, ref_con, items);
+}
+
+DialogPtr ROMlib_new_features_dialog(Ptr storage, Rect* bounds, StringPtr title, BOOLEAN visible,
+                                      INTEGER proc_id, WindowPtr behind, BOOLEAN go_away, LONGINT refcon,
+                                      Handle items, uint32 flags)
+{
+    if (!bounds || (flags & ~ROMLIB_DIALOG_FEATURE_MASK))
+        return NULL;
+    DialogPtr dialog = C_NewCDialog(storage, bounds, title, FALSE, proc_id, behind, go_away, refcon, items);
+    if (!dialog)
+        return NULL;
+    if (flags & ROMLIB_DIALOG_CONTROL_HIERARCHY) {
+        HIDDEN_ControlHandle root;
+        OSErr status = ROMlib_create_root_control(dialog, &root);
+        if (!status) {
+            const ControlHandle parent = HIDDEN_NATIVE(root);
+            for (ControlHandle child = WINDOW_CONTROL_LIST(dialog); child && !status; child = CTL_NEXT_CONTROL(child))
+                if (child != parent)
+                    status = ROMlib_embed_control(child, parent);
+        }
+        if (status) {
+            C_DisposDialog(dialog);
+            return NULL;
+        }
+    }
+    if (flags & ROMLIB_DIALOG_MOVABLE_MODAL) {
+        const AuxWinHandle aux = HIDDEN_NATIVE(*lookup_aux_win(dialog));
+        if (aux)
+            HxX(aux, awFlags) = CL(CL(HxX(aux, awFlags)) | ROMlib_movable_modal_dialog);
+    }
+    static const RGBColor panel = {CWC(0xeeee), CWC(0xeeee), CWC(0xeeee)};
+    if (flags & ROMLIB_DIALOG_THEME_BACKGROUND)
+        THEPORT_SAVE_EXCURSION((GrafPtr)dialog, {
+            RGBBackColor(&panel);
+        });
+    // DITL stock controls already use the native themed control definitions.
+    if (visible)
+        ShowWindow(dialog);
+    return dialog;
 }
 
 void dialog_compute_rect(Rect* dialog_rect, Rect* dst_rect, int position)
