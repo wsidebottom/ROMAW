@@ -5,7 +5,8 @@
 
   Classes:   None.
 
-  Functions: ROMlib_run_internal_modal_dialog, ROMlib_dialog_modal_active, ROMlib_SetModalDialogEventMask, ROMlib_GetModalDialogEventMask, ROMlib_SetDialogTimeout,
+  Functions: ROMlib_run_internal_modal_dialog, ROMlib_dialog_modal_active, ROMlib_suspend_modal_dialog,
+             ROMlib_restore_modal_dialog, ROMlib_SetModalDialogEventMask, ROMlib_GetModalDialogEventMask, ROMlib_SetDialogTimeout,
              ROMlib_GetDialogTimeout, BEEPER, DlgCopy, DlgCut, DlgDelete, DlgPaste, ROMlib_drawiptext,
              dialog_draw_item, get_item_style_info.
 
@@ -257,6 +258,19 @@ static DialogPtr active_modal_dialog;
 BOOLEAN ROMlib_dialog_modal_active(DialogPtr dialog)
 {
     return active_modal_dialog && (!dialog || active_modal_dialog == dialog);
+}
+
+DialogPtr ROMlib_suspend_modal_dialog(void)
+{
+    DialogPtr previous = active_modal_dialog;
+    active_modal_dialog = NULL;
+    return previous;
+}
+
+void ROMlib_restore_modal_dialog(DialogPtr dialog)
+{
+    if (dialog && ROMlib_valid_window(dialog))
+        active_modal_dialog = dialog;
 }
 
 static void modal_dialog(DialogPeek dp, ProcPtr fp, INTEGER* item, BOOLEAN internal)

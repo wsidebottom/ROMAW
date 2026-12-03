@@ -2101,6 +2101,17 @@ STUB(DialogDispatch)
         return retaddr;
     }
     const uint16 selector = EM_D0 & 0xffff;
+    if (selector == 0x00ff) {
+        // MenusLib suspends dialog modality while changing menu-bar highlighting.
+        const syn68k_addr_t return_address = POPADDR();
+        WRITEUL(EM_A7, US_TO_SYN68K_CHECK0(ROMlib_suspend_modal_dialog()));
+        return return_address;
+    }
+    if (selector == 0x02fe) {
+        const syn68k_addr_t return_address = POPADDR();
+        ROMlib_restore_modal_dialog(SYN68K_TO_US_CHECK0(POPUL()));
+        return return_address;
+    }
     if (selector == 0x0201 || selector == 0x0402) {
         // EventsLib queries the current modal state. MacDialogsLib can query a specific dialog.
         const syn68k_addr_t return_address = POPADDR();

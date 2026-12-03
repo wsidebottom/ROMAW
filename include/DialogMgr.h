@@ -178,6 +178,8 @@ extern DialogPtr ROMlib_new_features_dialog(Ptr storage, Rect* bounds, StringPtr
                                            INTEGER proc_id, WindowPtr behind, BOOLEAN go_away, LONGINT refcon,
                                            Handle items, uint32 flags);
 extern BOOLEAN ROMlib_dialog_modal_active(DialogPtr dialog);
+extern DialogPtr ROMlib_suspend_modal_dialog(void);
+extern void ROMlib_restore_modal_dialog(DialogPtr dialog);
 extern void ROMlib_run_internal_modal_dialog(DialogPtr dialog, ProcPtr fp, INTEGER* item);
 extern pascal trap void C_ModalDialog(ProcPtr fp, INTEGER* item);
 extern pascal trap BOOLEAN C_IsDialogEvent(EventRecord* evt);
