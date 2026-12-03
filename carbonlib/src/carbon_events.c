@@ -1566,7 +1566,7 @@ static int tracking_set_port(const ROMlib_carbon_reference* ref, uint32_t port, 
         return 1;
     _Alignas(8) uint32_t saved;
     const uint32_t output = US_TO_SYN68K(&saved);
-    if (!cfp_private(ref, 0xb12f0, &output, 1, NULL) || !cfp_private(ref, 0xb12d8, &port, 1, NULL))
+    if (!cfp_get_port(ref, output) || !cfp_set_port(ref, port))
         return 0;
     *previous = CL(saved);
     return 1;
@@ -1575,7 +1575,7 @@ static int tracking_set_port(const ROMlib_carbon_reference* ref, uint32_t port, 
 static int tracking_finish(const ROMlib_carbon_reference* ref, uint32_t port, uint32_t previous,
                            ROMlib_carbon_ppc_frame* call, int ok, uint32_t status)
 {
-    if (port && port != UINT32_MAX && !cfp_private(ref, 0xb12d8, &previous, 1, NULL))
+    if (port && port != UINT32_MAX && !cfp_set_port(ref, previous))
         return 0;
     return ok && result_word(call, status);
 }

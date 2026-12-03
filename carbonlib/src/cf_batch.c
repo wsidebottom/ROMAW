@@ -6,8 +6,8 @@
 
   Classes:   None.
 
-  Functions: cfp_call, cfp_callback, cfp_clear, cfp_collection, cfp_failure, cfp_get, cfp_handle_data, cfp_move, cfp_private, cfp_read, cfp_reference,
-             cfp_toc, cfp_write
+  Functions: cfp_call, cfp_callback, cfp_clear, cfp_collection, cfp_failure, cfp_get, cfp_get_port, cfp_handle_data, cfp_move, cfp_private, cfp_read, cfp_reference,
+             cfp_set_port, cfp_toc, cfp_write
 
   Origin:    Existing repository source in packages/carbonlib/src; original attribution and provenance comments are
              preserved below.
@@ -19,6 +19,7 @@
    These helpers never fabricate classes, allocator contexts or cached globals. */
 #include "cf_batch.h"
 #include "rsys/mman_private.h"
+#include "rsys/stubify.h"
 
 int cfp_reference(const char* name, uint32 offset, const uint32* arguments, unsigned count,
                   ROMlib_carbon_reference* reference, uint32* result)
@@ -65,6 +66,33 @@ int cfp_collection(const ROMlib_carbon_reference* reference, uint32 offset,
         return 0;
     if (result)
         *result = entry.words[0];
+    return 1;
+}
+
+int cfp_get_port(const ROMlib_carbon_reference* reference, uint32 output)
+{
+    enum { get_port_vector = 0x0fd0, get_port_slot = (get_port_vector - 0xe00) / 4 };
+    uint32 procedure;
+    if (!cfp_get(get_port_vector, &procedure))
+        return 0;
+    if (procedure != (uint32)(uintptr_t)toolstuff[get_port_slot].orig)
+        return cfp_private(reference, 0xb12f0, &output, 1, NULL);
+    HIDDEN_GrafPtr* port = ROMlib_carbon_guest_memory(output, sizeof *port, 1);
+    if (!port)
+        return 0;
+    C_GetPort(port);
+    return 1;
+}
+
+int cfp_set_port(const ROMlib_carbon_reference* reference, uint32 address)
+{
+    enum { set_port_vector = 0x0fcc, set_port_slot = (set_port_vector - 0xe00) / 4 };
+    uint32 procedure;
+    if (!cfp_get(set_port_vector, &procedure))
+        return 0;
+    if (procedure != (uint32)(uintptr_t)toolstuff[set_port_slot].orig)
+        return cfp_private(reference, 0xb12d8, &address, 1, NULL);
+    C_SetPort(SYN68K_TO_US_CHECK0(address));
     return 1;
 }
 

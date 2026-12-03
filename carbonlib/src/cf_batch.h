@@ -32,6 +32,8 @@ int cfp_private(const ROMlib_carbon_reference* reference, uint32 offset, const u
 int cfp_collection(const ROMlib_carbon_reference* reference, uint32 offset,
                    enum carbon_collection_operation operation, const uint32* arguments, unsigned count,
                    uint32* result);
+int cfp_get_port(const ROMlib_carbon_reference* reference, uint32 output);
+int cfp_set_port(const ROMlib_carbon_reference* reference, uint32 address);
 uint32 cfp_read(uint32 address);
 void* cfp_handle_data(uint32 handle, uint32* extent, int write_access);
 int cfp_get(uint32 address, uint32* value);

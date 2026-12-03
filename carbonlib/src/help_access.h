@@ -91,15 +91,17 @@ static int help_callback(const ROMlib_carbon_reference* ref, enum help_owner own
            help_result(call, (int32_t)status == help_absent ? noErr : status);
 }
 
-static int help_release_content(const ROMlib_carbon_reference* ref, uint32_t content)
+static int help_release_content(uint32_t content)
 {
     for (unsigned offset = 0xe; offset <= 0x112; offset += 0x104) {
         uint32_t type, value;
         if (!cfp_get(content + offset, &type))
             return 0;
-        if (type == TICK("cfst") &&
-            (!cfp_get(content + offset + 4, &value) || (value && !cfp_private(ref, 0xb6330, &value, 1, NULL))))
-            return 0;
+        if (type == TICK("cfst")) {
+            if (!cfp_get(content + offset + 4, &value))
+                return 0;
+            ROMlib_carbon_cf_release(SYN68K_TO_US_CHECK0(value));
+        }
     }
     return 1;
 }
@@ -148,7 +150,7 @@ static int help_content_property(const ROMlib_carbon_reference* ref, enum help_o
             return 0;
         if ((int32_t)status == help_absent)
             status = noErr;
-        return (status || !had_content || help_release_content(ref, previous)) && help_result(call, status);
+        return (status || !had_content || help_release_content(previous)) && help_result(call, status);
     }
     uint32_t payload;
     if (!ROMlib_carbon_guest_memory(argument, sizeof copy, 0) ||
@@ -157,8 +159,8 @@ static int help_content_property(const ROMlib_carbon_reference* ref, enum help_o
     if (!help_property(ref, owner, help_write, object, item, tag, sizeof copy, payload, &status))
         return 0;
     if (status)
-        return (payload == argument || help_release_content(ref, payload)) && help_result(call, status);
-    if (had_content && !help_release_content(ref, previous))
+        return (payload == argument || help_release_content(payload)) && help_result(call, status);
+    if (had_content && !help_release_content(previous))
         return 0;
     return (owner == help_menu_item || help_cleanup_handler(ref, owner, object)) &&
            help_property(ref, owner, help_mark, object, item, tag, 0, 0, &status) && help_result(call, status);
@@ -169,14 +171,14 @@ static int help_control_rect(const ROMlib_carbon_reference* ref, uint32_t contro
     _Alignas(4) uint32_t port = 0;
     _Alignas(8) Rect bounds;
     uint32_t owner;
-    if (!cfp_private(ref, 0xb12f0, (const uint32_t[]){US_TO_SYN68K(&port)}, 1, NULL) ||
+    if (!cfp_get_port(ref, US_TO_SYN68K(&port)) ||
         !cfp_private(ref, 0xb1bc0, &control, 1, &owner) || !cfp_private(ref, 0xb2e80, &owner, 1, NULL))
         return 0;
     const uint32_t rect = US_TO_SYN68K(&bounds);
     const int read = cfp_private(ref, 0xb1ba8, (const uint32_t[]){control, rect}, 2, NULL) &&
                      cfp_private(ref, 0xb1650, &rect, 1, NULL) &&
                      cfp_private(ref, 0xb1650, (const uint32_t[]){rect + 4}, 1, NULL);
-    return cfp_private(ref, 0xb12d8, (const uint32_t[]){CL(port)}, 1, NULL) && read &&
+    return cfp_set_port(ref, CL(port)) && read &&
            cfp_move(output, rect, sizeof bounds);
 }
 

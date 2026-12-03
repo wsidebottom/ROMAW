@@ -447,7 +447,7 @@ int ROMlib_carbon_remove_dialog_items(ROMlib_carbon_ppc_frame* call)
             return ROMlib_carbon_report_failure("Missing Carbon dialog item lifecycle workers");
         _Alignas(4) uint32_t saved_port = 0;
         const uint32_t port_output = US_TO_SYN68K(&saved_port);
-        if (!cfp_private(&ref, 0xb12f0, &port_output, 1, NULL) || !cfp_private(&ref, 0xb12d8, &window, 1, NULL))
+        if (!cfp_get_port(&ref, port_output) || !cfp_set_port(&ref, window))
             return 0;
         previous_port = CL(saved_port);
     }
@@ -487,7 +487,7 @@ int ROMlib_carbon_remove_dialog_items(ROMlib_carbon_ppc_frame* call)
         dialog->editField = CW(edit - count);
     if (replace_edit && !cfp_private(&ref, 0x578b0, (const uint32_t[]){window, 0}, 2, NULL))
         return 0;
-    if ((dispose || replace_edit) && !cfp_private(&ref, 0xb12d8, &previous_port, 1, NULL))
+    if ((dispose || replace_edit) && !cfp_set_port(&ref, previous_port))
         return 0;
     call->words[0] = noErr;
     return 1;

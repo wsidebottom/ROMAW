@@ -3722,11 +3722,8 @@ static int window_title(const ROMlib_carbon_reference* ref, enum carbon_property
     const uint32_t previous = present ? CL(record[field]) : 0;
     uint32_t string = 0;
     if (get) {
-        if (previous) {
-            const uint32_t copy[] = {0, previous};
-            if (!cfp_private(ref, 0xb6690, copy, 2, &string))
-                return 0;
-        }
+        if (previous)
+            string = US_TO_SYN68K_CHECK0(ROMlib_carbon_cf_string_copy(0, SYN68K_TO_US(previous)));
         else if (!alternate) {
             _Alignas(256) Byte text[256] = {0};
             const uint32_t get_title[] = {window, US_TO_SYN68K(text)};
@@ -3741,9 +3738,9 @@ static int window_title(const ROMlib_carbon_reference* ref, enum carbon_property
     if (!present && !initialize_window_info(ref, window, record))
         return 0;
     if (argument) {
-        const uint32_t copy[] = {0, argument};
-        if (!cfp_private(ref, 0xb6690, copy, 2, &string))
-            return 0;
+        const void* original = ROMlib_carbon_try_guest_memory(argument, 1, 0);
+        if (original)
+            string = US_TO_SYN68K_CHECK0(ROMlib_carbon_cf_string_copy(0, original));
         if (!string)
             return window_result(call, window_title_conversion_error);
     }
@@ -3756,17 +3753,19 @@ static int window_title(const ROMlib_carbon_reference* ref, enum carbon_property
             void* object = converted ? ROMlib_carbon_guest_memory(string, 1, 0) : NULL;
             const uint32_t system_encoding = ROMlib_cfstring_system_encoding();
             if ((!object || !ROMlib_carbon_cf_string_pascal(object, text, sizeof text, system_encoding)) &&
-                !(allow_lossy && window_title_lossy_pascal(string, text, system_encoding)))
-                return cfp_private(ref, 0xb6330, &string, 1, NULL) && converted &&
-                       window_result(call, window_title_conversion_error);
+                !(allow_lossy && window_title_lossy_pascal(string, text, system_encoding))) {
+                ROMlib_carbon_cf_release(SYN68K_TO_US(string));
+                return converted && window_result(call, window_title_conversion_error);
+            }
         }
     }
     record[field] = CL(string);
     const int published = window_info_record(ref, property_set, window, record_address, &status);
-    if (!published || status)
-        return (!string || cfp_private(ref, 0xb6330, &string, 1, NULL)) && published && window_result(call, status);
-    if (previous && !cfp_private(ref, 0xb6330, &previous, 1, NULL))
-        return 0;
+    if (!published || status) {
+        ROMlib_carbon_cf_release(SYN68K_TO_US_CHECK0(string));
+        return published && window_result(call, status);
+    }
+    ROMlib_carbon_cf_release(SYN68K_TO_US_CHECK0(previous));
     if (!alternate) {
         ROMlib_carbon_ppc_frame title = {.words = {window, US_TO_SYN68K(text)}};
         uint32_t ignored;
@@ -5068,8 +5067,8 @@ static int window_collection_restore_title(const ROMlib_carbon_reference* ref, u
     const int applied = window_title(ref, property_title_set, false, &set, true);
     if (applied)
         *status = set.words[0];
-    const int released = cfp_private(ref, 0xb6330, &string, 1, NULL);
-    return applied && released;
+    ROMlib_carbon_cf_release(SYN68K_TO_US_CHECK0(string));
+    return applied;
 }
 
 int ROMlib_carbon_create_window_from_collection(ROMlib_carbon_ppc_frame* call)
@@ -6233,8 +6232,7 @@ static int window_attribute_backend(const ROMlib_carbon_reference* ref, uint32_t
 static int redraw_window_attributes(const ROMlib_carbon_reference* ref, uint32_t window)
 {
     _Alignas(8) uint32_t saved_port = 0;
-    const uint32_t save[] = {US_TO_SYN68K(&saved_port)};
-    if (!cfp_private(ref, 0xb12f0, save, 1, NULL))
+    if (!cfp_get_port(ref, US_TO_SYN68K(&saved_port)))
         return 0;
     uint32_t manager_port, clipping = 0, structure = 0;
     const uint32_t layout[] = {0, window, 0, 0, 1};
@@ -6247,7 +6245,7 @@ static int redraw_window_attributes(const ROMlib_carbon_reference* ref, uint32_t
                       cfp_private(ref, 0xb63c0, &window, 1, NULL) && cfp_private(ref, 0x1da28, layout, 5, NULL) &&
                       cfp_private(ref, 0xb6378, draw, 2, NULL);
     const uint32_t restore = CL(saved_port);
-    return cfp_private(ref, 0xb12d8, &restore, 1, NULL) && drawn;
+    return cfp_set_port(ref, restore) && drawn;
 }
 
 static int change_window_wdef(const ROMlib_carbon_reference* ref, uint32_t window, uint32_t window_class,
@@ -6416,7 +6414,8 @@ int ROMlib_carbon_window_unicode_title(enum carbon_window_unicode_operation oper
         ROMlib_carbon_ppc_frame request = *call;
         request.words[1] = string;
         const int applied = window_title(&ref, property_title_set, false, &request, true);
-        return cfp_private(&ref, 0xb6330, &string, 1, NULL) && applied && window_result(call, request.words[0]);
+        ROMlib_carbon_cf_release(SYN68K_TO_US(string));
+        return applied && window_result(call, request.words[0]);
     }
 
     _Alignas(128) uint32_t record[17] = {0};
@@ -6461,8 +6460,11 @@ int ROMlib_carbon_clear_window_title(uint32_t window)
         return 1;
     const uint32_t previous = CL(record[window_title_field]);
     record[window_title_field] = 0;
-    return window_info_record(&ref, property_set, window, address, &status) &&
-           (status || cfp_private(&ref, 0xb6330, &previous, 1, NULL));
+    if (!window_info_record(&ref, property_set, window, address, &status))
+        return 0;
+    if (!status)
+        ROMlib_carbon_cf_release(SYN68K_TO_US(previous));
+    return 1;
 }
 
 static int window_sheet_parent(const ROMlib_carbon_reference* ref, ROMlib_carbon_ppc_frame* call)
