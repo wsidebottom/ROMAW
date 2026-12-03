@@ -71,6 +71,8 @@ typedef struct {
        physical_bus supplies RAM/device transfers and atomic PTE history.
        The checked instruction path owns MMU translation in this mode. */
     struct ROMlib_ppc_system750* system;
+    /* Classic Mac OS ExceptionKind returned when guest execution stops. */
+    uint32_t classic_exception;
     const struct ROMlib_ppc_physical_bus* physical_bus;
     /* Optional embedding extension for opcode 6 at trusted service stubs only.
        Return 1 to dispatch, 0 for architectural illegal instruction, or -1
@@ -177,6 +179,7 @@ uint32_t ROMlib_pef_term(ROMlib_pef_image*);
 /* Opcode 6, service 0, returns from the current emulated invocation.
    Nonzero services dispatch through the supplied callback and return via LR. */
 int ROMlib_ppc_format(ROMlib_ppc_registers*, ROMlib_ppc_memory_fn, void*, int, char*, size_t);
+int ROMlib_ppc_format_text(ROMlib_ppc_registers*, ROMlib_ppc_memory_fn, void*, uint32_t, unsigned, char**, size_t*);
 int ROMlib_ppc_vformat(ROMlib_ppc_registers*, ROMlib_ppc_memory_fn, void*, char*, size_t);
 int ROMlib_ppc_execute(ROMlib_ppc_registers*, ROMlib_ppc_environment*);
 /* Suspend the host stack on the same OS thread, preserving the invocation's

@@ -512,16 +512,22 @@ def write_fragment(
     types = b""
     refs = b""
     groups = {}
-    for resource_type, identifier, payload in resources:
-        groups.setdefault(resource_type, []).append((identifier, payload))
+    resource_names = bytearray()
+    for resource_type, identifier, payload, *optional_name in resources:
+        name_offset = 0xFFFF
+        if optional_name:
+            (resource_name,) = optional_name
+            name_offset = len(resource_names)
+            resource_names.extend(bytes([len(resource_name)]) + resource_name)
+        groups.setdefault(resource_type, []).append((identifier, payload, name_offset))
     for resource_type, entries in groups.items():
         types += resource_type + struct.pack(">HH", len(entries) - 1, 2 + 8 * len(groups) + len(refs))
-        for identifier, payload in entries:
-            refs += struct.pack(">hH", identifier, 0xFFFF) + len(resource_data).to_bytes(4, "big") + bytes(4)
+        for identifier, payload, name_offset in entries:
+            refs += struct.pack(">hH", identifier, name_offset) + len(resource_data).to_bytes(4, "big") + bytes(4)
             resource_data += struct.pack(">I", len(payload)) + payload
     type_list = struct.pack(">H", len(groups) - 1) + types + refs
-    resource_header = struct.pack(">4I", 256, 256 + len(resource_data), len(resource_data), 28 + len(type_list))
-    resource_map = resource_header + bytes(8) + struct.pack(">HH", 28, 28 + len(type_list)) + type_list
+    resource_header = struct.pack(">4I", 256, 256 + len(resource_data), len(resource_data), 28 + len(type_list) + len(resource_names))
+    resource_map = resource_header + bytes(8) + struct.pack(">HH", 28, 28 + len(type_list)) + type_list + resource_names
     fork = resource_header + bytes(240) + resource_data + resource_map
     finder = (b"APPL" if kind else b"shlb") + b"PPRB" + bytes(24)
     sidecar = struct.pack(">II16sH", 0x00051607, 0x00020000, bytes(16), 2)

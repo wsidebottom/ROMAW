@@ -37,6 +37,7 @@
 #include "rsys/prefs.h"
 #include "OSUtil.h"
 #include "internal.h"
+#include "rsys/ctl.h"
 #include "cf_batch.h"
 #include "cfx_internal.h"
 
@@ -6673,16 +6674,33 @@ static int dispatch_property(const char* name, uint32_t offset, enum carbon_prop
         return 0;
     if ((operation == property_title_get || operation == property_title_set) && window_property_layout(&ref, offset))
         return window_title(&ref, operation, argument, call, false);
-    if (!window_property_profile(&ref, offset, control))
+    if (!(control ? window_property_layout(&ref, offset) : window_property_profile(&ref, offset, 0)))
         return ROMlib_carbon_invoke_frame(ref.function, call);
+    bool native_control = false;
     if (control) {
-        /* CarbonLib switches to ControlsLib's own property collections when
-           its initialized backend flag is set. Keep both callers on that store. */
+        ControlHandle handle = call->words[0] ?
+            ROMlib_carbon_try_guest_memory(call->words[0], sizeof *handle, 0) : NULL;
+        native_control = ROMlib_live_control_aux(handle) != NULL;
+        /* Saved controls keep their original collection. Native controls may
+           be linked in a window before the saved process hash knows them. */
         const Byte* saved_controls = ROMlib_carbon_guest_memory(US_TO_SYN68K(ref.toc) + 0x6cd0, 1, 0);
         if (!saved_controls)
             return 0;
-        if (*saved_controls)
-            return ROMlib_carbon_invoke_frame(ref.function, call);
+        if (*saved_controls) {
+            ROMlib_carbon_reference saved;
+            if (ROMlib_carbon_probe_reference("ControlsLib", name, &saved)) {
+                uint32_t valid = 0;
+                ROMlib_carbon_reference validator;
+                if (native_control && ROMlib_carbon_probe_reference("ControlsLib", "IsValidControlHandle", &validator)) {
+                    ROMlib_carbon_ppc_frame query = *call;
+                    if (!ROMlib_carbon_invoke_frame(validator.function, &query))
+                        return 0;
+                    valid = query.words[0];
+                }
+                if (!native_control || valid)
+                    return ROMlib_carbon_invoke_frame(saved.function, call);
+            }
+        }
     }
     if (operation == property_button_get || operation == property_button_set)
         return window_button(&ref, operation, argument, call);
@@ -6706,8 +6724,8 @@ static int dispatch_property(const char* name, uint32_t offset, enum carbon_prop
     const uint32_t creator = argument ? window_system_creator : args[1];
     if (!argument && creator == window_system_creator)
         return window_result(call, window_reserved_property);
-    uint32_t valid, status;
-    if (!cfp_private(&ref, control ? 0xb1b30 : 0xb2c28, args, 1, &valid))
+    uint32_t valid = native_control, status;
+    if (!valid && !cfp_private(&ref, control ? 0xb1b30 : 0xb2c28, args, 1, &valid))
         return 0;
     if (!valid)
         return window_result(call, control ? control_invalid : window_invalid);

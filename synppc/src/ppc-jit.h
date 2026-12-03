@@ -50,6 +50,15 @@ bool romaw_ppc_native_system_step(powerpc_cpu*, uint32_t*, uint32_t);
 void romaw_ppc_system_kernel(powerpc_cpu*, uint32_t);
 int romaw_ppc_set_fpscr_rounding(uint32_t fpscr);
 void romaw_ppc_data_breakpoint(uint32_t address, unsigned size, bool write);
+inline bool romaw_ppc_trap_matches(unsigned options, uint32_t left, uint32_t right)
+{
+    return ((options & 16) && int32_t(left) < int32_t(right)) ||
+           ((options & 8) && int32_t(left) > int32_t(right)) ||
+           ((options & 4) && left == right) ||
+           ((options & 2) && left < right) ||
+           ((options & 1) && left > right);
+}
+
 enum class romaw_ppc_system_operation { other, invalid, trap, system_call, rfi, external };
 romaw_ppc_system_operation romaw_ppc_decode_system_operation(uint32_t opcode);
 bool romaw_ppc_750_excludes_instruction(uint32_t opcode, const char* mnemonic);

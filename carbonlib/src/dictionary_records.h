@@ -755,6 +755,86 @@ static int carbon_DCMIterateFoundRecord(ROMlib_carbon_ppc_frame* call)
     return font_result(call, status);
 }
 
+static OSErr dcm_iterate_fast_field(const dcm_record* record, uint32_t index, uint32_t capacity,
+                                   uint32_t destination, uint32_t* field_type, uint32_t* size)
+{
+    AEDesc field = {CLC(typeNull), {0}};
+    AEKeyword keyword;
+    OSErr status = C_AEGetNthDesc((AEDescList*)&record->data, index + 1, typeWildCard, &keyword, &field);
+    if (!status) {
+        Handle storage = MR(HIDDEN_RAW(field.dataHandle));
+        *size = storage ? GetHandleSize(storage) : 0;
+        *field_type = CL(keyword);
+        const size_t bytes = MIN(*size, capacity);
+        Byte* output = bytes ? font_output(destination, bytes) : NULL;
+        if (bytes && !output)
+            status = dcm_registry_param;
+        else if (bytes)
+            memcpy(output, STARH(storage), bytes);
+    }
+    C_AEDisposeDesc(&field);
+    return status;
+}
+
+static int carbon_DCMIterateFoundRecordFast(ROMlib_carbon_ppc_frame* call)
+{
+    dcm_record_iterator* iterator = *dcm_search_slot(call->words[0]);
+    if (!iterator)
+        return dcm_registry_saved(call, "DCMIterateFoundRecordFast", dcm_registry_param);
+    const dcm_record* record = iterator->cursor;
+    if (!record)
+        return font_result(call, dcm_iteration_complete);
+    uint32_t buffers_address, identity_address;
+    if (!ROMlib_carbon_frame_word(call, 8, &buffers_address) ||
+        !ROMlib_carbon_frame_word(call, 9, &identity_address))
+        return font_result(call, dcm_registry_param);
+
+    int32_t stored_count = 0;
+    if (CL(record->data.descriptorType) != typeNull) {
+        const OSErr status = C_AECountItems((AEDescList*)&record->data, &stored_count);
+        if (status)
+            return font_result(call, status);
+        stored_count = CL(stored_count);
+    }
+    const uint32_t count = MIN(call->words[4], (uint32_t)stored_count);
+    const uint32_t key_bytes = MIN(call->words[1], record->key_size);
+    const uint64_t array_bytes = (uint64_t)count * 4;
+    if (array_bytes > UINT32_MAX)
+        return font_result(call, dcm_registry_param);
+    Byte* key = key_bytes ? font_output(call->words[3], key_bytes) : NULL;
+    Byte* actual = call->words[2] ? font_output(call->words[2], 4) : NULL;
+    Byte* identity = identity_address ? font_output(identity_address, 4) : NULL;
+    const Byte* sizes = count && call->words[5] ? ROMlib_carbon_try_guest_memory(call->words[5], array_bytes, 0) : NULL;
+    const Byte* buffers = count && buffers_address ? ROMlib_carbon_try_guest_memory(buffers_address, array_bytes, 0) : NULL;
+    Byte* types = count && call->words[6] ? font_output(call->words[6], array_bytes) : NULL;
+    Byte* written = count && call->words[7] ? font_output(call->words[7], array_bytes) : NULL;
+    if ((key_bytes && !key) || (call->words[2] && !actual) || (identity_address && !identity) ||
+        (count && ((call->words[5] && !sizes) || (buffers_address && !buffers) ||
+                   (call->words[6] && !types) || (call->words[7] && !written))))
+        return font_result(call, dcm_registry_param);
+
+    for (uint32_t i = 0; i < count; ++i) {
+        const size_t offset = (size_t)i * 4;
+        uint32_t type, size;
+        const OSErr status = dcm_iterate_fast_field(record, i, sizes && buffers ? font_read32(sizes + offset) : 0,
+                                                  buffers ? font_read32(buffers + offset) : 0, &type, &size);
+        if (status)
+            return font_result(call, status);
+        if (types)
+            font_store32(types + offset, type);
+        if (written)
+            font_store32(written + offset, size);
+    }
+    if (key_bytes)
+        memcpy(key, record->key, key_bytes);
+    if (actual)
+        font_store32(actual, record->key_size);
+    if (identity)
+        font_store32(identity, record->id);
+    iterator->cursor = record->next;
+    return font_result(call, noErr);
+}
+
 static int carbon_DCMDisposeRecordIterator(ROMlib_carbon_ppc_frame* call)
 {
     dcm_record_iterator** link = dcm_search_slot(call->words[0]);

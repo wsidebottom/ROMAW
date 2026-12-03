@@ -163,6 +163,18 @@ static int keychain_find_password(ROMlib_carbon_ppc_frame* call, const char* nam
                 continue;
             OSErr status = noErr;
             const uint32_t length = font_read32(record + 8);
+            if (address && length && capacity >= length) {
+                const uint32_t token = store->token;
+                const uint32_t offset = record - store->payload;
+                const uint64_t revision = store->revision;
+                status = keychain_authorize_data(token);
+                if (status)
+                    return font_result(call, status);
+                store = keychain_find_store(token);
+                if (!store || !store->payload || store->revision != revision)
+                    return font_result(call, keychain_invalid_item);
+                record = store->payload + offset;
+            }
             if (address || actual)
                 status = keychain_copy_value(record + 16, length, capacity, address, actual);
             if (!status && output)

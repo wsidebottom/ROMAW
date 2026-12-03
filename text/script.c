@@ -746,17 +746,24 @@ P4(PUBLIC pascal trap, FormatStatus, StringToExtended, Str255, string, NumFormat
     return retval;
 }
 
+static const Byte two_digit_format[46] = {
+    0x2e, 0, 0, 3, 0, 0, 0, 0, 0, 3, 0, 3, 0, 3, 0, 2,
+    0,    0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0,
+    [44] = 2, [45] = 6,
+};
+
 Boolean ROMlib_script_two_digit_format(const NumFormatStringRec* formatp)
 {
-    /* Classic Date & Time supplies a compiled two-digit decimal format.
-       Ignore the three private longwords between its header and terminator. */
-    static const Byte two_digits[] = {
-        0x2e, 0, 0, 3, 0, 0, 0, 0, 0, 3, 0, 3, 0, 3, 0, 2,
-        0,    0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0,
-    };
+    /* Classic Date & Time supplies this compiled decimal format. The
+       three private longwords between its header and terminator vary. */
     const Byte* format = (const Byte*)formatp;
-    return script_span(format, 46) && !memcmp(format, two_digits, sizeof two_digits) && format[44] == 2 &&
-           format[45] == 6;
+    return script_span(format, sizeof two_digit_format) && !memcmp(format, two_digit_format, 32) &&
+           format[44] == two_digit_format[44] && format[45] == two_digit_format[45];
+}
+
+void ROMlib_script_store_two_digit_format(NumFormatStringRec* format)
+{
+    memcpy(format, two_digit_format, sizeof two_digit_format);
 }
 
 

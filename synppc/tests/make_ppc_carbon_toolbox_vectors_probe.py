@@ -31,6 +31,7 @@
 # ===================================================================+
 
 import argparse
+import base64
 import hashlib
 import json
 import plistlib
@@ -292,6 +293,10 @@ APPEARANCE_STATE_APIS = (
     "GetTheme",
     "SetTheme",
     "GetScenario",
+    "GetUserScenarioFileName",
+    "NewFeaturesDialog",
+    "SaveUserScenario",
+    "DeleteUserScenario",
     "SetScenario",
     "GetThemeTextColor",
     "SetThemeTextColorForWindow",
@@ -1239,6 +1244,20 @@ def math_scalars(probe, entries):
         for name, operands, result in (
             ("__inf", (), (0x7FF0000000000000,)),
             ("fabs", (0x8000000000000000,), (0,)),
+            ("nextafterl", (0x3FF0000000000000, 0, 0x4000000000000000, 0), (0x3FF0000000000000, 0x3960000000000000)),
+            ("nextafterl", (0x3FF0000000000000, 0, 0, 0), (0x3FF0000000000000, 0xB950000000000000)),
+            ("nextafterl", (0, 0, 0xBFF0000000000000, 0), (0x8000000000000001, 0)),
+            ("nextafterl", (0x8000000000000001, 0, 0, 0), (0x8000000000000000, 0)),
+            (
+                "nextafterl",
+                (0x7FF0000000000000, 0, 0, 0),
+                (0x7FEFFFFFFFFFFFFF, 0x7C8FFFFFFFFFFFFE),
+            ),
+            (
+                "nextafterl",
+                (0x7FEFFFFFFFFFFFFF, 0x7C8FFFFFFFFFFFFE, 0x7FF0000000000000, 0),
+                (0x7FF0000000000000, 0),
+            ),
             ("copysign", (0x7FF8000000001234, 0x8000000000000000), (0xFFF8000000001234,)),
             ("fabsl", (0xBFF0000000000000, 0xBC90000000000000), (0x3FF0000000000000, 0x3C90000000000000)),
             (
@@ -1252,6 +1271,9 @@ def math_scalars(probe, entries):
                 probe.arguments([data >> 32, data & 0xFFFFFFFF], side)
                 p.emit(0x907E1880 + 8 * index, 0x909E1884 + 8 * index, 0xC83E1880 + (index << 21) + 8 * index)
             probe.call(name, (), side)
+            # The saved Mac OS 9 MathLib nextafterl is a single blr instruction.
+            if name == "nextafterl" and side == 1:
+                result = operands[:2]
             for index, data in enumerate(result):
                 p.emit(0xD83E18C0 + (index << 21), 0x807E18C0)
                 p.expect(data >> 32, name + " preserves sign and exponent bits")
@@ -3639,7 +3661,7 @@ def apple_event_operations(probe):
     p.emit(0x807E0000 | current)
     p.expect(0x6E756C6C, "there is no current Apple event before dispatch")
     main_code, p.code = p.code, []
-    p.emit(0x9421FFC0, 0x7C0802A6, 0x90010044, 0x93C10038, 0x7C5E1378, 0x90BE1EE0)
+    p.emit(0x9421FFC0, 0x7C0802A6, 0x90010044, 0x93C10038, 0x90810034, 0x7C5E1378, 0x90BE1EE0)
     p.emit(0x80C30004, 0x90DE0000 | (current + 8))
     p.emit(0x801E0000 | suspend_mode, 0x2C000000, 0)
     skip_suspend = len(p.code) - 1
@@ -3650,7 +3672,9 @@ def apple_event_operations(probe):
     p.code[skip_suspend] = 0x41820000 | (len(p.code) - skip_suspend) * 4
     probe.call("AEGetTheCurrentEvent", [ptr(current)])
     probe.call("AEInteractWithUser", [0, 0, 0])
-    p.emit(0x907E1EE4, 0x83C10038, 0x80010044, 0x7C0803A6, 0x38210040, 0x38600000, 0x4E800020)
+    p.emit(0x907E1EE4, 0x80610034)
+    p.call("AEResetTimer")
+    p.emit(0x907E1EE8, 0x83C10038, 0x80010044, 0x7C0803A6, 0x38210040, 0x38600000, 0x4E800020)
     p.routines.append((0x1EB8, p.code))
     p.code = main_code
     probe.call("NewAEEventHandlerUPP", [ptr(0x1EB8)])
@@ -3660,6 +3684,13 @@ def apple_event_operations(probe):
     call("AEGetEventHandler", [event_class, event_id, ptr(0x1EC4), ptr(0x1EC8), 0])
     p.emit(0x807E1EC8)
     p.expect(0x1234ABCD, "AEGetEventHandler returns the registered reference value")
+
+    for reply_mode in (2, 3):
+        call("AESend", [event, saved_reply, reply_mode, 0, -1, 0, 0])
+        p.emit(0x807E1EE8)
+        p.expect(0, "the handler can reset its active reply timer")
+        call("AEResetTimer", [saved_reply], -1709)
+        call("AEDisposeDesc", [saved_reply])
 
     def post_and_dispatch(mode):
         call("AESend", [event, 0, mode | 1, 0, -1, 0, 0])  # kAENoReply to self
@@ -3726,6 +3757,78 @@ def apple_event_operations(probe):
     probe.call("DisposeAEEventHandlerUPP", [slot(0x1EC0)])
     for item in (event, target, listing, descriptor):
         call("AEDisposeDesc", [item])
+
+
+def apple_event_hash_operations(probe):
+    p = probe.p
+    _, base = probe.far_raw(bytes(36))
+    table, key, other, value, output = base, base + 4, base + 12, base + 20, base + 28
+
+    def write(offset, word):
+        probe.arguments([probe.ptr(offset), word], 0)
+        p.emit(0x90830000)
+
+    def expect_word(offset, word, label):
+        probe.arguments([probe.ptr(offset)], 0)
+        p.emit(0x80630000)
+        p.expect(word, label)
+
+    write(key, 0x4B657931)
+    write(key + 4, 0x4B657932)
+    write(other, 0x4B657933)
+    write(other + 4, 0x4B657934)
+    write(value, 0x11223344)
+    write(value + 4, 0x55667788)
+    probe.call("AENewHashTable", [8, 8, 8, 0, 0, probe.ptr(table)])
+    p.expect(0, "AENewHashTable allocates an eight-byte key/value table")
+    for offset in (key, other):
+        probe.call("AEAddKeyEntry", [probe.slot(table), 0, probe.ptr(offset), probe.ptr(value)])
+        p.expect(0, "AEAddKeyEntry saves a distinct key")
+    probe.call("AEAddKeyEntry", [probe.slot(table), 0, probe.ptr(key), probe.ptr(value)])
+    p.expect(-1722, "AEAddKeyEntry rejects a duplicate")
+    probe.call("AERemoveKeyEntry", [probe.slot(table), 0, probe.ptr(key)])
+    p.expect(0, "AERemoveKeyEntry removes the first entry")
+    probe.call("AEGetKeyValue", [probe.slot(table), 0, probe.ptr(other), probe.ptr(output)])
+    p.expect(0, "AEGetKeyValue finds the remaining entry")
+    expect_word(output + 4, 0x55667788, "AEGetKeyValue copies the complete value")
+    write(value + 4, 0x99AABBCC)
+    probe.call("AEReplaceEntry", [probe.slot(table), 0, probe.ptr(other), probe.ptr(value)])
+    p.expect(0, "AEReplaceEntry updates an existing key")
+    probe.call("AEKeyAtValue", [probe.slot(table), 0, probe.ptr(output), probe.ptr(value), 0])
+    p.expect(0, "AEKeyAtValue finds the replaced value")
+    expect_word(output, 0x4B657933, "AEKeyAtValue returns the matching key")
+    probe.call("AEDisposeHashTable", [probe.ptr(table), 0])
+    p.expect(0, "AEDisposeHashTable disposes the table")
+    expect_word(table, 0, "AEDisposeHashTable clears the handle slot")
+
+
+def printing_mutex_operations(probe):
+    p = probe.p
+    _, primary = probe.far_raw(bytes(12))
+    alias, locked = primary + 4, primary + 8
+    probe.call("PMMutexCreate", [probe.ptr(primary)])
+    p.expect(0, "PMMutexCreate creates a base mutex")
+    probe.arguments([probe.slot(primary), probe.ptr(alias)], 0)
+    p.emit(0x90640000)
+    probe.call("PMMutexRetain", [probe.slot(primary)])
+    p.expect(0, "PMMutexRetain preserves the shared object")
+    probe.call("PMMutexRelease", [probe.ptr(alias)])
+    p.expect(0, "PMMutexRelease releases an alias")
+    probe.arguments([probe.slot(alias)], 0)
+    p.expect(0, "PMMutexRelease clears the released alias")
+    probe.call("PMMutexLock", [probe.slot(primary)])
+    p.expect(0, "PMMutexLock invokes the base method")
+    probe.call("PMMutexTryLock", [probe.slot(primary), probe.ptr(locked)])
+    p.expect(0, "PMMutexTryLock invokes the base method")
+    probe.arguments([probe.ptr(locked)], 0)
+    p.emit(0x88630000)
+    p.expect(1, "the stock base mutex TryLock method returns true")
+    probe.call("PMMutexUnlock", [probe.slot(primary)])
+    p.expect(0, "PMMutexUnlock invokes the base method")
+    probe.call("PMMutexRelease", [probe.ptr(primary)])
+    p.expect(0, "PMMutexRelease destroys the last reference")
+    probe.arguments([probe.slot(primary)], 0)
+    p.expect(0, "PMMutexRelease clears the last reference")
 
 
 def printing_operations(probe):
@@ -4152,6 +4255,7 @@ def network_location_operations(probe):
     p.expect(21, "the request parser returns the complete service list length")
     call("NSLFreeTypedDataPtr", [slot(4)])
     save("NewPtr", [16], 4)
+    call("NSLStandardGetURL", [0, 0, 0, 0, 0, 0], -4174)
     call("NSLFreeURL", [slot(4)])
 
     save("NSLMakeNewNeighborhood", [name, protocols], 16)
@@ -4395,6 +4499,12 @@ def classic_utility_operations(probe):
     for i in range(4):
         p.emit(0x807E0000 | (mp_versions + i * 4), 0x809E0000 | (mp_versions + 16 + i * 4))
         p.equal("both implementations populate the same Multiprocessing Services version fields")
+    for major, minor in ((0, 0), (1, 0xFFFFFFFF), (2, 1), (2, 2), (3, 0)):
+        probe.call("_MPLibraryIsCompatible", [0, major, minor, 0, 0])
+        p.emit(0x907E0000 | mp_initialized)
+        probe.call("_MPLibraryIsCompatible", [0, major, minor, 0, 0], side=1)
+        p.emit(0x809E0000 | mp_initialized)
+        p.equal("MP compatibility agrees with the active saved library")
     expected("MPProcessors", [], 1)
     expected("MPProcessorsScheduled", [], 1)
     # Publish the same guest RAM function twice after changing its immediate.
@@ -7069,6 +7179,7 @@ def textension_object_operations(probe, base):
 
 
 CLASSIC_STATE_APIS = (
+    "DTInstall",
     "AEInitializeDesc",
     "GetGlobalMouse",
     "TEGetDoTextHook",
@@ -7107,6 +7218,28 @@ CLASSIC_STATE_APIS = (
 )
 
 
+SOUND_TEST_DRIVER_NAME = b".ROMAW Input"
+
+
+def sound_test_driver():
+    name = bytes([len(SOUND_TEST_DRIVER_NAME)]) + SOUND_TEST_DRIVER_NAME
+    name = name.ljust((len(name) + 1) & ~1, bytes(1))
+    success = bytes.fromhex("70004e75")
+    # Prime writes four captured bytes and the actual byte count in the parameter block.
+    prime = bytes.fromhex("2468002024bc12345678217c00000004002870000ca80000000800246706247808fc4ed24e75")
+    status = bytes.fromhex("2228001c")
+    for selector, size, value in ((b"srat", 4, 8000 << 16), (b"chan", 2, 1), (b"ssiz", 2, 16)):
+        datum = struct.pack(">HIH", 0x217C, value, 0x20) if size == 4 else struct.pack(">3H", 0x317C, value, 0x20)
+        reply = datum + struct.pack(">HIH", 0x217C, size, 0x1C) + success
+        status += bytes.fromhex("0c81") + selector + bytes((0x66, len(reply))) + reply
+    status += bytes.fromhex("70ee4e75")
+    open_entry = 18 + len(name)
+    prime_entry = open_entry + len(success)
+    status_entry = prime_entry + len(prime)
+    header = struct.pack(">9H", 0x0D00, 0, 0, 0, open_entry, prime_entry, open_entry, status_entry, open_entry)
+    return header + name + success + prime + status
+
+
 def sound_input_operations(probe):
     p = probe.p
     _, base = probe.raw(bytes(128))
@@ -7127,6 +7260,73 @@ def sound_input_operations(probe):
 
     probe.call("SPBVersion", [value])
     expect(36, 0x01008000)
+    if not probe.original_only:
+        driver_name = probe.far_raw(bytes([len(SOUND_TEST_DRIVER_NAME)]) + SOUND_TEST_DRIVER_NAME)
+        driver_pb = probe.far_raw(bytes(64))
+        probe.arguments([driver_pb, driver_name], 0)
+        p.emit(0x90830012)
+        # Call the normal 68K Device Manager _Open, with the parameter block in A0.
+        driver_open = probe.far_raw(bytes.fromhex("204ba00032004e75"))
+        probe.call("InvokeWidthHookUPP", [0, 0, 0, driver_pb, 0, driver_open])
+        p.expect(0, "open the Device Manager entry before signing it in")
+        probe.arguments([driver_pb], 0)
+        p.emit(0xA8630018, 0x907E0000 | (base + 40))
+        registered_name = probe.far_raw(bytes.fromhex("0d47756573742043617074757265"))
+        call("SPBSignInDevice", [probe.slot(base + 40), registered_name])
+        call("SPBGetIndexedDevice", [2, probe.ptr(base), 0])
+        expect(0, 0x0D477565)
+        expect(4, 0x73742043)
+        call("SPBOpenDevice", [registered_name, 1, probe.ptr(base + 32)])
+        call("SPBOpenDevice", [registered_name, 1, probe.ptr(base + 36)], -227)
+        call("SPBGetDeviceInfo", [probe.slot(base + 32), int.from_bytes(b"name", "big"), probe.ptr(base + 12)])
+        expect(12, 0x0D477565)
+        expect(16, 0x73742043)
+        call("SPBGetDeviceInfo", [probe.slot(base + 32), int.from_bytes(b"srat", "big"), value])
+        expect(36, 8000 << 16)
+        p.emit(0x38600001, 0x907E0000 | (base + 36))
+        call("SPBMillisecondsToBytes", [probe.slot(base + 32), value])
+        expect(36, 16)
+        p.emit(0x807E0000 | (base + 32), 0x907E0000 | (base + 44))
+        probe.arguments([samples], 0)
+        p.emit(0x907E0000 | (base + 60))
+        for offset, number in ((48, 4), (52, 0), (56, 8), (64, 0), (68, 0), (84, 0), (88, 0xA55AA55A)):
+            probe.arguments([number], 0)
+            p.emit(0x907E0000 | (base + offset))
+        call("SPBRecord", [block, 0])
+        expect(48, 4)
+        expect(84, 0x12345678)
+        expect(88, 0xA55AA55A)
+        call("SPBGetRecordingStatus", [probe.slot(base + 32), 0, 0, 0, probe.ptr(base + 104), 0, 0])
+        expect(104, 2)
+        probe.arguments([callback], 0)
+        p.emit(0x907E0000 | (base + 64), 0x38000000, 0x901E0000 | (base + 116))
+        call("SPBRecord", [block, 1])
+        call("SPBStopRecording", [probe.slot(base + 32)])
+        p.emit(0x807E0000 | (base + 116), 0x389E0000 | (base + 44))
+        p.equal("JIODone completes the signed-in driver request with its sound parameter block")
+        p.emit(0xA87E0000 | (base + 76))
+        p.expect(0, "JIODone completion publishes noErr")
+
+        p.emit(0x38000000, 0x901E0000 | (base + 116), 0x38000008, 0x901E0000 | (base + 48))
+        call("SPBRecord", [block, 1])
+        call("SPBPauseRecording", [probe.slot(base + 32)])
+        call("SPBGetRecordingStatus", [probe.slot(base + 32), probe.ptr(base + 108), 0, 0, 0, 0, 0])
+        p.emit(0xA07E0000 | (base + 108))
+        p.expect(2, "a signed-in driver accepts the pause control")
+        call("SPBResumeRecording", [probe.slot(base + 32)])
+        call("SPBStopRecording", [probe.slot(base + 32)])
+        expect(48, 4)
+        p.emit(0xA87E0000 | (base + 76))
+        p.expect(-27, "KillIO publishes the partial capture and abort status")
+        p.emit(0x807E0000 | (base + 116), 0x389E0000 | (base + 44))
+        p.equal("stopping the signed-in driver publishes one completion")
+        call("SPBCloseDevice", [probe.slot(base + 32)])
+        call("SPBOpenDevice", [registered_name, 0, probe.ptr(base + 32)])
+        call("SPBSignOutDevice", [probe.slot(base + 40)])
+        call("SPBCloseDevice", [probe.slot(base + 32)], -229)
+        driver_close = probe.far_raw(bytes.fromhex("204ba00132004e75"))
+        probe.call("InvokeWidthHookUPP", [0, 0, 0, driver_pb, 0, driver_close])
+        p.expect(0, "signing out leaves the Device Manager entry open")
     call("SPBGetIndexedDevice", [2, probe.ptr(base), 0], -221)
     call("SPBGetIndexedDevice", [1, probe.ptr(base), probe.ptr(base + 40)])
     expect(40, 0)
@@ -7147,8 +7347,10 @@ def sound_input_operations(probe):
     call("SPBBytesToMilliseconds", [port, value])
     expect(36, 1)
 
-    struct.pack_into(">3I", p.data, base + 48, 8, 0, 16)
-    struct.pack_into(">I", p.data, base + 92, 0xA55AA55A)
+    # The signed-driver cases reuse the block and update count and completion.
+    for offset, number in ((48, 8), (52, 0), (56, 16), (92, 0xA55AA55A), (116, 0)):
+        probe.arguments([number], 0)
+        p.emit(0x907E0000 | (base + offset))
     p.emit(0x807E0000 | (base + 32), 0x907E0000 | (base + 44))
     probe.arguments([samples, callback], 0)
     p.emit(0x907E0000 | (base + 60), 0x909E0000 | (base + 64))
@@ -7175,6 +7377,12 @@ def sound_input_operations(probe):
     p.expect(-27, "stopping a capture publishes abortErr before completion")
     call("SPBCloseDevice", [port])
     call("SPBStopRecording", [port], -229)
+    if not probe.original_only:
+        p.emit(0x38000000, 0x901E0000 | (base + 36))
+        call("SndRecord", [0, -1, int.from_bytes(b"none", "big"), value], -232)
+        call("PostEvent", [3, 27])
+        call("SndRecord", [0, -1, int.from_bytes(b"best", "big"), value], -128)
+        expect(36, 0)
 
 
 def sound_manager_operations(probe):
@@ -7615,6 +7823,32 @@ def power_activity_operations(probe):
     check_status("GetLastActivity", [overall])
     p.emit(0x807E0000 | (overall[1] + 2), 0x809E0000 | saved)
     p.equal("IdleUpdate returns the tick installed in the activity timer")
+    idle_patch = probe.far_raw(bytes.fromhex("23c0000000004e75"))
+    idle_selector = probe.far_raw(bytes(4))
+    probe.arguments([idle_selector, idle_patch], 0)
+    p.emit(0x5465843E, 0xB0A40002, 0xB0640004, 0x80A00614, 0x90BE0000 | (saved + 4), 0x90800614)
+    for routine, selector in (("DisableIdle", 1), ("EnableIdle", 0)):
+        probe.call(routine)
+        probe.arguments([idle_selector], 0)
+        p.emit(0x80630000)
+        p.expect(selector, routine + " sends the documented selector to the live IdleState vector")
+    p.emit(0x809E0000 | (saved + 4), 0x90800614)
+    probe.call("DisableIdle")
+    probe.call("DisableIdle")
+    check_status("GetLastActivity", [overall])
+    p.emit(0x807E0000 | (overall[1] + 2), 0x907E0000 | (saved + 4))
+    poll = len(p.code)
+    probe.call("TickCount")
+    p.emit(0x809E0000 | (saved + 4), 0x7C032000)
+    p.emit(0x41820000 | ((poll - len(p.code)) * 4 & 0xFFFF))
+    probe.call("EnableIdle")
+    check_status("GetLastActivity", [overall])
+    p.emit(0x807E0000 | (overall[1] + 2), 0x809E0000 | (saved + 4))
+    p.equal("one EnableIdle leaves the nested idle inhibition in place")
+    probe.call("EnableIdle")
+    check_status("GetLastActivity", [overall])
+    p.emit(0x807E0000 | (overall[1] + 2), 0x809E0000 | (saved + 4), 0x7C632050)
+    p.nonzero("balancing the final DisableIdle restarts the activity timer")
     p.emit(0xA07E0000 | (overall[1] + 6))
     p.expect(0xBEEF, "GetLastActivity respects the packed six-byte record extent")
 
@@ -8726,6 +8960,21 @@ def classic_clock_and_location(probe):
 
 
 def classic_state_operations(probe):
+    callback = probe.far_raw(bytes(8))
+    result = probe.far_raw(bytes(4))
+    deferred = probe.far_raw(struct.pack(">IHHIII", 0, 7, 0, 0, 0, 0))
+    probe.p.routines.append((callback[1], [0x38801234, 0x90830000, 0x4E800020]))
+    probe.arguments([deferred, callback, result], 0)
+    probe.p.emit(0x90830008, 0x90A3000C)
+    probe.call("DTInstall", [0])
+    probe.p.expect(-50, "a null deferred task is rejected")
+    probe.call("DTInstall", [deferred])
+    probe.p.expect(0, "install the deferred task")
+    probe.p.emit(0x38600800, 0x7C6903A6, 0x42000000)
+    probe.arguments([result], 0)
+    probe.p.emit(0x80630000)
+    probe.p.expect(0x1234, "the deferred callback runs at a PPC poll with its saved argument")
+
     p, ptr, slot = probe.p, probe.ptr, probe.slot
     _, base = probe.raw(bytes(88))
 
@@ -9216,6 +9465,43 @@ def fixed_decimal_operations(probe):
             "2e00000300000000000300030003000200000000000000000000010000000000"
             "0000000000000000000000000206"
         ))
+        format_text = probe.far_raw(b"\x0200")
+        compiled = probe.far_raw(bytes([0xA5]) * 48)
+        printed = probe.far_raw(bytes([0xA5]) * 12)
+        positions = probe.far_raw(bytes([0xA5]) * 16)
+        probe.call("StringToFormatRec", [format_text, 0, compiled])
+        p.expect(0, "StringToFormatRec compiles the Date & Time format")
+        probe.arguments([compiled], 0)
+        p.emit(0x80630000)
+        p.expect(0x2E000003, "the compiled record has the Date & Time header")
+        probe.call("FormatRecToString", [compiled, 0, printed, positions])
+        p.expect(0, "FormatRecToString expands the canonical record")
+        for address, offset, expected in (
+            (printed, 0, 0x0830303B), (printed, 4, 0x30303B30), (printed, 8, 0x30A5A5A5),
+            (positions, 0, 0x00010002), (positions, 4, 0x00040002), (positions, 8, 0x00070002),
+        ):
+            probe.arguments([address], 0)
+            p.emit(0x80630000 | offset)
+            p.expect(expected, "the expanded format preserves section offsets and guard bytes")
+        probe.call("StringToFormatRec", [printed, 0, compiled])
+        p.expect(0, "StringToFormatRec accepts all three emitted sections")
+        parts = bytearray(172)
+        struct.pack_into(">H", parts, 0, 1)
+        struct.pack_into(">H", parts, 12, 0x824F)
+        struct.pack_into(">H", parts, 24, 0x8147)
+        parts = probe.far_raw(parts)
+        localized = probe.far_raw(bytes([0xA5]) * 20)
+        probe.call("FormatRecToString", [compiled, parts, localized, positions])
+        p.expect(0, "FormatRecToString uses the localized wide tokens")
+        for address, offset, expected in (
+            (localized, 0, 0x10824F82), (localized, 4, 0x4F814782), (localized, 16, 0x4FA5A5A5),
+            (positions, 0, 0x00010004), (positions, 4, 0x00070004), (positions, 8, 0x000D0004),
+        ):
+            probe.arguments([address], 0)
+            p.emit(0x80630000 | offset)
+            p.expect(expected, "localized format positions count bytes")
+        probe.call("StringToFormatRec", [localized, parts, compiled])
+        p.expect(0, "the expanded localized format compiles again")
         source = probe.far_raw(b"\x0207")
         extended = probe.far_raw(bytes([0xA5]) * 12)
         output = probe.far_raw(bytes([0xA5]) * 4)
@@ -10216,6 +10502,10 @@ def atsui_glyph_queries(probe, style, layout):
     _, base = probe.raw(bytes(64))
     _, vectors = probe.raw(bytes([0xA5]) * 168)
     _, matrices = probe.raw(bytes(108))
+    probe.call("StandardGlyphs", [0, 52])
+    p.expect(-50, "reject a null serialized glyph stream")
+    probe.call("StandardGlyphs", [probe.far_raw(bytes(4)), 4])
+    p.expect(-50, "reject a serialized glyph stream with a truncated header")
     justification = probe.raw(bytes(20))
     _, justification_status = probe.raw(bytes(8))
     _, pass_status = probe.raw(bytes(16))
@@ -11764,6 +12054,7 @@ SR_GRAMMAR_APIS = (
     "SRPutLanguageObjectIntoHandle", "SRPutLanguageObjectIntoDataFile",
     "SRNewLanguageObjectFromHandle", "SRNewLanguageObjectFromDataFile",
     "SRNewRecognizer", "SRSetLanguageModel", "SRGetLanguageModel",
+    "SRStartListening", "SRStopListening", "SRContinueRecognition", "SRCancelRecognition",
     "SRSpeakText", "SRStopSpeech", "SRSpeechBusy", "SRIdle",
     "SRDrawText", "SRDrawRecognizedText", "SRSpeakAndDrawText", "SRProcessBegin", "SRProcessEnd",
 )
@@ -11796,6 +12087,49 @@ def speech_grammar_objects(probe):
     recognizer = probe.far_raw(bytes(4))
     recognizer_id = probe.slot(recognizer[1])
     call("SRNewRecognizer", [system_id, recognizer, 0])
+    if not probe.original_only:
+        notifications = int.from_bytes(b"noti", "big")
+        callback = int.from_bytes(b"call", "big")
+        search_status = int.from_bytes(b"stat", "big")
+        word_size = probe.far_raw(struct.pack(">I", 4))
+        get_size = probe.far_raw(bytes(4))
+        both_events = probe.far_raw(struct.pack(">I", 3))
+        callback_info = probe.far_raw(struct.pack(">II", 0, 0x1234ABCD))
+
+        def get_property(selector, length, expected, description):
+            probe.arguments([get_size, length], 0)
+            p.emit(0x90830000)
+            call("SRGetProperty", [recognizer_id, selector, data, get_size])
+            expect(get_size, length, "speech property reports its guest ABI size")
+            expect(data, expected, description)
+
+        get_property(notifications, 4, 2, "a new recognizer sends completion notifications by default")
+        probe.arguments([get_size, 1], 0)
+        p.emit(0x90830000)
+        call("SRGetProperty", [recognizer_id, notifications, data, get_size], -5108)
+        expect(get_size, 4, "an undersized notification buffer reports the required capacity")
+        expect(data, 2, "an undersized notification buffer leaves the caller's data intact")
+        get_property(search_status, 4, 1, "a new recognizer waits for the first utterance")
+        call("SRSetProperty", [recognizer_id, search_status, word_size, 4], -5111)
+        input_volume = int.from_bytes(b"volu", "big")
+        probe.arguments([get_size, 2], 0)
+        p.emit(0x90830000)
+        call("SRGetProperty", [recognizer_id, input_volume, data, get_size])
+        expect(get_size, 2, "sound input volume is a two-byte guest property")
+        probe.arguments([data], 0)
+        p.emit(0xA0630000)
+        p.expect(0, "an inactive recognizer has no input volume")
+        call("SRSetProperty", [recognizer_id, input_volume, word_size, 2], -5111)
+        call("SRSetProperty", [recognizer_id, notifications, both_events, 4])
+        get_property(notifications, 4, 3, "both notification options can be enabled together")
+        call("SRSetProperty", [recognizer_id, notifications, word_size, 4], -5106)
+        get_property(notifications, 4, 3, "unsupported notification flags preserve the previous mask")
+        call("SRSetProperty", [recognizer_id, callback, callback_info, 8])
+        get_property(callback, 8, 0, "a null callback requests Apple Event notifications")
+        expect(probe.ptr(data[1] + 4), 0x1234ABCD, "callback context is copied from the caller")
+        call("SRSetProperty", [recognizer_id, callback, 0, 0])
+        get_property(callback, 8, 0, "clearing the callback restores Apple Event notifications")
+        expect(probe.ptr(data[1] + 4), 0, "clearing the callback also clears its context")
     call("SRGetLanguageModel", [recognizer_id, result], -5117)
     call("SRSetLanguageModel", [recognizer_id, model_id])
     call("SRGetLanguageModel", [recognizer_id, result])
@@ -11810,7 +12144,17 @@ def speech_grammar_objects(probe):
     call("SRSpeechBusy", [recognizer_id])
     call("SRStopSpeech", [recognizer_id])
     call("SRDrawText", [recognizer_id, text, 4], -5110)
+    if not probe.original_only:
+        call("SRStartListening", [recognizer_id], -5117)
+        call("SRStopListening", [recognizer_id], -5115)
+        call("SRContinueRecognition", [recognizer_id], -5118)
+        call("SRCancelRecognition", [recognizer_id], -5118)
     call("SRReleaseObject", [recognizer_id])
+    if not probe.original_only:
+        call("SRNewRecognizer", [system_id, recognizer, int.from_bytes(b"ca22", "big")])
+        call("SRSetLanguageModel", [recognizer_id, model_id])
+        call("SRStartListening", [recognizer_id], -5132)
+        call("SRReleaseObject", [recognizer_id])
     feedback = probe.far_raw(struct.pack(">H", 1))
     old_port = probe.far_raw(bytes(4))
     new_port = probe.far_raw(bytes(4))
@@ -12249,6 +12593,7 @@ FBC_SESSION_APIS = (
     "FBCCreateSearchSession", "FBCCloneSearchSession", "FBCDestroySearchSession", "FBCSetSessionVolumes",
     "FBCAddAllVolumesToSession", "FBCAddVolumeToSession", "FBCRemoveVolumeFromSession",
     "FBCGetSessionVolumeCount", "FBCGetSessionVolumes", "FBCVolumeIsRemote",
+    "FBCVolumeIsIndexed", "FBCVolumeIndexPhysicalSize", "FBCVolumeIndexTimeStamp",
     "FBCSetCallback", "FBCSetHeapReservation", "FBCSummarize",
     "FBCDoQuerySearch", "FBCGetHitCount", "FBCGetHitDocument", "FBCGetHitScore", "FBCReleaseSessionHits",
     "FBCGetMatchedWords", "FBCGetTopicWords", "FBCDestroyWordList",
@@ -12345,6 +12690,32 @@ def find_by_content_sessions(probe):
     probe.call("CFRelease", [missing_help_ref])
     keychain_item_operations(probe)
     keychain_file_operations(probe, volume)
+    # Observe both register arguments with a live 68K HFSDispatch vector.
+    # move.w d0,24(a0); move.w d1,26(a0); moveq #7,d0; rts.
+    sharing_patch = probe.far_raw(bytes.fromhex("314000183141001a70074e75"))
+    sharing_saved = probe.far_raw(bytes(8))
+    sharing_code = probe.slot(sharing_saved[1] + 4)
+    sharing_pb = probe.far_raw(bytes(256))
+    probe.call("NewPtrSys", [12])
+    p.nonzero("allocate a guest HFSDispatch patch for the file sharing APIs")
+    p.emit(0x7C651B78)
+    probe.arguments([probe.ptr(sharing_saved[1] + 4)], 0)
+    p.emit(0x90A30000)
+    probe.call("BlockMoveData", [sharing_patch, sharing_code, 12])
+    probe.arguments([sharing_saved, sharing_code], 0)
+    p.emit(0x81600580, 0x91630000, 0x90800580)
+    for stem, selector in (("PBShare", 0x42), ("PBUnshare", 0x43), ("PBGetUGEntry", 0x44)):
+        for suffix, trap in (("Sync", 0xA260), ("Async", 0xA660)):
+            name = stem + suffix
+            probe.call(name, [sharing_pb])
+            p.expect(7, name + " returns the live HFSDispatch status")
+            probe.arguments([sharing_pb], 0)
+            p.emit(0x80630018)
+            p.expect(selector << 16 | trap, name + " selects the documented operation and I/O mode")
+    probe.arguments([probe.slot(sharing_saved[1])], 0)
+    p.emit(0x90600580)
+    probe.call("DisposePtr", [sharing_code])
+
     for name in ("PBHGetDirAccessSync", "PBHGetDirAccessAsync", "PBHSetDirAccessSync", "PBHSetDirAccessAsync"):
         probe.call(name, [0])
         p.expect(-50, f"{name} validates the directory access parameter block")
@@ -12403,14 +12774,11 @@ def find_by_content_sessions(probe):
     fork_ref = probe.slot(fork[1] + 4)
     call("FSWrite", [fork_ref, payload_length, match_text])
     call("FSClose", [fork_ref])
-    profile_bytes = bytearray(132)
-    struct.pack_into(">I", profile_bytes, 0, len(profile_bytes))
-    profile_bytes[8] = 2
-    profile_bytes[16:20] = b"RGB "
-    profile_bytes[36:40] = b"acsp"
-    app2 = b"ICC_PROFILE\0\x01\x01" + profile_bytes
-    image_bytes = (b"\xff\xd8\xff\xe2" + struct.pack(">H", len(app2) + 2) + app2 +
-                   bytes.fromhex("ffc00011080001000103011100021100031100 ffda000c03010002000300003f00 ffd9"))
+    # A real RGB scan is needed for image matching, as well as ICC marker parsing.
+    profile_bytes = base64.b64decode("AAACTGxjbXMEQAAAbW50clJHQiBYWVogB9AAAQABAAAAAAAAYWNzcE1TRlQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPbWAAEAAAAA0y1sY21zAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALZGVzYwAAAQgAAAA2Y3BydAAAAUAAAABMd3RwdAAAAYwAAAAUY2hhZAAAAaAAAAAsclhZWgAAAcwAAAAUYlhZWgAAAeAAAAAUZ1hZWgAAAfQAAAAUclRSQwAAAggAAAAgZ1RSQwAAAggAAAAgYlRSQwAAAggAAAAgY2hybQAAAigAAAAkbWx1YwAAAAAAAAABAAAADGVuVVMAAAAaAAAAHABzAFIARwBCACAAYgB1AGkAbAB0AC0AaQBuAABtbHVjAAAAAAAAAAEAAAAMZW5VUwAAADAAAAAcAE4AbwAgAGMAbwBwAHkAcgBpAGcAaAB0ACwAIAB1AHMAZQAgAGYAcgBlAGUAbAB5WFlaIAAAAAAAAPbWAAEAAAAA0y1zZjMyAAAAAAABDEIAAAXe///zJQAAB5MAAP2Q///7of///aIAAAPcAADAblhZWiAAAAAAAABvoAAAOPUAAAOQWFlaIAAAAAAAACSfAAAPhAAAtsNYWVogAAAAAAAAYpcAALeHAAAY2XBhcmEAAAAAAAMAAAACZmYAAPKnAAANWQAAE9AAAApbY2hybQAAAAAAAwAAAACj1wAAVHsAAEzNAACZmgAAJmYAAA9c")
+    jpeg = base64.b64decode("/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAACAAMDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAj/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAABwj/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCfAFECd//Z")
+    app2 = b"ICC_PROFILE" + bytes((0, 1, 1)) + profile_bytes
+    image_bytes = jpeg[:2] + bytes((0xFF, 0xE2)) + struct.pack(">H", len(app2) + 2) + app2 + jpeg[2:]
     image_name = b"ROMAW Color Fixture.jpg"
     image_leaf = probe.far_raw(bytes([len(image_name)]) + image_name)
     image_spec = probe.far_raw(bytes(70))
@@ -12418,7 +12786,14 @@ def find_by_content_sessions(probe):
     image_length = probe.far_raw(struct.pack(">I", len(image_bytes)))
     image_value = probe.far_raw(bytes(4))
     image_profile = probe.far_raw(bytes(4))
-    call("FSMakeFSSpec", [volume, probe.slot(0x1F42), image_leaf, image_spec], -43)
+    def fresh_jpeg(leaf, spec):
+        # A failed engine may leave its disposable JPEG behind for the next run.
+        for name, args in (("FSMakeFSSpec", [volume, probe.slot(0x1F42), leaf, spec]), ("FSpDelete", [spec])):
+            probe.call(name, args)
+            p.emit(0x2C030000, 0x40820008, 0x3860FFD5)
+            p.expect(-43, name + " succeeds or reports the fixture is absent")
+
+    fresh_jpeg(image_leaf, image_spec)
     call("FSpCreate", [image_spec, 0x524F4D41, 0x4A504547, 0])
     call("FSpOpenDF", [image_spec, 2, fork])
     probe.arguments([fork], 0)
@@ -12441,12 +12816,49 @@ def find_by_content_sessions(probe):
     edited_images = []
     for filename in (b"ROMAW Color Clear.jpg", b"ROMAW Color Embed.jpg", b"ROMAW Color Replace.jpg"):
         edited = probe.far_raw(bytes(70))
-        call("FSMakeFSSpec", [volume, probe.slot(0x1F42), probe.far_raw(bytes([len(filename)]) + filename), edited], -43)
+        fresh_jpeg(probe.far_raw(bytes([len(filename)]) + filename), edited)
         edited_images.append(edited)
     cleared, embedded, replaced = edited_images
     call("CMUnembedImage", [image_spec, cleared, 0])
     call("CMEmbedImage", [cleared, embedded, 0, profile_ref])
     call("CMSetIndImageProfile", [embedded, replaced, 0, 1, profile_ref])
+    call("CMUnembedImage", [replaced, 0, 0])
+    call("CMCountImageProfiles", [replaced, image_value])
+    probe.arguments([image_value], 0)
+    p.emit(0x80630000)
+    p.expect(0, "a missing destination edits the JPEG in place")
+    call("CMEmbedImage", [cleared, replaced, 0, profile_ref], -48)
+    call("CMCountImageProfiles", [replaced, image_value])
+    probe.arguments([image_value], 0)
+    p.emit(0x80630000)
+    p.expect(0, "refusing replacement leaves the existing image intact")
+    call("CMEmbedImage", [cleared, replaced, 1, profile_ref])
+    call("CMMatchImage", [image_spec, replaced, 1, 0, profile_ref, 0, profile_ref])
+    call("CMValidImage", [replaced])
+    call("CMProofImage", [image_spec, replaced, 1, 0, profile_ref, 0, profile_ref, profile_ref])
+    call("CMValidImage", [replaced])
+    link_photo = base64.b64decode('AAAB5GxjbXMCEAAAbGlua1JHQiBSR0IgB9AAAQABAAAAAAAAYWNzcEFQUEwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPbWAAEAAAAA0y1sY21zAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEZGVzYwAAALQAAAB8Y3BydAAAATAAAAAhQTJCMAAAAVQAAAB8d3RwdAAAAdAAAAAUZGVzYwAAAAAAAAALZGV2aWNlbGluawAAAAAAAAAACwBkAGUAdgBpAGMAZQBsAGkAbgBrAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHRleHQAAAAATm8gY29weXJpZ2h0LCB1c2UgZnJlZWx5AAAAAG1mdDIAAAAAAwMCAAABAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAACAAIAAP//AAD//wAA//8AAAAAAAAAAAAA//8AAP//AAAAAP///////wAAAAD//wAA////////AAD///////8AAP//AAD//wAA//9YWVogAAAAAAAA9tYAAQAAAADTLQ==')
+    link_app2 = b"ICC_PROFILE" + bytes((0, 1, 1)) + link_photo
+    link_data = jpeg[:2] + bytes((0xFF, 0xE2)) + struct.pack(">H", len(link_app2) + 2) + link_app2 + jpeg[2:]
+    link_name = b"ROMAW Color Device Link.jpg"
+    link_spec = probe.far_raw(bytes(70))
+    fresh_jpeg(probe.far_raw(bytes([len(link_name)]) + link_name), link_spec)
+    call("FSpCreate", [link_spec, 0x524F4D41, 0x4A504547, 0])
+    call("FSpOpenDF", [link_spec, 2, fork])
+    probe.arguments([fork], 0)
+    p.emit(0xA8830000, 0x90830004)
+    call("FSWrite", [fork_ref, probe.far_raw(struct.pack(">I", len(link_data))), probe.far_raw(link_data)])
+    call("FSClose", [fork_ref])
+    link_profile = probe.far_raw(bytes(4))
+    call("CMGetIndImageProfile", [link_spec, 1, link_profile])
+    link_ref = probe.slot(link_profile[1])
+    call("CMLinkImage", [image_spec, link_spec, 1, 0, link_ref, 0])
+    call("CMCountImageProfiles", [link_spec, image_value])
+    probe.arguments([image_value], 0)
+    p.emit(0x80630000)
+    p.expect(0, "device-link output does not embed the transform as a display profile")
+    call("CMCloseProfile", [link_ref])
+    call("FSpDelete", [link_spec])
     for edited, expected in zip(edited_images, (0, 1, 1)):
         call("CMCountImageProfiles", [edited, image_value])
         probe.arguments([image_value], 0)
@@ -12508,6 +12920,31 @@ def find_by_content_sessions(probe):
     call("FBCDestroySearchSession", [original_id])
     call("FBCDestroySearchSession", [clone_id])
     call("FBCGetSessionVolumeCount", [clone_id, count], -30519)
+    index_name = b"TheFindByContentIndex"
+    index_spec = probe.far_raw(bytes(70))
+    index_leaf = probe.far_raw(bytes([len(index_name)]) + index_name)
+    index_fork = probe.far_raw(bytes(8))
+    index_result = probe.far_raw(bytes(4))
+    payload = b"Index fixture"
+    call("FSMakeFSSpec", [volume, 2, index_leaf, index_spec], -43)
+    call("FSpCreate", [index_spec, 0x524F4D41, 0x46424349, 0])
+    call("FSpOpenDF", [index_spec, 2, index_fork])
+    probe.arguments([index_fork], 0)
+    p.emit(0xA8830000, 0x90830004)
+    index_ref = probe.slot(index_fork[1] + 4)
+    call("FSWrite", [index_ref, probe.far_raw(struct.pack(">I", len(payload))), probe.far_raw(payload)])
+    call("FSClose", [index_ref])
+    call("FBCVolumeIsIndexed", [volume], 1)
+    call("FBCVolumeIndexTimeStamp", [volume, index_result])
+    probe.arguments([index_result], 0)
+    p.emit(0x80630000)
+    p.nonzero("the volume query returns the index file's modification time")
+    call("FBCVolumeIndexPhysicalSize", [volume, index_result])
+    probe.arguments([index_result], 0)
+    p.emit(0x80630000)
+    p.nonzero("the volume query returns the index file's allocated bytes")
+    call("FSpDelete", [index_spec])
+    call("FBCVolumeIsIndexed", [volume], 0)
 
     document = b"Cats watch birds. Cats watch birds. Sand drifts."
     text = probe.far_raw(document)
@@ -12619,6 +13056,8 @@ def dictionary_registry_operations(probe):
     call("DCMGetDictionaryProperty", [identity_id, 0x616D7464, 32, count, property_value])
     word(property_value, 0x524F4D41, "the access-method name comes from the dictionary header")
     call("DCMCreateDictionaryIterator", [iterator])
+    call("DCMDisposeObjectIterator", [iterator_id])
+    call("DCMCreateDictionaryIteratorInternal", [iterator])
     call("DCMCountObjectIterator", [iterator_id], 1)
     call("DCMIterateObject", [iterator_id, lookup])
     probe.arguments([identity_id, lookup_id], 0)
@@ -12724,7 +13163,7 @@ def dictionary_registry_operations(probe):
     word(shifted, 4, "shifting removes the first complete word")
     call("AEDisposeDesc", [analysis_path])
     call("LAResetAnalysis", [context_id])
-    call("LAGetMorphemes", [context_id, analysis_path], -6989)
+    call("LAGetMorphemesPriv", [context_id, analysis_path], -6989)
 
     reading = probe.far_raw(bytes.fromhex("6e756c6c00000000"))
     new_word = probe.far_raw(bytes.fromhex("6e756c6c00000000"))
@@ -12741,6 +13180,8 @@ def dictionary_registry_operations(probe):
     call("AEDisposeDesc", [new_word])
     call("LACloseDictionary", [custom_id, derived_spec])
     call("LACloseAnalysisContext", [context_id])
+    call("LAOpenContext", [custom_id, context, 0, 0])
+    call("LACloseContext", [context_id])
     call("LACloseDictionary", [custom_id, spec])
     call("LAListAvailableDictionaries", [custom_id, 2, count, dictionary_specs, dictionary_opened])
     probe.arguments([dictionary_opened], 0)
@@ -12870,6 +13311,13 @@ def dictionary_registry_operations(probe):
 def control_manager_operations(probe):
     state = probe.far_raw(bytes(12))
     p = probe.p
+    probe.call("ShrinkToFitEditFieldCDEF", [0, 0, 19, 0])
+    p.expect(0x1037C, "the shrink-to-fit edit field reports its CDEF features")
+    for variant, expected in ((0, 0x2260), (16, 0x2240)):
+        probe.call("PopupButtonCDEF", [variant, 0, 19, 0])
+        p.expect(expected, "popup features reflect the tracking variant")
+    probe.call("PopupButtonCDEF", [0, 0, 27, 0])
+    p.expect(0x206F6B20, "the popup definition reports its validation signature")
     for side in (0, 1):
         instance, definition = 0x0ACA1100 + side * 4, 0x0ACA2200 + side * 4
         probe.call("FindDefinitionFromTBInstance", [instance, state], side=side)
@@ -15038,12 +15486,21 @@ def menu_manager_operations(probe):
         p.emit(0x38600000 | flag, 0xB0600B20)
         call("IsMenuBarInvalid", [0], 1)
     p.emit(0xA07E0000 | (base + 24), 0xB0600B20)
+    probe.call("MenuBarVisibleKludgeNotification")
     probe.call("HideMenuBar")
     probe.call("HideMenuBar")
+    probe.call("MenuBarVisibleKludgeNotification")
+    probe.load_oracle_vector(probe.names.index("MenuBarVisibleKludgeNotification"), 12)
+    p.emit(0x806C0004, 0x88630605)
+    p.expect(0, "menu notification records the hidden menu bar")
     call("IsMenuBarVisible")
     call("PtInRgn", [strip_point, desktop], 1)
     probe.call("ShowMenuBar")
     probe.call("ShowMenuBar")
+    probe.call("MenuBarVisibleKludgeNotification")
+    probe.load_oracle_vector(probe.names.index("MenuBarVisibleKludgeNotification"), 12)
+    p.emit(0x806C0004, 0x88630605)
+    p.expect(1, "menu notification records the visible menu bar")
     call("IsMenuBarVisible", expected=1)
     call("PtInRgn", [strip_point, desktop])
 
@@ -16142,6 +16599,19 @@ def collection_manager_operations(probe):
 
 MP_SYNC_FUNCTIONS = (
     "MPCurrentTaskID",
+    "MPTaskIsPreemptive",
+    "MPCreateTask",
+    "MPTerminateTask",
+    "MPSetTaskWeight",
+    "MPSetTaskType",
+    "MPExtractTaskState",
+    "MPSetTaskState",
+    "MPSetExceptionHandler",
+    "MPThrowException",
+    "MPDisposeTaskException",
+    "MPRegisterDebugger",
+    "MPUnregisterDebugger",
+    "MPExit",
     "MPYield",
     "MPRemoteCall",
     "MPDelayUntil",
@@ -16169,6 +16639,49 @@ MP_SYNC_FUNCTIONS = (
 )
 
 
+def reference_return_cases():
+    source = (ROOT / "carbonlib/src/reference_returns.h").read_text()
+    rows = re.findall(r'^CARBON_REFERENCE_(?:VOID|CONSTANT)\((\w+), "[^"]+"(?:, (-?\d+))?\)$', source, re.M)
+    if len(rows) != 20:
+        raise ValueError("Incomplete CarbonLib reference-return table")
+    rows.extend((name, "0") for name in ("HMSetDialogHelpFromBalloonRsrc", "HMSetMenuHelpFromBalloonRsrc"))
+    return rows
+
+
+def reference_return_operations(probe):
+    for name, status in reference_return_cases():
+        expected = int(status) if status else 0x13579BDF
+        probe.call(name, [0x13579BDF, 0x2468ACE0, 0, 0])
+        probe.p.expect(expected, name + " preserves the reference's return-only behavior")
+
+
+def exception_handler_operations(probe):
+    p = probe.p
+    instructions = [
+        0x80A30000,  # lwz r5,0(r3): ExceptionKind
+        0x80830004,  # lwz r4,4(r3): machine state
+        0x80C40014,  # lwz r6,20(r4): low word of saved PC
+        0x38C60004,  # addi r6,r6,4: resume past the trap
+        0x90C40014,  # stw r6,20(r4)
+        0x80830008,  # lwz r4,8(r3): register image
+        0x90A4001C,  # stw r5,28(r4): put the exception kind in saved r3
+        0x38600000,  # li r3,0: noErr
+        0x4E800020,  # blr
+    ]
+    vector = probe.far_raw(bytes(8))
+    p.routines.append((vector[1], instructions))
+    probe.call("InstallExceptionHandler", [vector])
+    p.expect(0, "first exception handler installation returns the empty previous slot")
+    p.emit(0x38600005, 0x0C830006)  # li r3,5; twi eq,r3,6
+    p.expect(5, "the untaken trap leaves the guest register intact")
+    p.emit(0x38600006, 0x0C830006)  # li r3,6; twi eq,r3,6
+    p.expect(2, "the handler sees kTrapException and can modify the resumed guest registers")
+    probe.call("InstallExceptionHandler", [0])
+    p.emit(0x7C641B78)  # mr r4,r3
+    probe.arguments([vector], 0)
+    p.equal("uninstalling returns the previously registered handler")
+
+
 def multiprocessing_sync_operations(probe):
     p = probe.p
     _, base = probe.raw(bytes(16))
@@ -16192,11 +16705,141 @@ def multiprocessing_sync_operations(probe):
     probe.call("MPCurrentTaskID")
     p.emit(0x809E0000 | (base + 12))
     p.equal("yielding without a ready thread preserves the current task")
+    call("MPTaskIsPreemptive", [slot(base + 12)])
+    call("MPTaskIsPreemptive", [0])
 
     callback = probe.far_raw(bytes(8))
     p.routines.append((callback[1], [0x38630011, 0x4E800020]))  # addi r3,r3,17; blr
     for context in (0, 1):
         call("MPRemoteCall", [callback, 0x12345670, context], 0x12345681)
+
+    call("MPCreateQueue", [ptr(base)])
+    call("MPCreateTask", [callback, 0x12345670, 0, object_id, 0x11223344, 0x55667788, 0, ptr(base + 4)])
+    probe.arguments([slot(base + 4)], 0)
+    p.nonzero("MPCreateTask publishes a task ID")
+    probe.call("MPYield")
+    call("MPWaitOnQueue", [object_id, ptr(base + 4), ptr(base + 8), ptr(base + 12), immediate])
+    output(4, 0x11223344)
+    output(8, 0x55667788)
+    output(12, 0x12345681)
+    call("MPCreateTask", [callback, 0, 0, object_id, 11, 22, 0, ptr(base + 4)])
+    call("MPSetTaskWeight", [slot(base + 4), 0], -50)
+    call("MPSetTaskWeight", [slot(base + 4), 10001], -50)
+    call("MPSetTaskWeight", [slot(base + 4), 10000])
+    call("MPSetTaskType", [slot(base + 4), 0x74657374])
+    task_info = probe.far_raw(struct.pack(">I", 3) + bytes(80))
+    call("MPExtractTaskState", [slot(base + 4), 5, task_info])
+    for offset, expected, label in (
+        (0, 3, "MPTaskInfo retains the requested version"),
+        (4, 0x74657374, "MPTaskInfo returns the task type"),
+        (12, 0x00010000, "MPTaskInfo reports a task awaiting its first dispatch as ready"),
+        (16, 10000, "MPTaskInfo reports the updated task weight"),
+    ):
+        probe.arguments([task_info], 0)
+        p.emit(0x80630000 | offset)
+        p.expect(expected, label)
+    call("MPTerminateTask", [slot(base + 4), -123])
+    call("MPTerminateTask", [slot(base + 4), -123], -29299)
+    call("MPWaitOnQueue", [object_id, ptr(base + 4), ptr(base + 8), ptr(base + 12), immediate])
+    output(4, 11)
+    output(8, 22)
+    output(12, -123)
+    call("MPWaitOnQueue", [object_id, 0, 0, 0, immediate], timeout)
+    exit_task = probe.far_raw(bytes(8))
+    main_code, p.code = p.code, []
+    p.emit(0x9421FFC0, 0x7C0802A6, 0x90010044, 0x93C10038, 0x7C5E1378)
+    probe.call("MPExit")
+    p.emit(0x38607777, 0x83C10038, 0x80010044, 0x7C0803A6, 0x38210040, 0x4E800020)
+    p.routines.append((exit_task[1], p.code))
+    p.code = main_code
+    call("MPCreateTask", [exit_task, -456, 0, object_id, 33, 44, 0, 0])
+    probe.call("MPYield")
+    call("MPWaitOnQueue", [object_id, ptr(base + 4), ptr(base + 8), ptr(base + 12), immediate])
+    output(4, 33)
+    output(8, 44)
+    output(12, -456)
+    call("MPWaitOnQueue", [object_id, 0, 0, 0, immediate], timeout)
+    call("MPCreateTask", [callback, 0, 0, object_id, 55, 0, 0, ptr(base + 4)])
+    call("MPSetTaskWeight", [slot(base + 4), 1])
+    call("MPCreateTask", [callback, 0, 0, object_id, 66, 0, 0, ptr(base + 4)])
+    call("MPSetTaskWeight", [slot(base + 4), 10000])
+    probe.call("MPYield")
+    call("MPWaitOnQueue", [object_id, ptr(base + 4), 0, 0, immediate])
+    output(4, 66)
+    probe.call("MPYield")
+    call("MPWaitOnQueue", [object_id, ptr(base + 4), 0, 0, immediate])
+    output(4, 55)
+    exceptional_task = probe.far_raw(bytes(4))
+    call("MPCreateTask", [callback, 17, 0, object_id, 77, 88, 0, exceptional_task])
+    probe.arguments([exceptional_task], 0)
+    p.emit(0x80630000, 0x907E0000 | (base + 4))
+    call("MPSetExceptionHandler", [slot(base + 4), object_id])
+    call("MPCreateQueue", [ptr(base + 8)])
+    call("MPCreateQueue", [ptr(base + 12)])
+    high_debugger, low_debugger = slot(base + 8), slot(base + 12)
+    call("MPRegisterDebugger", [low_debugger, 0x10000000])
+    call("MPRegisterDebugger", [high_debugger, 0x20000000])
+    call("MPThrowException", [slot(base + 4), 3])
+    probe.call("MPYield")
+    call("MPWaitOnQueue", [low_debugger, 0, 0, 0, immediate], timeout)
+    call("MPWaitOnQueue", [high_debugger, 0, 0, 0, immediate])
+    call("MPDisposeTaskException", [slot(base + 4), 1])
+    call("MPWaitOnQueue", [object_id, 0, 0, 0, immediate], timeout)
+    call("MPWaitOnQueue", [low_debugger, 0, 0, 0, immediate])
+    call("MPDisposeTaskException", [slot(base + 4), 1])
+    for debugger in (high_debugger, low_debugger):
+        call("MPUnregisterDebugger", [debugger])
+        call("MPDeleteQueue", [debugger])
+    call("MPWaitOnQueue", [object_id, 0, ptr(base + 8), ptr(base + 12), immediate])
+    output(8, 3)
+    output(12, 0)
+    call("MPWaitOnQueue", [object_id, 0, 0, 0, immediate], timeout)
+    call("MPDisposeTaskException", [slot(base + 4), 0])
+    probe.call("MPYield")
+    call("MPWaitOnQueue", [object_id, ptr(base + 4), ptr(base + 8), ptr(base + 12), immediate])
+    output(4, 77)
+    output(8, 88)
+    output(12, 34)
+    throwing_task = probe.far_raw(bytes(8))
+    main_code, p.code = p.code, []
+    p.emit(0x9421FFC0, 0x7C0802A6, 0x90010044, 0x93C10038, 0x7C5E1378, 0x3B401234)
+    p.call("MPCurrentTaskID")
+    p.emit(0x38800003)
+    p.call("MPThrowException")
+    p.emit(0x7F43D378, 0x83C10038, 0x80010044, 0x7C0803A6, 0x38210040, 0x4E800020)
+    p.routines.append((throwing_task[1], p.code))
+    p.code = main_code
+    call("MPCreateTask", [throwing_task, 0, 0, object_id, 99, 111, 0, ptr(base + 4)])
+    call("MPSetExceptionHandler", [slot(base + 4), object_id])
+    probe.call("MPYield")
+    call("MPWaitOnQueue", [object_id, 0, 0, 0, immediate])
+    register_image = probe.far_raw(bytes(256))
+    call("MPExtractTaskState", [slot(base + 4), 0, register_image])
+    probe.arguments([register_image], 0)
+    p.emit(0x806300D4)
+    p.expect(0x1234, "the image captures the suspended task's guest r26")
+    probe.arguments([register_image], 0)
+    p.emit(0x38805678, 0x908300D4)
+    call("MPSetTaskState", [slot(base + 4), 0, register_image])
+    machine_image = probe.far_raw(bytes(64))
+    call("MPExtractTaskState", [slot(base + 4), 3, machine_image])
+    probe.arguments([machine_image], 0)
+    p.emit(0x80630028)
+    p.expect(3, "the machine state records the exception kind")
+    probe.arguments([machine_image], 0)
+    p.emit(0x38803210, 0x9083001C)
+    call("MPSetTaskState", [slot(base + 4), 3, machine_image])
+    call("MPExtractTaskState", [slot(base + 4), 3, machine_image])
+    probe.arguments([machine_image], 0)
+    p.emit(0x8063001C)
+    p.expect(0x3210, "the machine state returns the updated XER")
+    call("MPDisposeTaskException", [slot(base + 4), 0])
+    probe.call("MPYield")
+    call("MPWaitOnQueue", [object_id, ptr(base + 4), ptr(base + 8), ptr(base + 12), immediate])
+    output(4, 99)
+    output(8, 111)
+    output(12, 0x5678)
+    call("MPDeleteQueue", [object_id])
 
     call("MPAllocateTaskStorageIndex", [ptr(base)])
     call("MPGetTaskStorageValue", [object_id])
@@ -16413,6 +17056,48 @@ def component_function_operations(probe):
     probe.call("CallComponentFunctionWithStorageProcInfo", [0, params, callback, storage_info])
     p.expect(0x13572468, "invoke a PPC transition vector with explicit proc info")
     verify_words((0, -128, -234, 0x76543210))
+
+
+def osa_storage_operations(probe):
+    p = probe.p
+    _, base = probe.far_raw(bytes(24))
+    handle, result, snapshot = probe.slot(base), probe.ptr(base + 4), probe.ptr(base + 8)
+    probe.call("NewHandle", [5])
+    p.nonzero("allocate an odd-sized script storage handle")
+    p.emit(0x7C651B78)
+    probe.arguments([probe.ptr(base)], 0)
+    p.emit(0x90A30000, 0x80850000, 0x3CA06162, 0x60A56364, 0x90A40000, 0x38A00065, 0x98A40004)
+
+    def call(name, args, status=0):
+        probe.call(name, args)
+        p.expect(status, name + " reports the expected script storage status")
+
+    call("OSAGetStorageType", [handle, result], -1752)
+    call("OSAAddStorageType", [handle, 0x73637074])
+    call("GetHandleSize", [handle], 18)
+    # Compare the unaligned trailer through an aligned byte copy.
+    probe.arguments([handle, probe.ptr(base + 20)], 0)
+    p.emit(0x80630000, 0x38630006, 0x90640000)
+    probe.call("BlockMoveData", [probe.slot(base + 20), snapshot, 12])
+    for offset, expected in ((8, 0x73637074), (12, 0x0001000D), (16, 0xFADEDEAD)):
+        probe.arguments([probe.slot(base + offset)], 0)
+        p.expect(expected, "the serialized storage trailer matches AppleScriptLib")
+    call("OSAGetStorageType", [handle, result])
+    probe.arguments([probe.slot(base + 4)], 0)
+    p.expect(0x73637074, "read the recorded script storage type")
+    call("OSAAddStorageType", [handle, 0x74657874])
+    call("GetHandleSize", [handle], 18)
+    call("OSAGetStorageType", [handle, result])
+    probe.arguments([probe.slot(base + 4)], 0)
+    p.expect(0x74657874, "replace the existing type without appending a trailer")
+    call("OSARemoveStorageType", [handle])
+    call("OSARemoveStorageType", [handle])
+    call("GetHandleSize", [handle], 5)
+    probe.arguments([handle], 0)
+    p.emit(0x80630000, 0x80630000)
+    p.expect(0x61626364, "removing the trailer preserves the script payload")
+    call("OSAGetStorageType", [handle, result], -1752)
+    probe.call("DisposeHandle", [handle])
 
 
 def component_operations(probe):
@@ -16932,6 +17617,7 @@ def make_atsui_probe(destination):
         "ATSULeftwardCursorPosition",
         "ATSUBreakLine",
         "ATSInitializeGlyphVector",
+        "StandardGlyphs",
         "ATSGrowGlyphVector",
         "ATSDrawGlyphs",
         "ATSApplyDevicePositioning",
@@ -19211,6 +19897,64 @@ def appearance_state_operations(probe):
     p.emit(0x809E0000 | (base + 20))
     p.equal("native Appearance reports the same missing theme error")
 
+    probe.call("GetUserScenarioFileName", [original], side=1)
+    p.emit(0x907E0000 | (base + 20))
+    probe.call("GetUserScenarioFileName", [playlist])
+    p.emit(0x809E0000 | (base + 20))
+    p.equal("both implementations report the same scenario filename status")
+    probe.call("EqualString", [playlist, original, 1, 1])
+    p.expect(1, "both implementations return the same scenario filename")
+    probe.call("DeleteUserScenario", [32767], side=1)
+    p.nonzero("the saved manager reports that scenario 32767 is absent")
+    p.emit(0x907E0000 | (base + 20))
+    probe.call("DeleteUserScenario", [32767])
+    p.emit(0x809E0000 | (base + 20))
+    p.equal("both implementations report the same missing scenario error")
+
+    features_bounds = probe.far_raw(struct.pack(">4h", 65, 45, 155, 205))
+    probe.call("NewFeaturesDialog", [0, features_bounds, 0, 0, 1, -1, 0, 0, 0, 3])
+    p.nonzero("create a feature dialog with its own native control hierarchy")
+    p.emit(0x907E0000 | (base + 8))
+    feature_dialog = probe.slot(base + 8)
+    probe.call("GetRootControl", [feature_dialog, probe.ptr(base + 12)])
+    p.expect(0, "the new feature dialog owns a root control")
+    probe.call("DisposeDialog", [feature_dialog])
+
+    close_about = probe.far_raw(bytes(8))
+    p.routines.append((close_about[1], [0x38000001, 0xB0050000, 0x38600001, 0x4E800020]))
+    probe.call("GetResource", [0x444C4F47, -20701])
+    p.emit(0x7C600034, 0x5400D97E, 0x1C00FF40, 0x901E0000 | (base + 20))
+    probe.call("NewModalFilterUPP", [close_about])
+    p.nonzero("create the callback that closes the About dialog")
+    p.emit(0x907E0000 | (base + 8))
+    probe.call("StandardInternalAboutBox", [-20701, 0, 0, probe.slot(base + 8)])
+    p.emit(0x809E0000 | (base + 20))
+    p.equal("the About dialog closes or reports the absent template")
+    probe.call("DisposeModalFilterUPP", [probe.slot(base + 8)])
+
+    scenario_work = base + 8
+    scenario, picture = probe.slot(scenario_work), probe.slot(scenario_work + 4)
+    picture_bounds = probe.far_raw(struct.pack(">4h", 0, 0, 12, 16))
+    probe.call("NewCollection")
+    p.nonzero("create the scenario to persist")
+    p.emit(0x907E0000 | scenario_work)
+    probe.call("GetScenario", [scenario])
+    p.expect(0, "capture the current Appearance settings for the scenario")
+    probe.call("OpenPicture", [picture_bounds])
+    p.nonzero("create the picture to associate with the scenario")
+    p.emit(0x907E0000 | (scenario_work + 4))
+    probe.call("ClosePicture")
+    scenario_id = probe.ptr(scenario_work + 8)
+    probe.call("SaveUserScenario", [scenario, picture, scenario_id])
+    p.expect(0, "save a user scenario and a copy of its picture")
+    p.emit(0xA07E0000 | (scenario_work + 8), 0x907E0000 | (scenario_work + 8))
+    probe.call("DeleteUserScenario", [probe.slot(scenario_work + 8)])
+    p.expect(0, "delete the saved scenario and copied picture")
+    probe.call("DeleteUserScenario", [probe.slot(scenario_work + 8)])
+    p.expect(-30571, "the deleted scenario is absent")
+    probe.call("KillPicture", [picture])
+    probe.call("DisposeCollection", [scenario])
+
     snapshot, modified = probe.slot(base + 8), probe.slot(base + 16)
     for offset in (8, 16):
         probe.call("NewCollection")
@@ -19506,7 +20250,7 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
         (name, kind, operands.split(", "))
         for kind, name, operands in re.findall(r"^CARBON_MATH_(\w+)\((\w+), ([^\n)]+)\)$", source, re.M)
     ]
-    if len(entries) != 132:
+    if len(entries) != 133:
         raise ValueError("Incomplete Carbon MathLib table")
     math_rows = [{"name": name, "original_library": "MathOracle"} for name, _, _ in entries]
     math_rows.extend(
@@ -19552,7 +20296,7 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
             encoding="utf-8",
         )
 
-    interface_rows = vector_cases("interface_vectors.h", 179) if file_entries else []
+    interface_rows = vector_cases("interface_vectors.h", 187) if file_entries else []
     if file_entries:
         interface_rows.extend(
             dict(name=name, vector=0x17A0, info=info, selector=selector, result="int16_t")
@@ -19562,7 +20306,7 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
                 ("SetDialogTracksCursor", 0x7A8, 0x306),
             )
         )
-    manager_rows = vector_cases("manager_vectors.h", 180) if file_entries else []
+    manager_rows = vector_cases("manager_vectors.h", 182) if file_entries else []
     browser_control_rows = data_browser_control_cases() if file_entries else []
 
     native_names = file_names | {row["name"] for row in interface_rows + manager_rows}
@@ -19768,6 +20512,7 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
                 "Debugger", "SysBreak", "SysBreakStr", "SysBreakFunc",
                 "_MPIsFullyInitialized",
                 "_MPLibraryVersion",
+                "_MPLibraryIsCompatible",
                 "MPProcessors",
                 "MPProcessorsScheduled",
                 "SetEventMask",
@@ -19802,6 +20547,8 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
         native_names.update(ICA_OBJECT_APIS)
         native_names.update(SR_GRAMMAR_APIS)
         native_names.update(FBC_SESSION_APIS)
+        native_names.update(("PBShareSync", "PBShareAsync", "PBUnshareSync", "PBUnshareAsync",
+                             "PBGetUGEntrySync", "PBGetUGEntryAsync"))
         native_names.update(("PBHGetDirAccessSync", "PBHGetDirAccessAsync", "PBHSetDirAccessSync", "PBHSetDirAccessAsync"))
         native_names.update(("PBHMapIDSync", "PBHMapIDAsync", "PBHMapNameSync", "PBHMapNameAsync"))
         native_names.update(("PBHGetLogInInfoSync", "PBHGetLogInInfoAsync"))
@@ -19811,9 +20558,10 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
         native_names.update(("AHGotoPage", "AHRegisterHelpBook", "AHGotoMainTOC", "AHLookupAnchor", "AHSearch"))
         native_names.update(("InitContextualMenus", "ContextualMenuSelect", "ProcessIsContextualMenuClient"))
         native_names.update(("CMValidImage", "CMGetImageSpace", "CMCountImageProfiles", "CMGetIndImageProfile"))
-        native_names.update(("CMUnembedImage", "CMEmbedImage", "CMSetIndImageProfile"))
+        native_names.update(("CMUnembedImage", "CMEmbedImage", "CMSetIndImageProfile", "CMMatchImage", "CMProofImage", "CMLinkImage"))
         native_names.update(DCM_REGISTRY_APIS)
         native_names.update(LA_ENVIRONMENT_APIS)
+        native_names.update(("DCMCreateDictionaryIteratorInternal", "LAOpenContext", "LACloseContext", "LAGetMorphemesPriv"))
         native_names.update(("GetWindowUnicodeTitle", "SetWindowUnicodeTitle", "WindowHasUnicodeTitle"))
         native_names.update(("SetThemeCursor", "SetAnimatedThemeCursor", "SetThemeCursorWithOptions"))
         native_names.update(
@@ -20078,8 +20826,11 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
         native_names.update("_ScrollMenuImage" if name == "ScrollMenuImage" else name for name in menu_handlers)
         native_names.update(("CalcMenuSize", "GetMenuHeight", "GetMenuWidth", "SetMenuHeight", "SetMenuWidth"))
         native_names.update(("GetMenuItemCommandID", "HideMenuBar", "ShowMenuBar", "IsMenuBarVisible"))
+        native_names.add("MenuBarVisibleKludgeNotification")
         native_names.add("CarbonLibDefaultMBDF")
         native_names.add("StandardMDEF")
+        native_names.add("ShrinkToFitEditFieldCDEF")
+        native_names.add("PopupButtonCDEF")
         native_names.add("CarbonLibCustomMDEF")
         native_names.add("CarbonLibWrapperMDEF")
         native_names.update(("CarbonLibObjectWDEF", "CarbonLibInterceptorWDEF", "CarbonLibCustomWDEF"))
@@ -20126,7 +20877,7 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
         if not original_only:
             native_names.update(MENU_ITEM_VECTORS)
         native_names.update(UNAVAILABLE_VECTOR_ORACLES)
-        native_names.update(("StringToExtended", "ExtendedToString"))
+        native_names.update(("StringToExtended", "ExtendedToString", "StringToFormatRec", "FormatRecToString"))
         registers = register_cases()
         constructors, disposers, invocations = upp_cases()
         borrowed = direct_upp_cases()
@@ -20207,6 +20958,7 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
                         "GetMenuItemPropertySize",
                         "_MPIsFullyInitialized",
                         "_MPLibraryVersion",
+                        "_MPLibraryIsCompatible",
                         "CheckMenuItem",
                         "EqualRgn",
                         "GetWindowBounds",
@@ -20347,6 +21099,8 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
                         *re.findall(r"^HELP_ENTRY\((\w+),", (ROOT / "carbonlib/src/help_access.h").read_text(), re.M),
                     )
                 ]
+                + [{"name": "MenuBarVisibleKludgeNotification", "original_library": "MenusLib"}]
+                + [{"name": "StandardInternalAboutBox", "original_library": "MacDialogsLib"}]
                 + [
                     {"name": name, "original_library": "AppearanceLib"}
                     for name in (
@@ -20557,6 +21311,8 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
             probe.section("Launch Services Finder association lookup", lambda: launch_services_operations(probe))
     if interface_rows:
         probe.section("InterfaceLib Toolbox re-exports", lambda: patched_vectors(probe, interface_rows, sides=(0,)))
+        if not original_only:
+            probe.section("Apple Event hash table operations", lambda: apple_event_hash_operations(probe))
         probe.section("Installed Apple Event descriptor and callback operations", lambda: apple_event_operations(probe))
         probe.section("Apple Event stream construction and ownership", lambda: apple_event_stream_operations(probe))
         probe.section("Apple Event object specifier packing", lambda: apple_event_object_packing(probe))
@@ -20576,6 +21332,8 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
             probe.section("Picture and pixmap analysis", lambda: picture_utility_operations(probe))
             probe.section("Network Services Location records", lambda: network_location_operations(probe))
         probe.section("Classic Printing Manager", lambda: printing_operations(probe))
+        if not original_only:
+            probe.section("Printing Manager base mutex methods", lambda: printing_mutex_operations(probe))
     if file_entries:
         probe.section("Classic utility register traps", lambda: register_vectors(probe, utility_registers, sides=(0,)))
         probe.section("Classic utility selector traps", lambda: patched_vectors(probe, utility_rows, sides=(0,)))
@@ -20632,8 +21390,13 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
         probe.section("Classic Collection Manager", lambda: collection_manager_operations(probe))
         if not original_only:
             probe.section("Collections companion records", lambda: collections_companion_operations(probe))
+        if not original_only:
+            probe.section("Classic PowerPC exception handling", lambda: exception_handler_operations(probe))
+            probe.section("CarbonLib and companion reference returns", lambda: reference_return_operations(probe))
         probe.section("Multiprocessing Services storage and synchronization", lambda: multiprocessing_sync_operations(probe))
         probe.section("Classic Component Manager", lambda: component_operations(probe))
+        if not original_only:
+            probe.section("AppleScript storage type trailers", lambda: osa_storage_operations(probe))
         probe.section("Classic Image Capture object tree", lambda: image_capture_objects(probe))
         probe.section("Classic Speech Recognition grammar objects", lambda: speech_grammar_objects(probe))
         probe.section("Classic Find by Content sessions", lambda: find_by_content_sessions(probe))
@@ -20698,6 +21461,7 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
             "22af0004600612d851c8fffc2f7c8866770100104e74000c"
         )
         resources = [
+            (b"DRVR", 117, sound_test_driver(), SOUND_TEST_DRIVER_NAME),
             (b"CDEF", 182, struct.pack(f">{len(cdef)}H", *cdef)),
             (b"CDEF", 183, browser_cdef),
             (b"CDEF", 184, struct.pack(f">{len(drag_cdef)}H", *drag_cdef)),

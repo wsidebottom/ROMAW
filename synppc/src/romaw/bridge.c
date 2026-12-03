@@ -38,6 +38,7 @@
 #include "BinaryDecimal.h"
 #include "StdFilePkg.h"
 #include "OSUtil.h"
+#include "VRetraceMgr.h"
 #include "DeviceMgr.h"
 #include "rsys/mman.h"
 #include "synppc/ppc.h"
@@ -127,6 +128,13 @@ typedef struct ppc_allocation {
     int libc;
 } ppc_allocation;
 
+typedef struct ppc_deferred_task {
+    struct ppc_deferred_task* next;
+    uint32 record;
+    uint32 vector;
+    uint32 parameter;
+} ppc_deferred_task;
+
 typedef struct ppc_callback_stack {
     struct ppc_callback_stack* next;
     unsigned char* memory;
@@ -209,9 +217,13 @@ typedef struct {
     char translation_path[4096];
     ppc_allocation* allocations;
     ppc_callback_stack* callback_stacks;
+    ppc_deferred_task* deferred_head;
+    ppc_deferred_task* deferred_tail;
     ppc_shutdown_callback* shutdown_callbacks;
     int shutting_down;
     unsigned callback_depth, allocating_callback_stack;
+    uint32_t exception_handler;
+    int handling_exception;
     const ROMlib_ppc_registers* native_caller;
     ppc_import* imports;
     unsigned n_imports;
@@ -229,6 +241,7 @@ typedef struct {
     ppc_fragment* graph_stack[512];
     uint32 loader_vectors;
     uint32 closure, ctype_data, iob_data, carbon_data, flt_max, dbl_max;
+    uint32 carbon_pm_log, carbon_pm_mutex_table;
     uint32 som_allocator_data;
     uint32 carbon_cf_callback_vectors[ROMLIB_CARBON_CF_CALLBACK_COUNT];
     uint32 carbon_system_allocator, carbon_system_workers[ROMLIB_CARBON_CF_SYSTEM_WORKER_COUNT];
@@ -1108,6 +1121,70 @@ uint32_t ROMlib_carbon_canonical_cf_callbacks(uint32_t record, const void* refer
 /* Numeric constants and runtime-native callback records keep stable guest
    addresses for the launch. Explicit lookup on a real CFM connection still
    returns the real image's address. */
+static uint32 ppc_carbon_pm_log_storage(ppc_context* ctx)
+{
+    if (!ctx->carbon_pm_log) {
+        const size_t size = ROMLIB_CARBON_PM_LOG_NAMES + ROMLIB_CARBON_PM_LOG_NAMES_BYTES;
+        uint32 base;
+        uint32* storage = ppc_allocate(ctx, size, 4, &base);
+        if (!storage)
+            return 0;
+        memset(storage, 0, size);
+        storage[ROMLIB_CARBON_PM_LOG_CONTROL_SLOT / 4] = CL(base + ROMLIB_CARBON_PM_LOG_CONTROL);
+        storage[ROMLIB_CARBON_PM_LOG_CONTROL / 4 + 1] = CL(base + ROMLIB_CARBON_PM_LOG_CATEGORIES);
+        ctx->carbon_pm_log = base;
+    }
+    return ctx->carbon_pm_log;
+}
+
+PUBLIC int ROMlib_carbon_format_text(const ROMlib_carbon_ppc_frame* call, unsigned format_word,
+                                     char** text, size_t* length)
+{
+    if (!ppc_active_context || !call || format_word >= NELEM(call->words))
+        return 0;
+    ROMlib_ppc_registers regs = {0};
+    regs.gpr[1] = call->stack;
+    memcpy(regs.gpr + 3, call->words, sizeof call->words);
+    return ROMlib_ppc_format_text(&regs, ppc_memory, ppc_active_context, call->words[format_word],
+                                  format_word + 1, text, length);
+}
+
+PUBLIC uint32_t ROMlib_carbon_pm_log_storage(void)
+{
+    return ppc_active_context ? ppc_carbon_pm_log_storage(ppc_active_context) : 0;
+}
+
+static uint32 ppc_carbon_pm_mutex_table(ppc_context* ctx)
+{
+    if (ctx->carbon_pm_mutex_table)
+        return ctx->carbon_pm_mutex_table;
+
+    static const char* const names[] = {"Destroy", "Retain", "Release", "Lock", "TryLock", "Unlock"};
+    _Static_assert(NELEM(names) == ROMLIB_CARBON_PM_MUTEX_METHOD_COUNT, "PMMutex vtable");
+    const ROMlib_carbon_frame_entry* methods = ROMlib_carbon_pm_mutex_methods();
+    uint32 address;
+    uint32* table = ppc_allocate(ctx, (NELEM(names) + 1) * sizeof(uint32), 4, &address);
+    if (!table)
+        return 0;
+    table[0] = CL(UINT32_MAX);
+    for (size_t i = 0; i < NELEM(names); ++i) {
+        uint32 vector;
+        const ppc_import binding = {.function = methods[i], .magic = ROMLIB_CARBON_PPC_FRAME};
+        if (!ppc_install_import(ctx, binding, "CarbonPMMutex", names[i], 2, &vector)) {
+            ppc_release(ctx, table);
+            return 0;
+        }
+        table[i + 1] = CL(vector);
+    }
+    ctx->carbon_pm_mutex_table = address;
+    return address;
+}
+
+PUBLIC uint32_t ROMlib_carbon_pm_mutex_table(void)
+{
+    return ppc_active_context ? ppc_carbon_pm_mutex_table(ppc_active_context) : 0;
+}
+
 PRIVATE int ppc_carbon_data(ppc_context* ctx, const char* library, const char* name, uint32* address)
 {
 
@@ -1119,6 +1196,21 @@ PRIVATE int ppc_carbon_data(ppc_context* ctx, const char* library, const char* n
             continue;
         if (cfm_architecture(ctx) == kMotorola68KArch && strcmp(library, "MathLib"))
             return 0;
+        if (data[index].kind == ROMLIB_CARBON_DATA_PM_LOG_CONTROLS) {
+            /* Saved code and its clients must see the same writable pointer. */
+            const int original = ppc_external_symbol(ctx, library, name, 1, address);
+            if (original)
+                return original > 0;
+            *address = ppc_carbon_pm_log_storage(ctx);
+            return *address != 0;
+        }
+        if (data[index].kind == ROMLIB_CARBON_DATA_PM_MUTEX_TABLE) {
+            const int original = ppc_external_symbol(ctx, library, name, 1, address);
+            if (original)
+                return original > 0;
+            *address = ppc_carbon_pm_mutex_table(ctx);
+            return *address != 0;
+        }
         if (data[index].kind == ROMLIB_CARBON_DATA_SYSTEM_ALLOCATOR) {
             if (ppc_external_symbol(ctx, data[index].reference_library, name, 1, address) != 1)
                 return 0;
@@ -4728,8 +4820,9 @@ PRIVATE int ppc_thread_service(ppc_context* ctx, const char* name, ROMlib_ppc_re
                                          ppc_thread_exiting,
                                          ppc_thread_stack_space,
                                          ppc_thread_invoke,
-                                         ROMlib_carbon_mp_task_storage_reset};
-    int result = ROMlib_ppc_threads_service(&ctx->threads, &env, name, r, !ctx->callback_depth);
+                                         ROMlib_carbon_mp_task_storage_reset,
+                                         ROMlib_carbon_mp_post_queue};
+    int result = ROMlib_ppc_threads_service(&ctx->threads, &env, name, r, !ctx->callback_depth && r->gpr[1]);
     if (result == 2 || ctx->exited)
         r->lr = ctx->halt;
     return ctx->error[0] ? -1 : result;
@@ -5362,7 +5455,7 @@ PRIVATE int ppc_layer_dispatch(ppc_context* ctx, const char* import, ROMlib_ppc_
     return 0;
 }
 
-PRIVATE int ppc_service(void* opaque, uint32 id, ROMlib_ppc_registers* r)
+PRIVATE int ppc_dispatch_service(void* opaque, uint32 id, ROMlib_ppc_registers* r)
 {
     ppc_context* ctx = opaque;
     ppc_import snapshot, *binding;
@@ -5525,6 +5618,17 @@ PRIVATE int ppc_service(void* opaque, uint32 id, ROMlib_ppc_registers* r)
     return ppc_call_typed_native(ctx, &native, r);
 }
 
+PRIVATE int ppc_service(void* opaque, uint32 id, ROMlib_ppc_registers* r)
+{
+    ppc_context* ctx = opaque;
+    /* A suspended task must expose the live service frame and resume with
+       any changes made through MPSetTaskState. */
+    ROMlib_ppc_registers* previous = ROMlib_ppc_threads_bind_registers(ctx->threads, r);
+    const int ok = ppc_dispatch_service(opaque, id, r);
+    ROMlib_ppc_threads_bind_registers(ctx->threads, previous);
+    return ok;
+}
+
 int ROMlib_carbon_call_romaw_service(const char* name, ROMlib_carbon_ppc_frame* call_frame)
 {
     ppc_context* ctx = ppc_active_context;
@@ -5604,6 +5708,71 @@ PRIVATE int ppc_power_wait(void* opaque, int waiting)
     return 1;
 }
 
+PUBLIC int ROMlib_carbon_install_deferred_task(ROMlib_carbon_ppc_frame* call)
+{
+    ppc_context* ctx = ppc_active_context;
+    if (!ctx || cfm_architecture(ctx) != kPowerPCArch || ppc_system_enabled)
+        return 0;
+    const uint32 address = call->words[0];
+    Byte* record = address ? ppc_memory(ctx, address, 20, TRUE) : NULL;
+    if (!record || record[4] != 0 || record[5] != 7) {
+        call->words[0] = (uint32)(int32)paramErr;
+        return 1;
+    }
+    uint32 procedure, parameter;
+    memcpy(&procedure, record + 8, sizeof procedure);
+    memcpy(&parameter, record + 12, sizeof parameter);
+    const uint32 vector = ppc_callback_vector(ctx, CL(procedure));
+    if (!vector)
+        return 0;
+
+    for (ppc_deferred_task* pending = ctx->deferred_head; pending; pending = pending->next)
+        if (pending->record == address) {
+            call->words[0] = (uint32)(int32)qErr;
+            return 1;
+        }
+    ppc_deferred_task* task = calloc(1, sizeof *task);
+    if (!task) {
+        call->words[0] = (uint32)(int32)memFullErr;
+        return 1;
+    }
+    task->record = address;
+    task->vector = vector;
+    task->parameter = CL(parameter);
+    memset(record, 0, 4);
+    if (ctx->deferred_tail) {
+        void* link = ppc_memory(ctx, ctx->deferred_tail->record, 4, TRUE);
+        if (link) {
+            const uint32 encoded = CL(address);
+            memcpy(link, &encoded, sizeof encoded);
+        }
+        ctx->deferred_tail->next = task;
+    }
+    else
+        ctx->deferred_head = task;
+    ctx->deferred_tail = task;
+    call->words[0] = noErr;
+    return 1;
+}
+
+PRIVATE void ppc_clear_deferred_link(ppc_context* ctx, const ppc_deferred_task* task)
+{
+    void* link = ppc_memory(ctx, task->record, 4, TRUE);
+    if (link)
+        memset(link, 0, 4);
+}
+
+PRIVATE void ppc_discard_deferred_tasks(ppc_context* ctx)
+{
+    while (ctx->deferred_head) {
+        ppc_deferred_task* task = ctx->deferred_head;
+        ctx->deferred_head = task->next;
+        ppc_clear_deferred_link(ctx, task);
+        free(task);
+    }
+    ctx->deferred_tail = NULL;
+}
+
 PRIVATE void ppc_poll(void* opaque)
 {
     ppc_context* ctx = opaque;
@@ -5613,8 +5782,22 @@ PRIVATE void ppc_poll(void* opaque)
     }
     check_virtual_interrupt();
     if (!ctx->callback_depth && !ctx->exited && !ctx->error[0]) {
+        if (ctx->deferred_head) {
+            ppc_deferred_task* task = ctx->deferred_head;
+            ctx->deferred_head = task->next;
+            if (!ctx->deferred_head)
+                ctx->deferred_tail = NULL;
+            ppc_clear_deferred_link(ctx, task);
+            const uint32 vector = task->vector;
+            uint32 parameter = task->parameter;
+            free(task);
+            if (!ppc_invoke_callback_stack(ctx, vector, &parameter, 1, NULL, NULL))
+                return;
+        }
         ROMlib_carbon_mp_poll_timers(ctx);
         ROMlib_carbon_sound_input_poll();
+        ROMlib_carbon_keychain_poll();
+        ROMlib_carbon_poll_speech_recognizers();
     }
 }
 
@@ -5957,6 +6140,77 @@ PRIVATE int ppc_system_service_gate(void* opaque, uint32 physical, uint32 opcode
     return 1;
 }
 
+PUBLIC int ROMlib_carbon_install_exception_handler(ROMlib_carbon_ppc_frame* call)
+{
+    ppc_context* ctx = ppc_active_context;
+    if (!ctx || !call || cfm_architecture(ctx) != kPowerPCArch || ppc_system_enabled)
+        return 0;
+    uint32_t previous = ctx->exception_handler;
+    ctx->exception_handler = call->words[0];
+    call->words[0] = previous;
+    return 1;
+}
+
+/* Layout of the 32-bit Exception Manager's guest structures. The
+   upper halves of the integer registers and 750-only absent fields
+   are initialized to zero. Floating-point images retain all 64 bits. */
+typedef struct {
+    uint32_t information[6];
+    uint32_t machine[16];
+    uint32_t gpr[32][2];
+    uint32_t fpr[32][2];
+    uint32_t fpscr, reserved;
+} ppc_exception_image;
+
+PRIVATE int ppc_handle_classic_exception(ppc_context* ctx, uint32_t kind, ROMlib_ppc_registers* r)
+{
+    if (!ctx->exception_handler || ctx->handling_exception || ctx->error[0])
+        return 0;
+    ctx->handling_exception = 1;
+    ppc_exception_image* image = (ppc_exception_image*)NewPtrClear(sizeof *image);
+    if (!image) {
+        ctx->handling_exception = 0;
+        return 0;
+    }
+    uint32_t image_address = US_TO_SYN68K(image);
+    image->information[0] = CL(kind);
+    image->information[1] = CL(image_address + offsetof(ppc_exception_image, machine));
+    image->information[2] = CL(image_address + offsetof(ppc_exception_image, gpr));
+    image->information[3] = CL(image_address + offsetof(ppc_exception_image, fpr));
+    image->machine[1] = CL(r->ctr);
+    image->machine[3] = CL(r->lr);
+    image->machine[5] = CL(r->pc);
+    image->machine[6] = CL(r->cr);
+    image->machine[7] = CL(r->xer);
+    image->machine[10] = CL(kind);
+    image->fpscr = CL(r->fpscr);
+    for (unsigned reg = 0; reg < 32; ++reg) {
+        uint64_t bits;
+        memcpy(&bits, &r->fpr[reg], sizeof bits);
+        image->gpr[reg][1] = CL(r->gpr[reg]);
+        image->fpr[reg][0] = CL((uint32_t)(bits >> 32));
+        image->fpr[reg][1] = CL((uint32_t)bits);
+    }
+    uint32_t result;
+    int resume = ppc_invoke_callback_stack(ctx, ctx->exception_handler, &image_address, 1, &result, NULL) && !result;
+    if (resume) {
+        r->ctr = CL(image->machine[1]);
+        r->lr = CL(image->machine[3]);
+        r->pc = CL(image->machine[5]);
+        r->cr = CL(image->machine[6]);
+        r->xer = CL(image->machine[7]);
+        r->fpscr = CL(image->fpscr);
+        for (unsigned reg = 0; reg < 32; ++reg) {
+            uint64_t bits = ((uint64_t)CL(image->fpr[reg][0]) << 32) | CL(image->fpr[reg][1]);
+            r->gpr[reg] = CL(image->gpr[reg][1]);
+            memcpy(&r->fpr[reg], &bits, sizeof bits);
+        }
+    }
+    DisposPtr((Ptr)image);
+    ctx->handling_exception = 0;
+    return resume;
+}
+
 PRIVATE int ppc_execute(ppc_context* ctx, ROMlib_ppc_registers* r)
 {
     ROMlib_ppc_environment env;
@@ -6013,7 +6267,9 @@ PRIVATE int ppc_execute(ppc_context* ctx, ROMlib_ppc_registers* r)
     /* A native caller belongs only to its suspended native service. Polls
        during guest execution must not reuse that service's old stack. */
     ctx->native_caller = NULL;
-    ok = ROMlib_ppc_execute(r, &env);
+    do {
+        ok = ROMlib_ppc_execute(r, &env);
+    } while (!ok && env.classic_exception && ppc_handle_classic_exception(ctx, env.classic_exception, r));
     ctx->native_caller = previous_caller;
     if (env.native_blocks)
         fprintf(stderr, "trace: PPC JIT executed %llu instructions in %llu blocks (%llu compilations, %llu cached)\n",
@@ -6148,6 +6404,13 @@ PRIVATE uint32 ppc_callback_vector_depth(ppc_context* ctx, uint32 address, unsig
 PRIVATE uint32 ppc_callback_vector(ppc_context* ctx, uint32 address)
 {
     return ppc_callback_vector_depth(ctx, address, 0);
+}
+
+PUBLIC uint32_t ROMlib_carbon_ppc_callback_vector(uint32_t procedure)
+{
+    ppc_context* ctx = ppc_active_context;
+    return ctx && !ctx->error[0] && cfm_architecture(ctx) == kPowerPCArch && procedure
+               ? ppc_callback_vector(ctx, procedure) : 0;
 }
 
 /* Keep interrupt/native callback stacks outside the application partition.
@@ -6607,6 +6870,52 @@ PUBLIC int ROMlib_carbon_mp_yield(uint32_t stack)
     if (ctx->callback_depth || !ctx->native_caller)
         return 0;
     return ROMlib_ppc_threads_yield(ctx->threads, stack);
+}
+
+PUBLIC int32_t ROMlib_carbon_mp_create_task(const uint32_t arguments[8])
+{
+    if (!ppc_active_context || ppc_active_context->exited)
+        return -29298;
+    ROMlib_ppc_registers registers = {0};
+    memcpy(registers.gpr + 3, arguments, 8 * sizeof arguments[0]);
+    registers.gpr[1] = 0;
+    if (ppc_thread_service(ppc_active_context, "MPCreateTask", &registers) != 1)
+        return -29298;
+    return (int32_t)registers.gpr[3];
+}
+
+PUBLIC int32_t ROMlib_carbon_mp_terminate_task(uint32_t task, uint32_t status, uint32_t stack)
+{
+    ppc_context* ctx = ppc_active_context;
+    if (!ctx || !ctx->threads)
+        return -29299;
+    if (ctx->callback_depth || ctx->exited)
+        return -29298;
+    ROMlib_ppc_registers registers = {0};
+    registers.gpr[1] = stack;
+    registers.gpr[3] = task;
+    registers.gpr[4] = status;
+    const int result = ppc_thread_service(ctx, "MPTerminateTask", &registers);
+    if (result == 2)
+        return 0; /* The native dispatch boundary observes the cancelled fiber. */
+    return result == 1 ? (int32_t)registers.gpr[3] : -29298;
+}
+
+PUBLIC int32_t ROMlib_carbon_mp_task_query(const char* name, uint32_t task, uint32_t argument, uint32_t output,
+                                          uint32_t stack)
+{
+    ppc_context* ctx = ppc_active_context;
+    if (!ctx || (!ctx->threads && strcmp(name, "MPRegisterDebugger")))
+        return -29299;
+    ROMlib_ppc_registers registers = {0};
+    registers.gpr[1] = stack;
+    registers.gpr[3] = task;
+    registers.gpr[4] = argument;
+    registers.gpr[5] = output;
+    if (ctx->callback_depth && (!strcmp(name, "MPThrowException") || !strcmp(name, "MPDisposeTaskException")))
+        return -29298;
+    const int result = ppc_thread_service(ctx, name, &registers);
+    return result == 1 ? (int32_t)registers.gpr[3] : result == 2 ? 0 : -29298;
 }
 
 PUBLIC uint32_t ROMlib_carbon_mp_current_task(void)
@@ -8731,6 +9040,18 @@ PRIVATE int ppc_closure_members(ppc_fragment* root, ppc_dependency* dependencies
     return 1;
 }
 
+static int ppc_live_control_validator(ROMlib_carbon_ppc_frame* call)
+{
+    ControlHandle control = call->words[0] ? ROMlib_carbon_try_guest_memory(call->words[0], sizeof *control, 0) : NULL;
+    if (ROMlib_live_control_aux(control)) {
+        call->words[0] = TRUE;
+        return 1;
+    }
+    ROMlib_carbon_reference saved;
+    return ROMlib_carbon_probe_reference("ControlsLib", "IsValidControlHandle", &saved) &&
+           ROMlib_carbon_invoke_frame(saved.function, call);
+}
+
 PRIVATE OSErr ppc_find_connection_symbol(ppc_context* ctx, uint32 connection, const char* name, uint32* value,
                                          unsigned* type)
 {
@@ -8748,8 +9069,33 @@ PRIVATE OSErr ppc_find_connection_symbol(ppc_context* ctx, uint32 connection, co
                 return fragSymbolNotFound;
         }
     }
-    else if (!ROMlib_pef_find_symbol(fragment->image, name, value, type))
-        return fragSymbolNotFound;
+    else {
+        if (!ROMlib_pef_find_symbol(fragment->image, name, value, type))
+            return fragSymbolNotFound;
+        if (*type == 2 && cfm_architecture(ctx) == kPowerPCArch && !strcmp(fragment->name, "ControlsLib")) {
+            const bool property = !strncmp(name, "Get", 3) || !strncmp(name, "Set", 3) ||
+                                  !strncmp(name, "Remove", 6) || !strncmp(name, "Change", 6);
+            const char* operation = strstr(name, "Control");
+            ppc_import binding = {0};
+            if (!strcmp(name, "IsValidControlHandle")) {
+                binding.function = ppc_live_control_validator;
+                binding.magic = ROMLIB_CARBON_PPC_FRAME;
+            }
+            else if ((property && operation &&
+                      (!strncmp(operation, "ControlProperty", sizeof "ControlProperty" - 1) ||
+                       !strncmp(operation, "ControlSystemProperty", sizeof "ControlSystemProperty" - 1))) ||
+                     !strcmp(name, "IsControlDragTrackingEnabled") || !strcmp(name, "SetControlDragTrackingEnabled") ||
+                     !strcmp(name, "HandleControlDragTracking") || !strcmp(name, "HandleControlDragReceive")) {
+                const ROMlib_carbon_export* entry = ROMlib_carbon_find_export(name, *type);
+                if (entry) {
+                    binding.function = entry->function;
+                    binding.magic = entry->signature;
+                }
+            }
+            if (binding.function && !ppc_install_import(ctx, binding, fragment->name, name, *type, value))
+                return fragSymbolNotFound;
+        }
+    }
     return noErr;
 }
 
@@ -10128,8 +10474,6 @@ PRIVATE int cfm_launch_fragment(FSSpecPtr spec, uint32 offset, uint32 length, ui
         }
 
 done: {
-    if (architecture == kPowerPCArch)
-        ROMlib_carbon_sound_input_reset(0);
     ROMlib_carbon_url_access_reset();
     ROMlib_carbon_icon_services_reset();
     ROMlib_carbon_drag_reset();
@@ -10140,6 +10484,9 @@ done: {
     ctx.threads = NULL;
     ppc_context* previous = ppc_active_context;
     ppc_active_context = &ctx;
+    if (architecture == kPowerPCArch)
+        ROMlib_carbon_sound_input_reset(0);
+    ROMlib_carbon_speech_stop_recognizers();
     ROMlib_carbon_navigation_reset();
     ROMlib_carbon_nsl_reset();
     ROMlib_carbon_font_sync_reset();
@@ -10164,6 +10511,7 @@ done: {
         ppc_save_aot(&ctx, "saved cache");
         ROMlib_ppc_translation_cache_destroy(ctx.translations);
     }
+    ppc_discard_deferred_tasks(&ctx);
     ROMlib_pef_unload(image);
     for (i = 0; i < ctx.n_segments; ++i)
         HUnlock(ctx.segments[i]);
@@ -10264,6 +10612,7 @@ PUBLIC void ROMlib_cfm68k_shutdown(void)
                                  stack->address + 256 * 1024 - 256, 0, NULL))
                 fprintf(stderr, "CFM-68K plug-in termination failed: %s\n", ctx->error);
         }
+    ppc_discard_deferred_tasks(ctx);
     ppc_active_context = NULL;
     ppc_free_closures(ctx);
     while (ctx->fragments) {

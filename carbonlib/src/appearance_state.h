@@ -3453,6 +3453,202 @@ static int scenario_read(const ROMlib_carbon_reference* ref, uint32_t collection
     return 1;
 }
 
+static int carbon_GetUserScenarioFileName(ROMlib_carbon_ppc_frame* call)
+{
+    const uint32_t address = call->words[0];
+    if (!address)
+        return appearance_client_result(call, noErr);
+    Byte* output = ROMlib_carbon_try_guest_memory(address, 1, 1);
+    if (!output)
+        return appearance_client_result(call, paramErr);
+    *output = 0;
+
+    const Handle name = GetResource(TICK("STR "), -20233);
+    if (!name) {
+        const OSErr error = ResError();
+        return appearance_client_result(call, error ? error : resNotFound);
+    }
+    const Size extent = GetHandleSize(name);
+    const Byte* data = (const Byte*)STARH(name);
+    if (!data || extent < 1 || data[0] >= extent)
+        return appearance_client_result(call, resNotFound);
+    output = ROMlib_carbon_try_guest_memory(address, data[0] + 1, 1);
+    if (!output)
+        return appearance_client_result(call, paramErr);
+    memmove(output, data, data[0] + 1);
+    return appearance_client_result(call, noErr);
+}
+
+static int scenario_add_resource(const ROMlib_carbon_reference* ref, uint32_t handle, uint32_t type, uint32_t id,
+                                 uint32_t* status)
+{
+    const uint32_t args[] = {handle, type, id, US_TO_SYN68K(ref->toc) - 0x75b3};
+    if (!cfp_private(ref, 0x3d980, args, NELEM(args), NULL))
+        return 0;
+    *status = ResError();
+    return 1;
+}
+
+static int carbon_SaveUserScenario(ROMlib_carbon_ppc_frame* call)
+{
+    const uint32_t collection = call->words[0];
+    int16_t* output = call->words[2] ? ROMlib_carbon_try_guest_memory(call->words[2], sizeof *output, 1) : NULL;
+    if (!collection || !output)
+        return appearance_client_result(call, paramErr);
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_load_reference("AppearanceLib", "SaveUserScenario", &ref))
+        return 0;
+    if (!appearance_reference_layout(&ref, 0x8990))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    _Alignas(8) Byte heap[8] = {0};
+    _Alignas(8) int16_t file = 0, picture_id = 0;
+    _Alignas(8) uint32_t picture_copy = CL(call->words[1]);
+    _Alignas(8) Byte user = 1;
+    const uint32_t heap_address = US_TO_SYN68K(heap);
+    if (!cfp_private(&ref, 0x3c8b8, &heap_address, 1, NULL))
+        return 0;
+    const int16_t previous_file = CurResFile();
+    const uint32_t open[] = {US_TO_SYN68K(&file), 1};
+    uint32_t status = 0;
+    int ok = cfp_private(&ref, 0x9330, open, NELEM(open), &status);
+    const bool opened = ok && !(int16_t)status;
+    uint32_t id = 0;
+    Handle flattened = NULL;
+    bool copied = false, picture_added = false, epic_added = false, user_added = false, scenario_added = false;
+
+    if (opened) {
+        const uint32_t type = TICK("scen");
+        ok = cfp_private(&ref, 0x3d968, &type, 1, &id);
+        if (ok && !(flattened = NewHandle(0)))
+            status = MemError();
+    }
+    if (opened && ok && !(int16_t)status && picture_copy) {
+        const uint32_t copy = US_TO_SYN68K(&picture_copy);
+        ok = cfp_private(&ref, 0x3cc18, &copy, 1, &status);
+        copied = ok && !(int16_t)status;
+        if (copied) {
+            const uint32_t type = TICK("PICT");
+            uint32_t resource_id;
+            ok = cfp_private(&ref, 0x3d968, &type, 1, &resource_id) &&
+                 scenario_add_resource(&ref, CL(picture_copy), type, resource_id, &status);
+            picture_added = ok && !(int16_t)status;
+            if (picture_added) {
+                picture_id = CW((int16_t)resource_id);
+                const uint32_t item[] = {collection, TICK("epic"), 0, sizeof picture_id, US_TO_SYN68K(&picture_id)};
+                ok = cfp_private(&ref, 0x3c570, item, NELEM(item), &status);
+                epic_added = ok && !(int16_t)status;
+            }
+        }
+    }
+    if (opened && ok && !(int16_t)status) {
+        const uint32_t item[] = {collection, TICK("user"), 0, sizeof user, US_TO_SYN68K(&user)};
+        ok = cfp_private(&ref, 0x3c570, item, NELEM(item), &status);
+        user_added = ok && !(int16_t)status;
+        if (user_added) {
+            const uint32_t flatten[] = {collection, US_TO_SYN68K(flattened)};
+            ok = cfp_private(&ref, 0x3d998, flatten, NELEM(flatten), &status);
+            if (ok && !(int16_t)status) {
+                ok = scenario_add_resource(&ref, US_TO_SYN68K(flattened), TICK("scen"), id, &status);
+                scenario_added = ok && !(int16_t)status;
+            }
+        }
+    }
+    if (!scenario_added) {
+        const uint32_t remove_user[] = {collection, TICK("user"), 0};
+        const uint32_t remove_epic[] = {collection, TICK("epic"), 0};
+        if (user_added)
+            ok = cfp_private(&ref, 0x3d9b0, remove_user, NELEM(remove_user), NULL) && ok;
+        if (epic_added)
+            ok = cfp_private(&ref, 0x3d9b0, remove_epic, NELEM(remove_epic), NULL) && ok;
+        if (copied) {
+            const uint32_t address = CL(picture_copy);
+            const bool removed = !picture_added || cfp_private(&ref, 0x3c6a8, &address, 1, NULL);
+            if (removed)
+                DisposHandle((Handle)SYN68K_TO_US(address));
+            ok = removed && ok;
+        }
+        if (flattened)
+            DisposHandle(flattened);
+    }
+    if (opened) {
+        CloseResFile(Cx(file));
+        const OSErr close_status = ResError();
+        UseResFile(previous_file);
+        if (scenario_added && close_status)
+            status = close_status;
+    }
+    if (scenario_added && !(int16_t)status) {
+        const int16_t encoded = CW((int16_t)id);
+        memcpy(output, &encoded, sizeof encoded);
+    }
+    return cfp_private(&ref, 0x3c948, &heap_address, 1, NULL) && ok &&
+           appearance_client_result(call, (int16_t)status);
+}
+
+static int carbon_DeleteUserScenario(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_load_reference("AppearanceLib", "DeleteUserScenario", &ref))
+        return 0;
+    if (!appearance_reference_layout(&ref, 0x8c1c))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    _Alignas(8) Byte heap[8] = {0};
+    _Alignas(8) int16_t file = 0;
+    const uint32_t heap_address = US_TO_SYN68K(heap);
+    if (!cfp_private(&ref, 0x3c8b8, &heap_address, 1, NULL))
+        return 0;
+    const int16_t previous_file = CurResFile();
+    const uint32_t open[] = {US_TO_SYN68K(&file), 0};
+    uint32_t status = 0, collection = 0;
+    int ok = cfp_private(&ref, 0x9330, open, NELEM(open), &status);
+    const bool opened = ok && !(int16_t)status;
+    if (opened) {
+        ok = cfp_private(&ref, 0x3c2b8, NULL, 0, &collection);
+        if (!collection)
+            status = memFullErr;
+    }
+    if (ok && collection) {
+        Handle resource = Get1Resource(TICK("scen"), (int16_t)call->words[0]);
+        status = (uint32_t)(int32_t)-30571;
+        if (resource) {
+            const uint32_t unflatten[] = {collection, US_TO_SYN68K(resource)};
+            ok = cfp_private(&ref, 0x3c378, unflatten, NELEM(unflatten), &status);
+            if (ok && !(int16_t)status) {
+                _Alignas(8) int16_t picture_id = 0;
+                uint32_t size;
+                ok = scenario_read(&ref, collection, TICK("epic"), sizeof picture_id, &picture_id, &size);
+                if (ok && size == sizeof picture_id) {
+                    Handle picture = Get1Resource(TICK("PICT"), Cx(picture_id));
+                    if (picture) {
+                        const uint32_t address = US_TO_SYN68K(picture);
+                        ok = cfp_private(&ref, 0x3c6a8, &address, 1, NULL);
+                        if (ok)
+                            DisposHandle(picture);
+                    }
+                }
+                else if (ok)
+                    status = (uint32_t)(int32_t)-5751;
+                if (ok) {
+                    const uint32_t address = US_TO_SYN68K(resource);
+                    ok = cfp_private(&ref, 0x3c6a8, &address, 1, NULL);
+                    if (ok)
+                        DisposHandle(resource);
+                }
+            }
+        }
+    }
+    if (collection)
+        ok = cfp_private(&ref, 0x3c498, &collection, 1, NULL) && ok;
+    if (opened) {
+        CloseResFile(Cx(file));
+        UseResFile(previous_file);
+    }
+    return cfp_private(&ref, 0x3c948, &heap_address, 1, NULL) && ok &&
+           appearance_client_result(call, (int16_t)status);
+}
+
 static int scenario_read_string(const ROMlib_carbon_reference* ref, uint32_t collection, uint32_t tag, Str255 text)
 {
     uint32_t size;

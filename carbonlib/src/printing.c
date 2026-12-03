@@ -23,6 +23,7 @@
 #include "internal.h"
 #include "MemoryMgr.h"
 #include <stdio.h>
+#include <time.h>
 
 enum print_operation_kind {
     pm_plain,
@@ -135,18 +136,71 @@ int ROMlib_carbon_PMDebugBreak(ROMlib_carbon_ppc_frame* call)
     return print_debug_message(call, "_PMDebugBreak", 0x82c10, 0x63, 0);
 }
 
-int ROMlib_carbon_PMLogInit(ROMlib_carbon_ppc_frame* call)
-{
-    ROMlib_carbon_reference ref;
-    if (!ROMlib_carbon_reference_function("CarbonLib", "PMLogInit", &ref))
-        return 0;
-    if (!use_print_profile(&ref, 0x9703c))
-        return ROMlib_carbon_invoke_frame(ref.function, call);
+enum { print_log_category_words = ROMLIB_CARBON_PM_LOG_CATEGORY_BYTES / sizeof(uint32_t) };
+typedef uint32_t print_log_categories[ROMLIB_CARBON_PM_LOG_CATEGORY_COUNT][print_log_category_words];
 
+static void print_log_categories_init(print_log_categories table, uint32_t names)
+{
     static const uint8_t category_name_offsets[] = {
         0x00, 0x12, 0x1c, 0x28, 0x33, 0x3d, 0x43, 0x49, 0x56, 0x5d, 0x64, 0x73,
         0x80, 0x87, 0x93, 0xa3, 0xad, 0xb5, 0xbd, 0xc5, 0xcd, 0xd5, 0xdb,
     };
+    _Static_assert(NELEM(category_name_offsets) == ROMLIB_CARBON_PM_LOG_CATEGORY_COUNT, "print log categories");
+    memset(table, 0, sizeof(print_log_categories));
+    for (size_t i = 0; i < NELEM(category_name_offsets); ++i) {
+        uint8_t* record = (uint8_t*)table[i];
+        record[0] = (uint8_t)i;
+        record[12] = 3;
+        table[i][1] = CL(names + category_name_offsets[i]);
+        table[i][2] = CL((uint32_t)i);
+        table[i][4] = CL(1);
+    }
+}
+
+static int print_log_init_without_reference(void)
+{
+    static const char names[] =
+        "ClientPrintingLib\0Converter\0DataBrowser\0JobManager\0JobTicket\0LPRIO\0PAPIO\0"
+        "PB_AppleTalk\0PB_LPR\0PB_USB\0PCBrowserUtils\0PMPostScript\0PPDLib\0PrintCenter\0"
+        "PrintJobCreator\0Utilities\0Unused1\0Unused2\0Unused3\0Unused4\0Unused5\0Other\0!!! Invalid !!!";
+    _Static_assert(sizeof names == ROMLIB_CARBON_PM_LOG_NAMES_BYTES, "print log names");
+
+    const uint32_t base = ROMlib_carbon_pm_log_storage();
+    if (!base)
+        return 0;
+    uint32_t initialized;
+    if (!cfp_get(base + ROMLIB_CARBON_PM_LOG_INITIALIZED, &initialized))
+        return 0;
+    if (initialized)
+        return 1;
+
+    uint32_t control;
+    if (!cfp_get(base + ROMLIB_CARBON_PM_LOG_CONTROL_SLOT, &control) || !control)
+        return 0;
+
+    const uint32_t name_address = base + ROMLIB_CARBON_PM_LOG_NAMES;
+    void* destination = ROMlib_carbon_try_guest_memory(name_address, sizeof names, 1);
+    void* categories = ROMlib_carbon_try_guest_memory(base + ROMLIB_CARBON_PM_LOG_CATEGORIES,
+                                                       sizeof(print_log_categories), 1);
+    if (!destination || !categories || !cfp_write(control, 0))
+        return 0;
+
+    print_log_categories table;
+    print_log_categories_init(table, name_address);
+    memcpy(destination, names, sizeof names);
+    memcpy(categories, table, sizeof table);
+    return cfp_write(base + ROMLIB_CARBON_PM_LOG_INITIALIZED, 1);
+}
+
+int ROMlib_carbon_PMLogInit(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_probe_reference("CarbonLib", "PMLogInit", &ref))
+        return print_log_init_without_reference();
+    if (!use_print_profile(&ref, 0x9703c))
+        return ROMlib_carbon_load_reference("CarbonLib", "PMLogInit", &ref) &&
+               ROMlib_carbon_invoke_frame(ref.function, call);
+
     const uint32_t toc = US_TO_SYN68K(ref.toc);
     uint32_t state, initialized, categories, counter, counter_slot, names;
     if (!cfp_get(toc - 0x39c, &state) || !state || !cfp_get(state, &initialized))
@@ -157,57 +211,160 @@ int ROMlib_carbon_PMLogInit(ROMlib_carbon_ppc_frame* call)
         !counter_slot || !cfp_get(counter_slot, &counter) || !cfp_get(toc - 0xc8, &names) || !names)
         return 0;
 
-    enum { category_words = 6, log_state_size = 16 };
-    uint32_t table[NELEM(category_name_offsets)][category_words] = {0};
+    enum { log_state_size = 16 };
+    print_log_categories table;
     void* guest_table = categories ? ROMlib_carbon_try_guest_memory(categories, sizeof table, 1) : NULL;
     void* guest_state = ROMlib_carbon_try_guest_memory(state, log_state_size, 1);
     void* guest_counter = counter ? ROMlib_carbon_try_guest_memory(counter, sizeof(uint32_t), 1) : NULL;
     if (!guest_table || !guest_state || !guest_counter)
         return 0;
 
-    for (size_t i = 0; i < NELEM(category_name_offsets); ++i) {
-        uint8_t* record = (uint8_t*)table[i];
-        record[0] = (uint8_t)i;
-        record[12] = 3;
-        table[i][1] = CL(names + category_name_offsets[i]);
-        table[i][2] = CL((uint32_t)i);
-        table[i][4] = CL(1);
-    }
+    print_log_categories_init(table, names);
     memset(guest_counter, 0, sizeof(uint32_t));
     memset(guest_state, 0, log_state_size);
     memcpy(guest_table, table, sizeof table);
     return cfp_write(state, 1);
 }
 
+/* Returns the category record only when the logging controls select it. */
+static int print_log_selection(uint32_t slot, unsigned category, unsigned level, uint32_t* record)
+{
+    uint32_t control, global_enabled, categories;
+    if (!slot || !cfp_get(slot, &control) || !control || !cfp_get(control, &global_enabled) ||
+        control > UINT32_MAX - 4 || !cfp_get(control + 4, &categories) || !categories)
+        return -1;
+    const uint32_t offset = category * ROMLIB_CARBON_PM_LOG_CATEGORY_BYTES;
+    if (categories > UINT32_MAX - offset - ROMLIB_CARBON_PM_LOG_CATEGORY_BYTES)
+        return -1;
+    const uint32_t entry = categories + offset;
+    uint32_t enabled, always_enabled;
+    if (!cfp_get(entry + 16, &enabled) || !cfp_get(entry + 20, &always_enabled))
+        return -1;
+    const uint8_t* cutoff = ROMlib_carbon_guest_memory(entry + 12, 1, 0);
+    if (!cutoff)
+        return -1;
+    *record = entry;
+    return level <= *cutoff && ((global_enabled && enabled) || always_enabled);
+}
+
+static const char* print_log_string(uint32_t address)
+{
+    if (address) {
+        for (size_t i = 0; i < 4096 && i <= UINT32_MAX - address; ++i) {
+            const char* byte = ROMlib_carbon_try_guest_memory(address + i, 1, 0);
+            if (!byte)
+                break;
+            if (!*byte) {
+                const char* value = ROMlib_carbon_try_guest_memory(address, i + 1, 0);
+                if (value)
+                    return value;
+                break;
+            }
+        }
+    }
+    return "Unknown";
+}
+
+static OSErr print_log_write(INTEGER file, const char* text, size_t size)
+{
+    LONGINT count = size;
+    return FSWrite(file, &count, (Ptr)text);
+}
+
+static void print_log_append(uint32_t base, const char* prefix, size_t prefix_length, const char* text, size_t length)
+{
+    Str255 name = {12, 'T', 'i', 'o', 'g', 'a', 'L', 'o', 'g', 'F', 'i', 'l', 'e'};
+    INTEGER file;
+    OSErr status = FSOpen(name, 0, &file);
+    if (status == fnfErr && !Create(name, 0, TICK("ttxt"), TICK("TEXT")))
+        status = FSOpen(name, 0, &file);
+    if (status)
+        return;
+    status = SetFPos(file, fsFromLEOF, 0);
+    uint32_t started;
+    if (!status && cfp_get(base + ROMLIB_CARBON_PM_LOG_FILE_STARTED, &started) && !started) {
+        const time_t now = time(NULL);
+        const char* date = ctime(&now);
+        char header[96];
+        const int used = snprintf(header, sizeof header, "\r=== Updating Log File : %s\r", date ? date : "");
+        if (used > 0 && (size_t)used < sizeof header)
+            status = print_log_write(file, header, used);
+        if (!status)
+            cfp_write(base + ROMLIB_CARBON_PM_LOG_FILE_STARTED, 1);
+    }
+    if (!status && !print_log_write(file, prefix, prefix_length) &&
+        !print_log_write(file, text, length))
+        print_log_write(file, "\r\r", 2);
+    FSClose(file);
+}
+
+static int print_log_add_without_reference(ROMlib_carbon_ppc_frame* call, unsigned category, unsigned level)
+{
+    if (!print_log_init_without_reference())
+        return 0;
+    if (category > 21 || level > 6 || !call->words[4])
+        return 1;
+
+    const uint32_t base = ROMlib_carbon_pm_log_storage();
+    uint32_t record;
+    const int selected = print_log_selection(base + ROMLIB_CARBON_PM_LOG_CONTROL_SLOT, category, level, &record);
+    if (selected <= 0)
+        return selected == 0;
+
+    uint32_t sequence, module;
+    if (!cfp_get(base + ROMLIB_CARBON_PM_LOG_SEQUENCE, &sequence) || !cfp_get(record + 4, &module))
+        return 0;
+
+    char* text;
+    size_t length;
+    if (!ROMlib_carbon_format_text(call, 4, &text, &length))
+        return 0;
+    const char* file = print_log_string(call->words[2]);
+    const char* module_name = print_log_string(module);
+    const int32_t line = call->words[2] ? (int32_t)call->words[3] : 0;
+    static const char* const levels[] = {"ERROR", "WARN", "Outline", "Normal", "Detail", "Debug", ""};
+    static const char layout[] = "--- [%05ld-%s] [Module: %s] [File: %s, %d]\r";
+    ++sequence;
+    const int prefix_length = snprintf(NULL, 0, layout, (long)(int32_t)sequence, levels[level], module_name, file, line);
+    char* prefix = prefix_length >= 0 ? malloc((size_t)prefix_length + 1) : NULL;
+    if (!prefix || !cfp_write(base + ROMLIB_CARBON_PM_LOG_SEQUENCE, sequence)) {
+        free(prefix);
+        free(text);
+        return 0;
+    }
+    snprintf(prefix, (size_t)prefix_length + 1, layout, (long)(int32_t)sequence, levels[level], module_name, file, line);
+    fwrite(prefix, 1, prefix_length, stderr);
+    fwrite(text, 1, length, stderr);
+    fputs("\r\r", stderr);
+    fflush(stderr);
+    print_log_append(base, prefix, prefix_length, text, length);
+    free(prefix);
+    free(text);
+    return 1;
+}
+
 int ROMlib_carbon_PMLogAdd(ROMlib_carbon_ppc_frame* call)
 {
+    const unsigned category = (uint8_t)call->words[0], level = (uint8_t)call->words[1];
     ROMlib_carbon_reference ref;
-    if (!ROMlib_carbon_reference_function("CarbonLib", "PMLogAdd", &ref))
-        return 0;
+    if (!ROMlib_carbon_probe_reference("CarbonLib", "PMLogAdd", &ref))
+        return print_log_add_without_reference(call, category, level);
     if (!use_print_profile(&ref, 0x97044))
-        return ROMlib_carbon_invoke_frame(ref.function, call);
+        return ROMlib_carbon_load_reference("CarbonLib", "PMLogAdd", &ref) &&
+               ROMlib_carbon_invoke_frame(ref.function, call);
 
     ROMlib_carbon_ppc_frame initialize = *call;
     if (!ROMlib_carbon_PMLogInit(&initialize))
         return 0;
-    const unsigned category = (uint8_t)call->words[0], level = (uint8_t)call->words[1];
     if (category > 21 || level > 6 || !call->words[4])
         return 1;
 
-    const uint32_t toc = US_TO_SYN68K(ref.toc);
-    uint32_t control_slot, control, global_enabled, categories;
-    if (!cfp_get(toc - 0x394, &control_slot) || !control_slot || !cfp_get(control_slot, &control) || !control ||
-        !cfp_get(control, &global_enabled) || !cfp_get(control + 4, &categories) || !categories)
+    uint32_t control_slot, record;
+    if (!cfp_get(US_TO_SYN68K(ref.toc) - 0x394, &control_slot))
         return 0;
-    const uint32_t entry = categories + category * 24;
-    uint32_t enabled, always_enabled;
-    if (!cfp_get(entry + 16, &enabled) || !cfp_get(entry + 20, &always_enabled))
-        return 0;
-    const uint8_t* cutoff = ROMlib_carbon_guest_memory(entry + 12, 1, 0);
-    if (!cutoff)
-        return 0;
-    if (level > *cutoff || (!(global_enabled && enabled) && !always_enabled))
-        return 1;
+    const int selected = print_log_selection(control_slot, category, level, &record);
+    if (selected <= 0)
+        return selected == 0;
 
     /* The remaining arguments follow Classic StdCLib's variadic ABI. The saved emitter retains its stream and counter. */
     return ROMlib_carbon_invoke_frame(ref.function, call);
@@ -2159,8 +2316,85 @@ static int print_remove_item_metadata(const ROMlib_carbon_reference* ref, ROMlib
     return cfp_call("CFDictionaryRemoveValue", remove, NELEM(remove), NULL);
 }
 
+static int print_mutex_destroy_method(ROMlib_carbon_ppc_frame* call)
+{
+    const uint32_t mutex = call->words[0];
+    if (!mutex)
+        return 1;
+    uint32_t data;
+    if (mutex > UINT32_MAX - 4 || !cfp_get(mutex + 4, &data) || !data)
+        return 0;
+    void* storage = ROMlib_carbon_try_guest_memory(data, 8, 1);
+    void* object = (call->words[1] & 1) ? ROMlib_carbon_try_guest_memory(mutex, 8, 1) : NULL;
+    if (!storage || ((call->words[1] & 1) && !object))
+        return 0;
+    DisposPtr(storage);
+    if (object)
+        DisposPtr(object);
+    return 1;
+}
+
+static int print_mutex_retain_method(ROMlib_carbon_ppc_frame* call)
+{
+    const uint32_t mutex = call->words[0];
+    uint32_t data, count;
+    if (!mutex || mutex > UINT32_MAX - 4 || !cfp_get(mutex + 4, &data) || !data ||
+        !cfp_get(data, &count) || count >= INT32_MAX || !cfp_write(data, count + 1))
+        return 0;
+    return print_result(call, count + 1);
+}
+
+static int print_mutex_release_method(ROMlib_carbon_ppc_frame* call)
+{
+    const uint32_t mutex = call->words[0], holder = call->words[1];
+    uint32_t data, count, held;
+    if (!mutex || mutex > UINT32_MAX - 4 || !cfp_get(mutex + 4, &data) || !data ||
+        data > UINT32_MAX - 4 || !cfp_get(data, &count) || !count || !cfp_get(data + 4, &held) ||
+        (count == 1 && (int32_t)held > 0) ||
+        (holder && !ROMlib_carbon_try_guest_memory(holder, 4, 1)))
+        return 0;
+    if (!cfp_write(data, --count) || (holder && !cfp_write(holder, 0)))
+        return 0;
+    if (!count) {
+        ROMlib_carbon_ppc_frame destroy = *call;
+        destroy.words[1] = 1;
+        if (!print_mutex_destroy_method(&destroy))
+            return 0;
+    }
+    return print_result(call, count);
+}
+
+/* CarbonLib 1.4 constructs the base mutex. Its Lock and Unlock are blr,
+   and TryLock returns true. Subclasses dispatch through their own table. */
+static int print_mutex_void_method(ROMlib_carbon_ppc_frame* call)
+{
+    (void)call;
+    return 1;
+}
+
+static int print_mutex_try_method(ROMlib_carbon_ppc_frame* call)
+{
+    return print_result(call, 1);
+}
+
+const ROMlib_carbon_frame_entry* ROMlib_carbon_pm_mutex_methods(void)
+{
+    static const ROMlib_carbon_frame_entry methods[ROMLIB_CARBON_PM_MUTEX_METHOD_COUNT] = {
+        print_mutex_destroy_method, print_mutex_retain_method, print_mutex_release_method,
+        print_mutex_void_method, print_mutex_try_method, print_mutex_void_method,
+    };
+    return methods;
+}
+
 static int print_mutex_free(const ROMlib_carbon_reference* ref, uint32_t mutex, uint32_t data)
 {
+    if (!ref) {
+        if (data)
+            DisposPtr(SYN68K_TO_US(data));
+        if (mutex)
+            DisposPtr(SYN68K_TO_US(mutex));
+        return 1;
+    }
     const int released = !data || print_worker(ref, 0x9b768, &data, 1, NULL);
     return (!mutex || print_worker(ref, 0x9b768, &mutex, 1, NULL)) && released;
 }
@@ -2172,9 +2406,29 @@ static int print_mutex_create(const ROMlib_carbon_reference* ref, ROMlib_carbon_
         return print_result(call, paramErr);
     if (!cfp_write(output, 0))
         return 0;
-    const uint32_t table = cfp_toc(ref, (unsigned)-0x38c);
+    const uint32_t table = ref ? cfp_toc(ref, (unsigned)-0x38c) : ROMlib_carbon_pm_mutex_table();
     if (!table)
-        return ROMlib_carbon_invoke_frame(ref->function, call);
+        return ref ? ROMlib_carbon_invoke_frame(ref->function, call) : print_result(call, memFullErr);
+    if (!ref) {
+        uint32_t* object = (uint32_t*)NewPtrSysClear(8);
+        uint32_t* storage = (uint32_t*)NewPtrSysClear(8);
+        if (!object || !storage) {
+            if (object)
+                DisposPtr((Ptr)object);
+            if (storage)
+                DisposPtr((Ptr)storage);
+            return print_result(call, memFullErr);
+        }
+        object[0] = CL(table + 4);
+        object[1] = CL(US_TO_SYN68K(storage));
+        storage[0] = CL(1);
+        if (!cfp_write(output, US_TO_SYN68K(object))) {
+            DisposPtr((Ptr)storage);
+            DisposPtr((Ptr)object);
+            return 0;
+        }
+        return print_result(call, noErr);
+    }
 
     const uint32_t size = 8;
     uint32_t mutex = 0, data = 0;
@@ -2250,7 +2504,7 @@ static int print_mutex_operation(const ROMlib_carbon_reference* ref, enum print_
             *locked = 0;
         return print_result(call, paramErr);
     }
-    const uint32_t standard = cfp_toc(ref, (unsigned)-0x38c);
+    const uint32_t standard = ref ? cfp_toc(ref, (unsigned)-0x38c) : ROMlib_carbon_pm_mutex_table();
     if (standard && table == standard + 4 && (operation == retain_print_mutex || releasing))
         return print_mutex_lifetime(ref, mutex, table, releasing ? argument : 0, call);
 
@@ -2315,6 +2569,14 @@ static int print_set_profile(const ROMlib_carbon_reference* ref, ROMlib_carbon_p
 static int print_value(const struct print_value_operation* op, ROMlib_carbon_ppc_frame* call)
 {
     ROMlib_carbon_reference ref;
+    if (op->kind >= create_print_mutex && op->kind <= unlock_print_mutex) {
+        if (!ROMlib_carbon_probe_reference("CarbonLib", op->name, &ref))
+            return print_mutex_operation(NULL, op->kind, call);
+        if (!use_print_profile(&ref, op->entry_offset))
+            return ROMlib_carbon_load_reference("CarbonLib", op->name, &ref) &&
+                   ROMlib_carbon_invoke_frame(ref.function, call);
+        return print_mutex_operation(&ref, op->kind, call);
+    }
     if (!ROMlib_carbon_reference_function("CarbonLib", op->name, &ref))
         return 0;
     if (!use_print_profile(&ref, op->entry_offset))
@@ -2409,13 +2671,6 @@ static int print_value(const struct print_value_operation* op, ROMlib_carbon_ppc
         return print_set_profile(&ref, call);
     case remove_ticket_metadata:
         return print_remove_item_metadata(&ref, call);
-    case create_print_mutex:
-    case retain_print_mutex:
-    case release_print_mutex:
-    case lock_print_mutex:
-    case try_print_mutex:
-    case unlock_print_mutex:
-        return print_mutex_operation(&ref, op->kind, call);
     case set_ticket_retain_count:
         return print_ticket_retain_count(&ref, call);
     case lock_print_ticket:

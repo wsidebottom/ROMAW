@@ -232,7 +232,7 @@ BUILD_CC="$build_cc" BUILD_CFLAGS='-fno-pie -no-pie' \
   OBJCLD="$cxx -static-libgcc -static-libstdc++" \
   CCLD="$cxx -static-libgcc -static-libstdc++" \
   EXTRA_ROMAW_DEPENDENCIES="$prefix/lib/libsyn68k.a $ppc_obj/libsynppc-romaw.a $ppc_obj/libsynppc.a $carbon_library $finder_dependencies" \
-  LIBS="$ppc_obj/libsynppc-romaw.a $carbon_library $ppc_obj/libsynppc.a $finder_libs -lsyn68k -lSDL -lgdi32 -luser32 -lwinmm -ldxguid -lcomdlg32 -lshell32 -lole32 -luuid -lwinpthread -Wl,-Bstatic -lquadmath -Wl,-Bdynamic -lm"
+  LIBS="$ppc_obj/libsynppc-romaw.a $carbon_library $ppc_obj/libsynppc.a $finder_libs -lsyn68k -lSDL -lgdi32 -luser32 -lwinmm -ldxguid -lcomdlg32 -lshell32 -lole32 -lwindowscodecs -lmscms -luuid -lwinpthread -Wl,-Bstatic -lquadmath -Wl,-Bdynamic -lm"
 
 archive_stage=${ROMAW_LIBRARY_STAGE_DIR:-$stage/libraries/x64}
 if [[ $mode == optimized && -z ${ROMAW_LIBRARY_STAGE_DIR:-} ]]; then

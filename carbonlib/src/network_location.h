@@ -31,6 +31,42 @@ enum {
     nsl_neighborhood_event = 7,
 };
 
+static int carbon_NSLStandardGetURL(ROMlib_carbon_ppc_frame* call)
+{
+    _Alignas(8) Byte library_name[] = {14, 'N', 'S', 'L', ' ', 'U', 'I', ' ', 'L', 'i', 'b', 'r', 'a', 'r', 'y'};
+    _Alignas(8) Byte entry_name[] = {18, '_', 'N', 'S', 'L', 'S', 't', 'a', 'n', 'd', 'a', 'r', 'd', 'G', 'e', 't', 'U', 'R', 'L'};
+    _Alignas(8) uint32 connection = 0, entry = 0, main_address = 0;
+    _Alignas(8) Byte error_name[256] = {0}, symbol_class = 0;
+    const int16 previous_file = CurResFile();
+    ROMlib_carbon_ppc_frame load = {.words = {US_TO_SYN68K(library_name), TICK("pwpc"), 1, US_TO_SYN68K(&connection),
+                                              US_TO_SYN68K(&main_address), US_TO_SYN68K(error_name)}};
+    if (!ROMlib_carbon_call_cfm("GetSharedLibrary", &load)) {
+        ROMlib_carbon_reference ref;
+        return ROMlib_carbon_load_reference("NSLPPCLib", "NSLStandardGetURL", &ref) &&
+               ROMlib_carbon_invoke_frame(ref.function, call);
+    }
+
+    uint32 result = (uint32)(int32)-4174;
+    int handled = 1;
+    if (!(int16)load.words[0]) {
+        ROMlib_carbon_ppc_frame find = {.words = {CL(connection), US_TO_SYN68K(entry_name), US_TO_SYN68K(&entry),
+                                                  US_TO_SYN68K(&symbol_class)}};
+        handled = ROMlib_carbon_call_cfm("FindSymbol", &find);
+        if (handled && !(int16)find.words[0] && entry && (symbol_class == 0 || symbol_class == 2)) {
+            const int16 opened_file = CurResFile();
+            handled = cfp_callback(CL(entry), call->words, 6, &result);
+            if (opened_file != 2 && opened_file != previous_file)
+                CloseResFile(opened_file);
+        }
+    }
+    if (connection) {
+        ROMlib_carbon_ppc_frame close = {.words = {US_TO_SYN68K(&connection)}};
+        handled = ROMlib_carbon_call_cfm("CloseConnection", &close) && handled;
+    }
+    call->words[0] = result;
+    return handled;
+}
+
 static void nsl_store_word(void* target, uint16 value)
 {
     value = CW(value);

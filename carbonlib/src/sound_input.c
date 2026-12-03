@@ -61,7 +61,9 @@ enum {
 typedef struct sound_input_device {
     uint32_t ref, rate, channels, bits;
     UINT index;
-    int writable, signed_bytes, state, asynchronous, meter_enabled, last_error;
+    int16_t driver_ref;
+    uint32_t driver_fixed_rate, driver_request;
+    int writable, signed_bytes, state, asynchronous, driver_submitting, meter_enabled, last_error;
     uint16_t meter;
     uint32_t block, buffer, completion, limit, recorded;
     HWAVEIN capture;
@@ -71,6 +73,13 @@ typedef struct sound_input_device {
     ULONGLONG test_ready_at;
 } sound_input_device;
 
+typedef struct signed_input_driver {
+    int16_t ref;
+    uint8_t name[256];
+} signed_input_driver;
+
+static signed_input_driver signed_drivers[32];
+static unsigned signed_driver_count;
 static sound_input_device devices[32];
 static uint32_t next_ref;
 static int test_input, polling;
@@ -123,6 +132,14 @@ static sound_input_device* find_device(uint32_t ref)
     return NULL;
 }
 
+int ROMlib_carbon_sound_owns_driver_request(uint32_t request)
+{
+    for (unsigned i = 0; request && i < ARRAYSIZE(devices); ++i)
+        if (devices[i].driver_request == request)
+            return 1;
+    return 0;
+}
+
 static uint32_t frame_size(const sound_input_device* device)
 {
     return device->channels * device->bits / 8;
@@ -130,7 +147,13 @@ static uint32_t frame_size(const sound_input_device* device)
 
 static uint32_t milliseconds(const sound_input_device* device, uint32_t bytes)
 {
-    return (uint64_t)(bytes / frame_size(device)) * 1000 / device->rate;
+    const uint32_t size = frame_size(device);
+    if (!size)
+        return 0;
+    if (device->driver_ref)
+        return device->driver_fixed_rate
+                   ? (uint64_t)(bytes / size) * 65536000 / device->driver_fixed_rate : 0;
+    return (uint64_t)(bytes / size) * 1000 / device->rate;
 }
 
 static WAVEFORMATEX input_format(uint32_t rate, unsigned channels, unsigned bits)
@@ -154,6 +177,15 @@ static const struct {
     {SOUND_CODE('b', 'e', 's', 't'), 44100},
 };
 
+static const signed_input_driver* signed_driver_named(const uint8_t* name)
+{
+    for (unsigned i = 0; i < signed_driver_count; ++i)
+        if (!name || (signed_drivers[i].name[0] == name[0] &&
+                      !memcmp(signed_drivers[i].name + 1, name + 1, name[0])))
+            return &signed_drivers[i];
+    return NULL;
+}
+
 static int open_device(const uint32_t* args)
 {
     uint8_t* ref = span(args[2], 4, 1);
@@ -164,27 +196,36 @@ static int open_device(const uint32_t* args)
     if (name_size && !(name = span(args[0], name_size + 1, 0)))
         return paramErr;
     const UINT count = device_count();
-    if (!count)
-        return input_no_hardware;
     UINT index = 0;
     if (name_size) {
         uint8_t candidate[256];
         while (index < count && (!device_name(index, candidate) || candidate[0] != name_size ||
                                  memcmp(candidate + 1, name + 1, name_size)))
             ++index;
-        if (index == count)
-            return input_bad_name;
     }
+    const signed_input_driver* driver = index == count ? signed_driver_named(name_size ? name : NULL) : NULL;
+    if (index == count && !driver)
+        return count || signed_driver_count ? input_bad_name : input_no_hardware;
+    if (driver && !ROMlib_carbon_sound_driver_is_open(driver->ref))
+        return input_bad_index;
+    const int16_t driver_ref = driver ? driver->ref : 0;
     sound_input_device* free_slot = NULL;
     for (unsigned i = 0; i < ARRAYSIZE(devices); ++i) {
         sound_input_device* device = &devices[i];
         if (!device->ref && !device->capture && !device->audio && !free_slot)
             free_slot = device;
-        if (device->ref && device->index == index && device->writable && (uint16_t)args[1])
+        if (device->ref && device->driver_ref == driver_ref && (driver_ref || device->index == index) &&
+            device->writable && (uint16_t)args[1])
             return input_busy;
     }
     if (!free_slot || next_ref == INT32_MAX)
         return memFullErr;
+    if (driver_ref) {
+        *free_slot = (sound_input_device){.ref = ++next_ref, .driver_ref = driver_ref,
+                                         .writable = (uint16_t)args[1] != 0};
+        write_value(ref, free_slot->ref, 4);
+        return noErr;
+    }
     const uint32_t rates[] = {22050, 44100, 48000, 11025};
     for (unsigned i = 0; i < ARRAYSIZE(rates); ++i) {
         if (supports_format(index, rates[i], 1, 16)) {
@@ -201,14 +242,66 @@ static int open_device(const uint32_t* args)
     return input_bad_rate;
 }
 
+static int sign_input_driver(const uint32_t* args, int signing_in)
+{
+    const int16_t ref = args[0];
+    if (ref >= 0)
+        return input_bad_index;
+    unsigned index = 0;
+    while (index < signed_driver_count && signed_drivers[index].ref != ref)
+        ++index;
+    if (!signing_in) {
+        if (index == signed_driver_count)
+            return input_bad_index;
+        for (unsigned i = 0; i < ARRAYSIZE(devices); ++i)
+            if (devices[i].ref && devices[i].driver_ref == ref && devices[i].state != input_idle)
+                return input_busy;
+        for (unsigned i = 0; i < ARRAYSIZE(devices); ++i)
+            if (devices[i].ref && devices[i].driver_ref == ref)
+                memset(&devices[i], 0, sizeof devices[i]);
+        --signed_driver_count;
+        memmove(&signed_drivers[index], &signed_drivers[index + 1],
+                (signed_driver_count - index) * sizeof *signed_drivers);
+        return noErr;
+    }
+
+    const uint8_t* name = span(args[1], 1, 0);
+    if (!name || !*name)
+        return input_bad_index;
+    const unsigned size = *name + 1;
+    name = span(args[1], size, 0);
+    if (!name)
+        return input_bad_index;
+    if (index == signed_driver_count) {
+        if (index == ARRAYSIZE(signed_drivers))
+            return memFullErr;
+        ++signed_driver_count;
+    }
+    signed_drivers[index].ref = ref;
+    memcpy(signed_drivers[index].name, name, size);
+    return noErr;
+}
+
 static int indexed_device(const uint32_t* args)
 {
     const uint16_t index = args[0];
     uint8_t name[256];
-    if (!device_count())
+    const UINT host_count = device_count();
+    if (!host_count && !signed_driver_count)
         return input_no_hardware;
-    if (!index || index > device_count() || !device_name(index - 1, name))
+    if (!index)
         return input_bad_index;
+    if (index <= host_count) {
+        if (!device_name(index - 1, name))
+            return input_bad_index;
+    }
+    else {
+        const unsigned driver_index = index - host_count - 1;
+        if (driver_index >= signed_driver_count)
+            return input_bad_index;
+        const uint8_t* registered = signed_drivers[driver_index].name;
+        memcpy(name, registered, registered[0] + 1);
+    }
     uint8_t* output = span(args[1], name[0] + 1, 1);
     uint8_t* icon = span(args[2], 4, 1);
     if (!output || (args[2] && !icon))
@@ -219,8 +312,54 @@ static int indexed_device(const uint32_t* args)
     return noErr;
 }
 
+static int signed_driver_info(sound_input_device* device, uint32_t selector, uint32_t address, int setting)
+{
+    if (!setting && selector == SOUND_CODE('n', 'a', 'm', 'e')) {
+        for (unsigned i = 0; i < signed_driver_count; ++i) {
+            if (signed_drivers[i].ref != device->driver_ref)
+                continue;
+            const uint8_t* name = signed_drivers[i].name;
+            uint8_t* output = span(address, name[0] + 1, 1);
+            if (!output)
+                return paramErr;
+            memcpy(output, name, name[0] + 1);
+            return noErr;
+        }
+        return input_bad_ref;
+    }
+    unsigned size = 0;
+    if (setting) {
+        if (!device->writable)
+            return permErr;
+        switch (selector) {
+        case SOUND_CODE('s', 'r', 'a', 't'):
+        case SOUND_CODE('c', 'o', 'm', 'p'):
+        case SOUND_CODE('q', 'u', 'a', 'l'):
+        case SOUND_CODE('g', 'a', 'i', 'n'):
+        case SOUND_CODE('i', 'n', 'p', 't'):
+            size = 4;
+            break;
+        case SOUND_CODE('s', 's', 'i', 'z'):
+        case SOUND_CODE('c', 'h', 'a', 'n'):
+        case SOUND_CODE('s', 'o', 'u', 'r'):
+        case SOUND_CODE('c', 'o', 'n', 't'):
+        case SOUND_CODE('l', 'm', 'e', 't'):
+        case SOUND_CODE('t', 'w', 'o', 's'):
+        case SOUND_CODE('a', 'g', 'c', ' '):
+        case SOUND_CODE('p', 'l', 't', 'h'):
+            size = 2;
+            break;
+        default:
+            return input_unknown_info;
+        }
+    }
+    return ROMlib_carbon_sound_driver_info(device->driver_ref, selector, address, size, setting);
+}
+
 static int device_info(sound_input_device* device, uint32_t selector, uint32_t value_address, int setting)
 {
+    if (device->driver_ref)
+        return signed_driver_info(device, selector, value_address, setting);
     uint32_t value = 0;
     unsigned size = 2;
     switch (selector) {
@@ -422,6 +561,89 @@ static int recording_ready(const sound_input_device* device)
                       : ((const volatile WAVEHDR*)&device->header)->dwFlags & WHDR_DONE;
 }
 
+static int refresh_driver_format(sound_input_device* device)
+{
+    uint32_t rate, channels, bits;
+    const int status = ROMlib_carbon_sound_driver_format(device->driver_ref, &rate, &channels, &bits);
+    if (status)
+        return status;
+    if (!rate || !channels || channels > 32 || (bits != 8 && bits != 16 && bits != 24 && bits != 32))
+        return input_device_error;
+    device->driver_fixed_rate = rate;
+    device->channels = channels;
+    device->bits = bits;
+    return noErr;
+}
+
+static int finish_signed_driver(sound_input_device* device, int status)
+{
+    uint32_t recorded;
+    const int driver_status = ROMlib_carbon_sound_driver_progress(device->driver_request, &recorded, 1);
+    if (!status)
+        status = driver_status;
+
+    const uint32_t parameter = device->block, completion = device->asynchronous ? device->completion : 0;
+    device->driver_request = 0;
+    device->state = input_idle;
+    device->recorded = recorded;
+    device->last_error = status;
+    uint8_t* block = span(parameter, spb_extent, 1);
+    if (!block)
+        return paramErr;
+    write_value(block + spb_count, recorded, 4);
+    write_value(block + spb_ms, milliseconds(device, recorded), 4);
+    write_value(block + spb_error, status, 2);
+    if (completion) {
+        void* procedure = ROMlib_carbon_guest_memory(completion, 2, 0);
+        if (procedure)
+            ROMlib_carbon_invoke_callback(procedure, &parameter, 1, NULL);
+    }
+    return status;
+}
+
+static int record_signed_driver(sound_input_device* device, const uint32_t* args, uint8_t* block)
+{
+    if (read_word(block + spb_interrupt))
+        return unimpErr;
+    int status = refresh_driver_format(device);
+    if (status)
+        return status;
+    const uint32_t frame = frame_size(device);
+    const uint32_t length = read_word(block + spb_length), buffer = read_word(block + spb_buffer);
+    const uint64_t frames = ((uint64_t)read_word(block + spb_ms) * device->driver_fixed_rate + 65535999) / 65536000;
+    const uint64_t requested = max(frames * frame, read_word(block + spb_count));
+    uint32_t limit = requested && requested < length ? requested : length;
+    limit -= limit % frame;
+    if (!buffer || !limit)
+        return input_no_buffer;
+    if (limit > max_recording || !span(buffer, limit, 1))
+        return paramErr;
+
+    const int asynchronous = (uint8_t)args[1] != 0;
+    device->state = input_running;
+    device->limit = limit;
+    device->recorded = 0;
+    device->block = args[0];
+    device->completion = read_word(block + spb_completion);
+    device->asynchronous = 0;
+    if (asynchronous)
+        write_value(block + spb_error, 1, 2);
+
+    device->driver_submitting = 1;
+    status = ROMlib_carbon_sound_driver_submit(device->driver_ref, args[0], buffer, limit,
+                                               asynchronous, &device->driver_request);
+    device->driver_submitting = 0;
+    if (!device->driver_request) {
+        device->state = input_idle;
+        device->last_error = status;
+        return status;
+    }
+    if (!asynchronous || status < 0)
+        return finish_signed_driver(device, status);
+    device->asynchronous = 1;
+    return noErr;
+}
+
 static int record_input(const uint32_t* args)
 {
     uint8_t* block = span(args[0], spb_extent, 1);
@@ -434,6 +656,8 @@ static int record_input(const uint32_t* args)
         return permErr;
     if (device->state != input_idle || device->capture)
         return input_busy;
+    if (device->driver_ref)
+        return record_signed_driver(device, args, block);
     if (read_word(block + spb_interrupt))
         return unimpErr;
     const uint32_t sample_frame = frame_size(device);
@@ -499,7 +723,12 @@ static int input_recording_status(sound_input_device* device, const uint32_t* ar
             position.wType == TIME_BYTES)
             count = max(count, min(position.u.cb, device->limit));
     }
-    const uint32_t sample_frame = frame_size(device);
+    if (device->driver_request) {
+        uint32_t recorded;
+        ROMlib_carbon_sound_driver_progress(device->driver_request, &recorded, 0);
+        count = recorded;
+    }
+    const uint32_t sample_frame = max(1, frame_size(device));
     const uint32_t values[] = {device->state ? device->state : device->last_error,
                                device->meter_enabled ? device->meter : 0,
                                device->limit / sample_frame,
@@ -518,6 +747,8 @@ static int input_recording_status(sound_input_device* device, const uint32_t* ar
 
 static int input_operation(enum sound_input_operation operation, const uint32_t* args)
 {
+    if (operation == input_sign_in || operation == input_sign_out)
+        return sign_input_driver(args, operation == input_sign_in);
     if (operation == input_index)
         return indexed_device(args);
     if (operation == input_open)
@@ -527,6 +758,30 @@ static int input_operation(enum sound_input_operation operation, const uint32_t*
     sound_input_device* device = find_device(args[0]);
     if (!device)
         return input_bad_ref;
+    if (device->driver_ref && (operation == input_pause || operation == input_resume || operation == input_stop)) {
+        if (device->state == input_idle || (operation == input_pause && device->state == input_paused) ||
+            (operation == input_resume && device->state == input_running))
+            return noErr;
+        if (!device->driver_request || device->driver_submitting)
+            return input_busy;
+        uint32_t recorded;
+        const int current = ROMlib_carbon_sound_driver_progress(device->driver_request, &recorded, 0);
+        if (current <= 0) {
+            finish_signed_driver(device, current);
+            return noErr;
+        }
+        device->driver_submitting = 1;
+        const int status = ROMlib_carbon_sound_driver_action(device->driver_ref, operation == input_stop,
+                                                            operation == input_pause);
+        device->driver_submitting = 0;
+        if (status)
+            return status;
+        if (operation == input_stop)
+            finish_signed_driver(device, input_aborted);
+        else
+            device->state = operation == input_pause ? input_paused : input_running;
+        return noErr;
+    }
     switch (operation) {
     case input_close:
         if (device->state != input_idle)
@@ -575,9 +830,14 @@ static int input_operation(enum sound_input_operation operation, const uint32_t*
         if (!output)
             return paramErr;
         const uint32_t value = read_word(output);
-        const uint64_t converted = operation == input_to_bytes
-                                       ? ((uint64_t)value * device->rate / 1000) * frame_size(device)
-                                       : milliseconds(device, value);
+        if (device->driver_ref) {
+            const int status = refresh_driver_format(device);
+            if (status)
+                return status;
+        }
+        const uint64_t frames = device->driver_ref ? (uint64_t)value * device->driver_fixed_rate / 65536000
+                                                    : (uint64_t)value * device->rate / 1000;
+        const uint64_t converted = operation == input_to_bytes ? frames * frame_size(device) : milliseconds(device, value);
         if (converted > UINT32_MAX)
             return paramErr;
         write_value(output, converted, 4);
@@ -613,16 +873,31 @@ void ROMlib_carbon_sound_input_poll(void)
     if (polling)
         return;
     polling = 1;
-    for (unsigned i = 0; i < ARRAYSIZE(devices); ++i)
-        if (devices[i].state == input_running && recording_ready(&devices[i]))
-            finish_recording(&devices[i], noErr);
+    for (unsigned i = 0; i < ARRAYSIZE(devices); ++i) {
+        sound_input_device* device = &devices[i];
+        if (device->driver_request && !device->driver_submitting) {
+            uint32_t recorded;
+            const int status = ROMlib_carbon_sound_driver_progress(device->driver_request, &recorded, 0);
+            if (status <= 0)
+                finish_signed_driver(device, status);
+        }
+        else if (!device->driver_ref && device->state == input_running && recording_ready(device))
+            finish_recording(device, noErr);
+    }
     polling = 0;
 }
 
 void ROMlib_carbon_sound_input_reset(int testing)
 {
+    polling = 1;
     for (unsigned i = 0; i < ARRAYSIZE(devices); ++i) {
         sound_input_device* device = &devices[i];
+        if (device->driver_request) {
+            uint32_t recorded;
+            const int status = ROMlib_carbon_sound_driver_progress(device->driver_request, &recorded, 0);
+            if (status <= 0 || !ROMlib_carbon_sound_driver_action(device->driver_ref, 1, 0))
+                ROMlib_carbon_sound_driver_progress(device->driver_request, &recorded, 1);
+        }
         /* A driver can still own the host buffer after a failed reset. Keep
            that storage reserved and invalidate the guest reference anyway. */
         device->ref = 0;
@@ -630,5 +905,7 @@ void ROMlib_carbon_sound_input_reset(int testing)
         if (release_capture(device))
             memset(device, 0, sizeof *device);
     }
+    signed_driver_count = 0;
     test_input = testing;
+    polling = 0;
 }

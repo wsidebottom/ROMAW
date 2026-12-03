@@ -181,6 +181,9 @@ int system_error(const char* _message, int _default_button, const char* button0,
     static Rect dummy_rect;
     struct button* retval;
 
+    if (ERROR_ENABLED_P(ERROR_TRACE_INFO))
+        fprintf(stderr, "trace: system error %s\n", _message);
+    fflush(stderr);
     close_requested = FALSE;
     dialog_active = TRUE;
     message = _message;

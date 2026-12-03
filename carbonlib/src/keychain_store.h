@@ -18,6 +18,8 @@
 #include "AliasMgr.h"
 #include "keychain_crypto.h"
 #include "rsys/ecf.h"
+#include "rsys/toolevent.h"
+#include <stdatomic.h>
 
 enum {
     keychain_bad_password = -25293,
@@ -30,6 +32,24 @@ enum {
     keychain_tag_offset = keychain_nonce_offset + keychain_nonce_size,
     keychain_header_size = keychain_tag_offset + keychain_tag_size,
     keychain_max_size = 32 * 1024 * 1024,
+    keychain_policy_size = 12,
+    keychain_policy_warn_on_access = 1,
+    keychain_policy_lock_when_idle = 2,
+    keychain_policy_lock_on_sleep = 4,
+    keychain_policy_flags = 7,
+};
+
+typedef struct keychain_policy {
+    uint32_t flags;
+    uint32_t idle_minutes;
+    bool present;
+} keychain_policy;
+
+static bool keychain_policy_valid(keychain_policy policy)
+{
+    return !(policy.flags & ~keychain_policy_flags) &&
+           (!(policy.flags & keychain_policy_lock_when_idle) ||
+            (policy.idle_minutes && policy.idle_minutes <= INT32_MAX / 3600));
 };
 
 typedef struct keychain_store {
@@ -41,6 +61,8 @@ typedef struct keychain_store {
     uint64_t revision;
     Byte* payload;
     uint32_t payload_size;
+    uint32_t unlocked_ticks;
+    keychain_policy policy;
     Byte header[keychain_header_size];
     Byte key[keychain_key_size];
 } keychain_store;
@@ -119,6 +141,39 @@ static void keychain_clear_payload(keychain_store* store)
     free(store->payload);
     store->payload = NULL;
     store->payload_size = 0;
+    store->policy = (keychain_policy){0};
+}
+
+static atomic_bool keychain_sleep_pending;
+
+void ROMlib_carbon_keychain_note_sleep(void)
+{
+    atomic_store_explicit(&keychain_sleep_pending, true, memory_order_release);
+}
+
+void ROMlib_carbon_keychain_poll(void)
+{
+    const bool sleeping = atomic_exchange_explicit(&keychain_sleep_pending, false, memory_order_acquire);
+    uint32_t now = 0, activity = 0;
+    bool read_clock = false;
+    for (keychain_store* store = keychain_stores; store; store = store->next) {
+        if (!store->payload)
+            continue;
+        if (sleeping && (store->policy.flags & keychain_policy_lock_on_sleep)) {
+            keychain_clear_payload(store);
+            continue;
+        }
+        if (!(store->policy.flags & keychain_policy_lock_when_idle))
+            continue;
+        if (!read_clock) {
+            now = C_TickCount();
+            activity = ROMlib_power_last_activity(ROMlib_power_user_activity);
+            read_clock = true;
+        }
+        const uint32_t idle_ticks = MIN(now - activity, now - store->unlocked_ticks);
+        if ((uint64_t)idle_ticks >= (uint64_t)store->policy.idle_minutes * 3600)
+            keychain_clear_payload(store);
+    }
 }
 
 static OSErr keychain_open_store(FSSpec spec, Byte* result)
@@ -191,6 +246,7 @@ static int carbon_KCReleaseKeychain(ROMlib_carbon_ppc_frame* call)
 
 static keychain_store* keychain_find_store(uint32_t token)
 {
+    ROMlib_carbon_keychain_poll();
     return token ? *keychain_store_slot(token) : keychain_default_store;
 }
 
@@ -373,7 +429,10 @@ static const Byte* keychain_record_end(const Byte* record, const Byte* end)
     return attribute;
 }
 
-static bool keychain_records_valid(const Byte* payload, uint32_t size)
+/* A policy trailer follows the records inside the authenticated payload.
+   Files written before settings support end immediately after the records. */
+static bool keychain_read_payload(const Byte* payload, uint32_t size, uint32_t* records_size,
+                                  keychain_policy* policy)
 {
     if (size < 8 || memcmp(payload, "KCI1", 4))
         return false;
@@ -385,7 +444,18 @@ static bool keychain_records_valid(const Byte* payload, uint32_t size)
         if (!record)
             return false;
     }
-    return record == end;
+    *records_size = (uint32_t)(record - payload);
+    *policy = (keychain_policy){0};
+    if (record == end)
+        return true;
+    if (end - record != keychain_policy_size || memcmp(record, "KCS1", 4))
+        return false;
+    *policy = (keychain_policy){
+        .flags = font_read32(record + 4),
+        .idle_minutes = font_read32(record + 8),
+        .present = true,
+    };
+    return keychain_policy_valid(*policy);
 }
 
 static int keychain_unlock(ROMlib_carbon_ppc_frame* call, bool pascal_string)
@@ -427,6 +497,8 @@ static int keychain_unlock(ROMlib_carbon_ppc_frame* call, bool pascal_string)
         return font_result(call, status);
     const uint32_t size = font_read32(header + 4);
     Byte* payload = malloc(size);
+    uint32_t records_size;
+    keychain_policy policy;
     Byte key[keychain_key_size];
     if (!payload)
         status = memFullErr;
@@ -435,7 +507,7 @@ static int keychain_unlock(ROMlib_carbon_ppc_frame* call, bool pascal_string)
     else if (!ROMlib_keychain_decrypt(key, header + keychain_nonce_offset, header, keychain_tag_offset,
                                     ciphertext, size, payload, header + keychain_tag_offset))
         status = keychain_bad_password;
-    else if (!keychain_records_valid(payload, size))
+    else if (!keychain_read_payload(payload, size, &records_size, &policy))
         status = keychain_invalid_store;
     free(ciphertext);
     if (status) {
@@ -448,7 +520,10 @@ static int keychain_unlock(ROMlib_carbon_ppc_frame* call, bool pascal_string)
     const bool was_locked = !store->payload;
     keychain_clear_payload(store);
     store->payload = payload;
-    store->payload_size = size;
+    store->payload_size = records_size;
+    store->unlocked_ticks = C_TickCount();
+    store->policy = policy;
+    keychain_wipe(payload + records_size, size - records_size);
     memcpy(store->header, header, sizeof store->header);
     memcpy(store->key, key, sizeof store->key);
     keychain_wipe(key, sizeof key);

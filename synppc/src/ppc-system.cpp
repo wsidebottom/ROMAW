@@ -359,8 +359,7 @@ void execute_system_operation(powerpc_cpu* cpu, uint32 opcode)
     case operation::trap: {
         uint32 left = cpu->gpr(a);
         uint32 right = primary == 3 ? uint32(int32(int16(opcode))) : cpu->gpr(b);
-        if (((r & 16) && int32(left) < int32(right)) || ((r & 8) && int32(left) > int32(right)) ||
-            ((r & 4) && left == right) || ((r & 2) && left < right) || ((r & 1) && left > right))
+        if (romaw_ppc_trap_matches(r, left, right))
             throw romaw_ppc_arch_fault{0x700, 0x20000, 0};
         break;
     }

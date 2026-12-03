@@ -35,6 +35,7 @@ typedef struct la_environment {
     la_dictionary* dictionaries;
     uint32_t token;
     size_t contexts;
+    AERecord properties;
     Str63 name;
 } la_environment;
 
@@ -177,6 +178,14 @@ static int carbon_LACreateCustomEnvironment(ROMlib_carbon_ppc_frame* call)
         *tail = copy;
         tail = &copy->next;
     }
+    if (HIDDEN_RAW(base->properties.dataHandle)) {
+        const OSErr status = C_AEDuplicateDesc((AEDesc*)&base->properties, &environment->properties);
+        if (status) {
+            la_free_dictionaries(environment->dictionaries);
+            free(environment);
+            return font_result(call, status);
+        }
+    }
     memcpy(environment->name, name, name[0] + 1u);
     environment->token = ++la_environment_serial;
     environment->next = la_default.next;
@@ -198,9 +207,58 @@ static int carbon_LADeleteCustomEnvironment(ROMlib_carbon_ppc_frame* call)
     if (environment->contexts)
         return font_result(call, la_environment_busy);
     *link = environment->next;
+    if (HIDDEN_RAW(environment->properties.dataHandle))
+        C_AEDisposeDesc(&environment->properties);
     la_free_dictionaries(environment->dictionaries);
     free(environment);
     return font_result(call, noErr);
+}
+
+static int carbon_LAGetEnvironmentProperty(ROMlib_carbon_ppc_frame* call)
+{
+    la_environment* environment = la_find_environment(call->words[0]);
+    if (!environment)
+        return la_saved(call, "LAGetEnvironmentProperty", la_no_environment);
+    AEDesc* output = font_output(call->words[2], sizeof *output);
+    if (!output || !call->words[1])
+        return font_result(call, paramErr);
+    if (!HIDDEN_RAW(environment->properties.dataHandle))
+        return font_result(call, la_property_error);
+
+    AEDesc value = {CLC(typeNull), {0}};
+    const OSErr status = C_AEGetKeyDesc(&environment->properties, call->words[1], typeWildCard, &value);
+    if (!status)
+        *output = value;
+    return font_result(call, status == errAEDescNotFound ? la_property_error : status);
+}
+
+static int carbon_LASetEnvironmentProperty(ROMlib_carbon_ppc_frame* call)
+{
+    la_environment* environment = la_find_environment(call->words[0]);
+    if (!environment)
+        return la_saved(call, "LASetEnvironmentProperty", la_no_environment);
+    AEDesc* input = call->words[2] ? ROMlib_carbon_try_guest_memory(call->words[2], sizeof *input, 0) : NULL;
+    Byte* detail = call->words[3] ? font_output(call->words[3], 4) : NULL;
+    if (!input || !call->words[1] || (call->words[3] && !detail))
+        return font_result(call, paramErr);
+
+    AERecord properties = {CLC(typeNull), {0}};
+    OSErr status = HIDDEN_RAW(environment->properties.dataHandle)
+                       ? C_AEDuplicateDesc(&environment->properties, &properties)
+                       : C_AECreateList(NULL, 0, TRUE, &properties);
+    if (!status)
+        status = C_AEPutKeyDesc(&properties, call->words[1], input);
+    if (!status) {
+        if (HIDDEN_RAW(environment->properties.dataHandle))
+            C_AEDisposeDesc(&environment->properties);
+        environment->properties = properties;
+    }
+    else if (HIDDEN_RAW(properties.dataHandle)) {
+        C_AEDisposeDesc(&properties);
+    }
+    if (detail)
+        font_store32(detail, status);
+    return font_result(call, status);
 }
 
 static la_context** la_context_slot(uint32_t token)
@@ -211,14 +269,14 @@ static la_context** la_context_slot(uint32_t token)
     return link;
 }
 
-static int carbon_LAOpenAnalysisContext(ROMlib_carbon_ppc_frame* call)
+static int la_open_context(ROMlib_carbon_ppc_frame* call, const char* name, bool require_output)
 {
     la_environment* environment = la_find_environment(call->words[0]);
     if (!environment)
-        return la_saved(call, "LAOpenAnalysisContext", la_no_environment);
-    Byte* output = font_output(call->words[1], 4);
+        return la_saved(call, name, la_no_environment);
+    Byte* output = call->words[1] ? font_output(call->words[1], 4) : NULL;
     if (!output)
-        return font_result(call, paramErr);
+        return font_result(call, (require_output || call->words[1]) ? paramErr : noErr);
     la_context* context = la_context_serial < 0xe6ffffff ? calloc(1, sizeof *context) : NULL;
     if (!context)
         return font_result(call, memFullErr);
@@ -229,11 +287,21 @@ static int carbon_LAOpenAnalysisContext(ROMlib_carbon_ppc_frame* call)
     return font_result(call, noErr);
 }
 
-static int carbon_LACloseAnalysisContext(ROMlib_carbon_ppc_frame* call)
+static int carbon_LAOpenAnalysisContext(ROMlib_carbon_ppc_frame* call)
+{
+    return la_open_context(call, "LAOpenAnalysisContext", true);
+}
+
+static int carbon_LAOpenContext(ROMlib_carbon_ppc_frame* call)
+{
+    return la_open_context(call, "LAOpenContext", false);
+}
+
+static int la_close_context(ROMlib_carbon_ppc_frame* call, const char* name)
 {
     la_context** link = la_context_slot(call->words[0]);
     if (!*link)
-        return la_saved(call, "LACloseAnalysisContext", la_invalid_path);
+        return la_saved(call, name, la_invalid_path);
     la_context* context = *link;
     *link = context->next;
     --context->environment->contexts;
@@ -241,6 +309,16 @@ static int carbon_LACloseAnalysisContext(ROMlib_carbon_ppc_frame* call)
     free(context->tokens);
     free(context);
     return font_result(call, noErr);
+}
+
+static int carbon_LACloseAnalysisContext(ROMlib_carbon_ppc_frame* call)
+{
+    return la_close_context(call, "LACloseAnalysisContext");
+}
+
+static int carbon_LACloseContext(ROMlib_carbon_ppc_frame* call)
+{
+    return la_close_context(call, "LACloseContext");
 }
 
 static la_dictionary** la_dictionary_slot(la_environment* environment, uint32_t id)

@@ -16,10 +16,12 @@
 #define ROMAW_CARBON_SPEECH_GRAMMAR_H
 
 #include "rsys/speech.h"
+#include "rsys/host_speech.h"
 
 enum {
     sr_system = 1,
     sr_recognizer = 2,
+    sr_result = 3,
     sr_model = 0x6c6d6f62,
     sr_path = 0x70617468,
     sr_phrase = 0x70687261,
@@ -38,6 +40,12 @@ typedef struct sr_object {
     uint32_t token, system, kind, references;
     uint32_t length, refcon;
     uint32_t speech_channel;
+    uint32_t notification_mask;
+    uint32_t notification_callback, notification_refcon;
+    uint32_t search_status;
+    uint32_t sound_source, audio_spec;
+    bool discarding_utterance, cancel_pending;
+    host_speech_recognition* listening;
     WindowPtr feedback_window;
     uint16_t feedback_mode;
     Byte enabled, optional, repeatable, rejectable;
@@ -80,6 +88,9 @@ static bool sr_feedback_window_exists(WindowPtr candidate)
 
 static void sr_free(sr_object* object)
 {
+#if defined(CYGWIN32) && defined(SYN68K)
+    host_recognition_close(object->listening);
+#endif
     if (object->speech_channel) {
         const uint32_t arguments[] = {object->speech_channel};
         uint32_t ignored;
@@ -285,7 +296,7 @@ static bool sr_contains(sr_object* root, const sr_object* sought)
 
 static OSErr sr_install_item(sr_object* base, sr_object* item, size_t index, bool append)
 {
-    if (!sr_container(base) || !item || item->system != base->system || (item->kind == sr_system || item->kind == sr_recognizer) ||
+    if (!sr_container(base) || !item || item->system != base->system || (item->kind == sr_system || item->kind == sr_recognizer || item->kind == sr_result) ||
         (base->kind == sr_phrase && item->kind != sr_word))
         return sr_cant_add;
     if (sr_contains(item, base))
@@ -417,6 +428,73 @@ SR_EDIT(SRRemoveIndexedItem, sr_remove_index)
 
 #undef SR_EDIT
 
+static int sr_recognizer_notification_property(sr_object* object, ROMlib_carbon_ppc_frame* call, bool set)
+{
+    enum { buffer_too_small = -5108, cant_set_property = -5111, parameter_out_of_range = -5106 };
+    const uint32_t selector = call->words[1], address = call->words[2];
+    const uint32_t size = selector == TICK("call") ? 8 : selector == TICK("volu") ? 2 : 4;
+    if (selector == TICK("aurd") && object->sound_source != TICK("ca22"))
+        return font_result(call, sr_unsupported);
+    if (set) {
+        if (selector == TICK("stat") || selector == TICK("volu"))
+            return font_result(call, cant_set_property);
+        if (selector == TICK("call") && !address) {
+            object->notification_callback = object->notification_refcon = 0;
+            return font_result(call, noErr);
+        }
+        const Byte* input = address && call->words[3] == size ?
+            ROMlib_carbon_try_guest_memory(address, size, 0) : NULL;
+        if (!input)
+            return font_result(call, paramErr);
+        const uint32_t value = font_read32(input);
+        if (selector == TICK("noti")) {
+            if (value & ~UINT32_C(3))
+                return font_result(call, parameter_out_of_range);
+            object->notification_mask = value;
+        }
+        else if (selector == TICK("aurd")) {
+            if (object->listening)
+                return font_result(call, -5113);
+            if (value && !ROMlib_carbon_try_guest_memory(value, sizeof(FSSpec), 0))
+                return font_result(call, paramErr);
+            object->audio_spec = value;
+        }
+        else {
+            object->notification_callback = value;
+            object->notification_refcon = font_read32(input + 4);
+        }
+        return font_result(call, noErr);
+    }
+
+    Byte* length = font_output(call->words[3], 4);
+    if (!length)
+        return font_result(call, paramErr);
+    const uint32_t capacity = font_read32(length);
+    font_store32(length, size);
+    if (!address)
+        return font_result(call, noErr);
+    if (capacity < size)
+        return font_result(call, buffer_too_small);
+    Byte* output = font_output(address, size);
+    if (!output)
+        return font_result(call, paramErr);
+    if (selector == TICK("call")) {
+        font_store32(output, object->notification_callback);
+        font_store32(output + 4, object->notification_refcon);
+    }
+    else if (selector == TICK("volu")) {
+#if defined(CYGWIN32) && defined(SYN68K)
+        font_store16(output, host_recognition_input_volume(object->listening));
+#else
+        font_store16(output, 0);
+#endif
+    }
+    else
+        font_store32(output, selector == TICK("noti") ? object->notification_mask :
+                             selector == TICK("aurd") ? object->audio_spec : object->search_status);
+    return font_result(call, noErr);
+}
+
 static int sr_property(ROMlib_carbon_ppc_frame* call, bool set)
 {
     sr_object* object = sr_find(call->words[0]);
@@ -447,9 +525,12 @@ static int sr_property(ROMlib_carbon_ppc_frame* call, bool set)
         }
         return font_result(call, noErr);
     }
-    const bool spelling = selector == TICK("spel");
+    if (object->kind == sr_recognizer && (selector == TICK("noti") || selector == TICK("call") ||
+                                         selector == TICK("stat") || selector == TICK("aurd") || selector == TICK("volu")))
+        return sr_recognizer_notification_property(object, call, set);
+    const bool spelling = selector == TICK("spel") || (object->kind == sr_result && selector == TICK("TEXT"));
     if (set && spelling)
-        return font_result(call, sr_set_text(object, address, call->words[3]));
+        return font_result(call, object->kind == sr_result ? -5111 : sr_set_text(object, address, call->words[3]));
     Byte* flag = NULL;
     uint32_t* number = NULL;
     if (selector == TICK("enbl"))

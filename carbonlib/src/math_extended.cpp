@@ -503,6 +503,45 @@ int ROMlib_carbon_math_quad_binary(ROMlib_carbon_ppc_frame* call_frame, __float1
     return set_quad_result(call_frame, value);
 }
 
+static __float128 next_double_double(__float128 from, __float128 toward)
+{
+    if (isnanq(from) || isnanq(toward))
+        return from + toward;
+    if (from == toward)
+        return toward;
+
+    const bool increasing = toward > from;
+    const __float128 magnitude = fabsq(from);
+    const __float128 step_at_limit = scalbnq(1, 918);
+    const __float128 largest = scalbnq(1, 1024) - scalbnq(1, 970) - step_at_limit;
+    if (isinfq(from))
+        return copysignq(largest, from);
+
+    int exponent = 0;
+    const __float128 fraction = frexpq(magnitude, &exponent);
+    const bool toward_zero = (from > 0 && !increasing) || (from < 0 && increasing);
+    if (toward_zero && fraction == 0.5)
+        --exponent;
+    // Both limbs are binary64, so the residual cannot step below 2^-1074.
+    if (from == 0)
+        exponent = -968;
+    const __float128 step = scalbnq(1, exponent > -968 ? exponent - 106 : -1074);
+    const __float128 result = from + (increasing ? step : -step);
+    if (fabsq(result) > largest) {
+        softfloat_raiseFlags(softfloat_flag_overflow | softfloat_flag_inexact);
+        return copysignq(HUGE_VALQ, result);
+    }
+    // Below this magnitude the binary64 residual loses precision.
+    if (fabsq(result) < scalbnq(1, -969))
+        softfloat_raiseFlags(softfloat_flag_underflow | softfloat_flag_inexact);
+    return result == 0 ? copysignq(result, from) : result;
+}
+
+int ROMlib_carbon_math_next_double_double(ROMlib_carbon_ppc_frame* call_frame)
+{
+    return ROMlib_carbon_math_quad_binary(call_frame, next_double_double);
+}
+
 int ROMlib_carbon_fixed_to_double(ROMlib_carbon_ppc_frame* call)
 {
     return fixed_to_binary64(call, UINT64_C(0x3ef0000000000000));

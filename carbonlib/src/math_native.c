@@ -182,6 +182,8 @@ int ROMlib_carbon_math_bits(ROMlib_carbon_ppc_frame* call_frame, carbon_math_bit
             floating[1] ^= PPC_SIGN;
         }
         break;
+    case carbon_math_extended_nextafter:
+        return ROMlib_carbon_math_next_double_double(call_frame);
     case carbon_math_infinity:
         floating[0] = PPC_EXPONENT;
         break;

@@ -311,6 +311,8 @@ static OSErr keychain_copy_value(const Byte* value, uint32_t size, uint32_t capa
     return noErr;
 }
 
+static OSErr keychain_authorize_data(uint32_t token);
+
 static int carbon_KCGetData(ROMlib_carbon_ppc_frame* call)
 {
     const keychain_item* item = *keychain_item_slot(call->words[0]);
@@ -318,6 +320,15 @@ static int carbon_KCGetData(ROMlib_carbon_ppc_frame* call)
         return keychain_saved(call, "KCGetData", keychain_invalid_item);
     if (item->invalidated)
         return font_result(call, keychain_invalid_item);
+    if (item->store_token && item->size && call->words[2] && call->words[1] >= item->size) {
+        const uint32_t store_token = item->store_token;
+        const OSErr allowed = keychain_authorize_data(store_token);
+        if (allowed)
+            return font_result(call, allowed);
+        item = *keychain_item_slot(call->words[0]);
+        if (!item || item->invalidated || item->store_token != store_token)
+            return font_result(call, keychain_invalid_item);
+    }
     const OSErr status = keychain_copy_value(item->data, item->size, call->words[1], call->words[2], call->words[3]);
     if (!status && call->words[2] && item->size)
         keychain_notify(call, keychain_data_access_event, item->token, item->store_token);

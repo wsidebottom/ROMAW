@@ -16,6 +16,7 @@
 #include "cf_batch.h"
 #include "cfx_internal.h"
 #include "EventMgr.h"
+#include "rsys/ctl.h"
 
 #include <math.h>
 
@@ -880,7 +881,31 @@ static int control_drag(const ROMlib_carbon_reference* ref, enum control_drag_op
                         ROMlib_carbon_ppc_frame* call)
 {
     const uint32_t control = call->words[0];
-    if (operation != window_drag_query) {
+    bool native_control = false;
+    if (operation < window_drag_enable && control) {
+        ControlHandle handle = ROMlib_carbon_try_guest_memory(control, sizeof *handle, 0);
+        native_control = ROMlib_live_control_aux(handle) != NULL;
+        ROMlib_carbon_reference validator;
+        bool saved_control = !native_control;
+        if (native_control && ROMlib_carbon_probe_reference("ControlsLib", "IsValidControlHandle", &validator)) {
+            ROMlib_carbon_ppc_frame query = *call;
+            if (!ROMlib_carbon_invoke_frame(validator.function, &query))
+                return 0;
+            saved_control = query.words[0] != 0;
+        }
+        if (saved_control) {
+            static const char* const names[] = {
+                [control_drag_track] = "HandleControlDragTracking",
+                [control_drag_receive] = "HandleControlDragReceive",
+                [control_drag_enable] = "SetControlDragTrackingEnabled",
+                [control_drag_query] = "IsControlDragTrackingEnabled",
+            };
+            ROMlib_carbon_reference saved;
+            if (ROMlib_carbon_probe_reference("ControlsLib", names[operation], &saved))
+                return ROMlib_carbon_invoke_frame(saved.function, call);
+        }
+    }
+    if (operation >= window_drag_enable && operation != window_drag_query) {
         uint32_t delegate;
         if (!control_drag_delegate(ref, operation, &delegate))
             return 0;
@@ -896,8 +921,8 @@ static int control_drag(const ROMlib_carbon_reference* ref, enum control_drag_op
     }
     if (operation >= window_drag_enable)
         return window_drag(ref, operation, call);
-    uint32_t valid;
-    if (!cfp_private(ref, 0xb1b30, &control, 1, &valid))
+    uint32_t valid = native_control;
+    if (!valid && !cfp_private(ref, 0xb1b30, &control, 1, &valid))
         return 0;
     if (!valid)
         return result_word(call, paramErr);

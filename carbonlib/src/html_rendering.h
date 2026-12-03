@@ -37,6 +37,50 @@ static int carbon_html_result(ROMlib_carbon_ppc_frame* call, int32_t status)
     return 1;
 }
 
+static int carbon_HRSetEmbeddingControl(ROMlib_carbon_ppc_frame* call)
+{
+    static const char name[] = "HRSetEmbeddingControl";
+    static const uint32_t stock_wrapper[] = {
+        0x7c0802a6, 0x93a1fff4, 0x93c1fff8, 0x93e1fffc, 0x90010008, 0x9421ffb0,
+        0x39827ea8, 0x7c9f2378, 0x88ac0000, 0x7c7e1b78, 0x83a2ee3c, 0x2c050000,
+        0x40820008, 0x4bffead1, 0x801d0000, 0x2c000000, 0x40820024, 0x3860fffc,
+        0x38210050, 0x80010008, 0x7c0803a6, 0x83a1fff4, 0x83c1fff8, 0x83e1fffc,
+        0x4e800020, 0x819d0000, 0x7fc3f378, 0x7fe4fb78, 0x4808c1b5,
+    };
+    static const uint32_t stock_companion[] = {0x3860ffce, 0x4e800020};
+    ROMlib_carbon_reference wrapper, companion;
+    const bool have_wrapper = ROMlib_carbon_probe_reference("CarbonLib", name, &wrapper);
+
+    if (have_wrapper) {
+        uint32_t slot, target;
+        const Byte* initialized = NULL;
+        if (wrapper.toc && wrapper.toc_offset < wrapper.toc_size &&
+            wrapper.toc_size - wrapper.toc_offset > 0x7ea8) {
+            initialized = ROMlib_carbon_try_guest_memory(US_TO_SYN68K(wrapper.toc) + 0x7ea8, 1, 0);
+        }
+        if (!initialized || !*initialized || wrapper.code_offset != 0x2cd7c ||
+            !carbon_reference_code_matches(&wrapper, 0x2cd7c, stock_wrapper, NELEM(stock_wrapper)) ||
+            !wrapper.toc || wrapper.toc_offset < 0x11c4 ||
+            !cfp_get(US_TO_SYN68K(wrapper.toc) - 0x11c4, &slot) || !slot || !cfp_get(slot, &target) ||
+            !target || !ROMlib_carbon_probe_reference("HTMLRenderingLib.CL", name, &companion) ||
+            target != US_TO_SYN68K(companion.function) ||
+            !carbon_reference_code_matches(&companion, 0x2e184, stock_companion, NELEM(stock_companion))) {
+            /* The wrapper owns lazy initialization and any alternate dispatch target. */
+            return ROMlib_carbon_load_reference("CarbonLib", name, &wrapper) &&
+                   ROMlib_carbon_invoke_frame(wrapper.function, call);
+        }
+        return carbon_html_result(call, paramErr);
+    }
+
+    if (ROMlib_carbon_load_reference("HTMLRenderingLib.CL", name, &companion)) {
+        if (companion.code_offset == 0x2e184 &&
+            carbon_reference_code_matches(&companion, 0x2e184, stock_companion, NELEM(stock_companion)))
+            return carbon_html_result(call, paramErr);
+        return ROMlib_carbon_invoke_frame(companion.function, call);
+    }
+    return carbon_html_result(call, -4);
+}
+
 static bool carbon_html_profile(const ROMlib_carbon_reference* reference, uint32_t offset)
 {
     return reference->code_offset == offset && reference->code_size == 337592 && reference->toc &&

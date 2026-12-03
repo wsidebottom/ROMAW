@@ -200,6 +200,16 @@ static int carbon_MPCurrentTaskID(ROMlib_carbon_ppc_frame* call)
     return 1;
 }
 
+static int carbon_MPTaskIsPreemptive(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    if (mp_memory_reference("MPTaskIsPreemptive", 0x5604, &reference))
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+
+    /* ROMAW schedules the native process and its Thread Manager fibers cooperatively. */
+    return mp_sync_result(call, 0);
+}
+
 static int carbon_MPAllocateTaskStorageIndex(ROMlib_carbon_ppc_frame* call)
 {
     ROMlib_carbon_reference reference;
@@ -472,6 +482,117 @@ static int carbon_MPNotifyQueue(ROMlib_carbon_ppc_frame* call)
     queue->tail = message;
     ++queue->flags;
     return mp_sync_result(call, noErr);
+}
+
+int32_t ROMlib_carbon_mp_post_queue(const void* context, uint32_t id, uint32_t first, uint32_t second, uint32_t status)
+{
+    mp_sync_object* queue = *mp_sync_link(context, id);
+    if (!queue || queue->kind != mp_message_queue)
+        return mp_invalid_id;
+    ROMlib_carbon_ppc_frame call = {.words = {id, first, second, status}};
+    return carbon_MPNotifyQueue(&call) ? (int32_t)call.words[0] : mp_invalid_id;
+}
+
+static int carbon_MPCreateTask(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    if (mp_memory_reference("MPCreateTask", 0x5580, &reference))
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+    const uint32_t queue_id = call->words[3];
+    mp_sync_object* queue = *mp_sync_link(ROMlib_carbon_mp_context(), queue_id);
+    if ((queue_id && (!queue || queue->kind != mp_message_queue)) || call->words[6]) {
+        if (ROMlib_carbon_probe_reference("CarbonLib", "MPCreateTask", &reference))
+            return ROMlib_carbon_invoke_frame(reference.function, call);
+        return mp_sync_result(call, queue_id ? mp_invalid_id : paramErr);
+    }
+    return mp_sync_result(call, ROMlib_carbon_mp_create_task(call->words));
+}
+
+static int carbon_MPSetTaskWeight(ROMlib_carbon_ppc_frame* call)
+{
+    const int32_t result =
+        ROMlib_carbon_mp_task_query("MPSetTaskWeight", call->words[0], call->words[1], 0, call->stack);
+    return result == mp_invalid_id ? mp_sync_fallback(call, "MPSetTaskWeight", 0x55d8) : mp_sync_result(call, result);
+}
+
+static int carbon_MPSetTaskType(ROMlib_carbon_ppc_frame* call)
+{
+    const int32_t result =
+        ROMlib_carbon_mp_task_query("MPSetTaskType", call->words[0], call->words[1], 0, call->stack);
+    return result == mp_invalid_id ? mp_sync_fallback(call, "MPSetTaskType", 0x56b4) : mp_sync_result(call, result);
+}
+
+static int carbon_MPExtractTaskState(ROMlib_carbon_ppc_frame* call)
+{
+    const int32_t result = ROMlib_carbon_mp_task_query("MPExtractTaskState", call->words[0], call->words[1],
+                                                       call->words[2], call->stack);
+    return result == mp_invalid_id ? mp_sync_fallback(call, "MPExtractTaskState", 0x5d94) : mp_sync_result(call, result);
+}
+
+static int carbon_MPSetTaskState(ROMlib_carbon_ppc_frame* call)
+{
+    const int32_t result = ROMlib_carbon_mp_task_query("MPSetTaskState", call->words[0], call->words[1],
+                                                       call->words[2], call->stack);
+    return result == mp_invalid_id ? mp_sync_fallback(call, "MPSetTaskState", 0x5dc0) : mp_sync_result(call, result);
+}
+
+static int carbon_MPTerminateTask(ROMlib_carbon_ppc_frame* call)
+{
+    const int32_t result = ROMlib_carbon_mp_terminate_task(call->words[0], call->words[1], call->stack);
+    return result == mp_invalid_id ? mp_sync_fallback(call, "MPTerminateTask", 0x55ac) : mp_sync_result(call, result);
+}
+
+static int carbon_MPExit(ROMlib_carbon_ppc_frame* call)
+{
+    const int32_t result = ROMlib_carbon_mp_terminate_task(ROMlib_carbon_mp_current_task(), call->words[0], call->stack);
+    ROMlib_carbon_reference reference;
+    if (result == mp_invalid_id && mp_memory_reference("MPExit", 0x5630, &reference))
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+    return 1;
+}
+
+static int carbon_MPSetExceptionHandler(ROMlib_carbon_ppc_frame* call)
+{
+    if (call->words[1]) {
+        const mp_sync_object* queue = *mp_sync_link(ROMlib_carbon_mp_context(), call->words[1]);
+        if (!queue || queue->kind != mp_message_queue)
+            return mp_sync_fallback(call, "MPSetExceptionHandler", 0x5d10);
+    }
+    const int32_t result =
+        ROMlib_carbon_mp_task_query("MPSetExceptionHandler", call->words[0], call->words[1], 0, call->stack);
+    return result == mp_invalid_id ? mp_sync_fallback(call, "MPSetExceptionHandler", 0x5d10) :
+                                     mp_sync_result(call, result);
+}
+
+static int carbon_MPRegisterDebugger(ROMlib_carbon_ppc_frame* call)
+{
+    const mp_sync_object* queue = *mp_sync_link(ROMlib_carbon_mp_context(), call->words[0]);
+    if (!queue || queue->kind != mp_message_queue)
+        return mp_sync_fallback(call, "MPRegisterDebugger", 0x5dec);
+    return mp_sync_result(call,
+                          ROMlib_carbon_mp_task_query("MPRegisterDebugger", call->words[0], call->words[1], 0, call->stack));
+}
+
+static int carbon_MPUnregisterDebugger(ROMlib_carbon_ppc_frame* call)
+{
+    const int32_t result = ROMlib_carbon_mp_task_query("MPUnregisterDebugger", call->words[0], 0, 0, call->stack);
+    return result == mp_invalid_id ? mp_sync_fallback(call, "MPUnregisterDebugger", 0x5e18) :
+                                     mp_sync_result(call, result);
+}
+
+static int carbon_MPThrowException(ROMlib_carbon_ppc_frame* call)
+{
+    const int32_t result =
+        ROMlib_carbon_mp_task_query("MPThrowException", call->words[0], call->words[1], 0, call->stack);
+    return result == mp_invalid_id ? mp_sync_fallback(call, "MPThrowException", 0x5d3c) : mp_sync_result(call, result);
+}
+
+static int carbon_MPDisposeTaskException(ROMlib_carbon_ppc_frame* call)
+{
+    const int32_t result =
+        ROMlib_carbon_mp_task_query("MPDisposeTaskException", call->words[0], call->words[1], 0, call->stack);
+    return result == mp_invalid_id ? mp_sync_fallback(call, "MPDisposeTaskException", 0x5d68) :
+                                     mp_sync_result(call, result);
 }
 
 static bool mp_queue_outputs(const uint32 addresses[3], void* outputs[3])

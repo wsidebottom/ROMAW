@@ -16,6 +16,8 @@
 #ifndef ROMAW_CARBON_COLOR_IMAGE_PROFILES_H
 #define ROMAW_CARBON_COLOR_IMAGE_PROFILES_H
 
+#include "color_jpeg_codec.h"
+
 typedef struct {
     const Byte* bytes;
     uint32_t size;
@@ -110,11 +112,9 @@ static OSErr color_jpeg_segment(const color_jpeg* jpeg, size_t* offset, Byte* ma
     return noErr;
 }
 
-static OSErr color_jpeg_read(const FSSpec* spec, color_jpeg* jpeg)
+static OSErr color_jpeg_parse(color_jpeg* jpeg)
 {
-    OSErr status = color_image_read_file(spec, &jpeg->bytes, &jpeg->length);
-    if (status)
-        return status;
+    OSErr status;
     if (jpeg->length < 4 || font_read16(jpeg->bytes) != 0xffd8)
         return color_profile_invalid;
     size_t offset = 2;
@@ -154,6 +154,12 @@ static OSErr color_jpeg_read(const FSSpec* spec, color_jpeg* jpeg)
         if (!jpeg->parts[i].bytes)
             return color_profile_invalid;
     return noErr;
+}
+
+static OSErr color_jpeg_read(const FSSpec* spec, color_jpeg* jpeg)
+{
+    const OSErr status = color_image_read_file(spec, &jpeg->bytes, &jpeg->length);
+    return status ? status : color_jpeg_parse(jpeg);
 }
 
 static OSErr color_open_embedded_profile(const color_jpeg* jpeg, uint32_t output)
@@ -265,7 +271,29 @@ static OSErr color_jpeg_write(int16_t refnum, const Byte* bytes, LONGINT size)
     return !status && amount != size ? ioErr : status;
 }
 
-static OSErr color_jpeg_write_copy(int16_t refnum, const color_jpeg* jpeg, const Byte* profile, uint32_t profile_size)
+static bool color_jpeg_preserve_metadata(Byte marker)
+{
+    return marker == 0xe1 || marker == 0xed || marker == 0xfe;
+}
+
+static OSErr color_jpeg_write_metadata(int16_t refnum, const color_jpeg* source)
+{
+    OSErr status = noErr;
+    size_t offset = 2;
+    while (!status && offset < source->scan) {
+        const size_t start = offset;
+        const Byte* payload;
+        size_t size;
+        Byte marker;
+        status = color_jpeg_segment(source, &offset, &marker, &payload, &size);
+        if (!status && color_jpeg_preserve_metadata(marker))
+            status = color_jpeg_write(refnum, source->bytes + start, offset - start);
+    }
+    return status;
+}
+
+static OSErr color_jpeg_write_copy(int16_t refnum, const color_jpeg* jpeg, const color_jpeg* metadata,
+                                  const Byte* profile, uint32_t profile_size)
 {
     enum { payload_max = UINT16_MAX - 2 - sizeof color_jpeg_icc - 2 };
     size_t offset = 2;
@@ -279,6 +307,8 @@ static OSErr color_jpeg_write_copy(int16_t refnum, const color_jpeg* jpeg, const
         if (!status && !color_jpeg_is_profile(payload, size, marker))
             status = color_jpeg_write(refnum, jpeg->bytes + start, offset - start);
     }
+    if (!status && metadata)
+        status = color_jpeg_write_metadata(refnum, metadata);
     for (uint32_t pos = 0, index = 1; !status && pos < profile_size; ++index) {
         uint32_t amount = profile_size - pos;
         if (amount > payload_max)
@@ -299,23 +329,114 @@ static OSErr color_jpeg_write_copy(int16_t refnum, const color_jpeg* jpeg, const
     return status;
 }
 
+static OSErr color_image_destination(FSSpec* destination, const FSSpec* source)
+{
+    CInfoPBRec catalog = {0};
+    PP_ASSIGN(catalog.hFileInfo.ioNamePtr, (StringPtr)destination->name);
+    catalog.hFileInfo.ioVRefNum = destination->vRefNum;
+    catalog.hFileInfo.ioDirID = destination->parID;
+    const OSErr status = PBGetCatInfo(&catalog, FALSE);
+    if (status)
+        return status == fnfErr ? noErr : status;
+    if (catalog.hFileInfo.ioFlAttrib & ATTRIB_ISADIR) {
+        destination->parID = catalog.dirInfo.ioDrDirID;
+        memcpy(destination->name, source->name, source->name[0] + 1);
+    }
+    return noErr;
+}
+
+static void color_image_temporary_name(FSSpec* spec, unsigned long stamp, unsigned attempt)
+{
+    spec->name[0] = snprintf((char*)spec->name + 1, sizeof spec->name - 1, "ROMAW Color %08lx.%02x", stamp, attempt);
+}
+
+static OSErr color_image_replace(FSSpec* destination, FSSpec* temporary, unsigned long stamp)
+{
+    OSErr status = C_FSpExchangeFiles(temporary, destination);
+    if (status != wrgVolTypErr)
+        return status;
+
+    // Host volumes cannot exchange forks. Keep the old destination until the
+    // finished image has acquired its name, and restore it if publication fails.
+    FSSpec backup = *destination;
+    for (unsigned attempt = 0; attempt < 256; ++attempt) {
+        color_image_temporary_name(&backup, stamp, attempt);
+        status = C_FSpRename(destination, backup.name);
+        if (status != dupFNErr)
+            break;
+    }
+    if (status)
+        return status;
+    status = C_FSpRename(temporary, destination->name);
+    if (status) {
+        const OSErr restored = C_FSpRename(&backup, destination->name);
+        return restored ? restored : status;
+    }
+    C_FSpDelete(&backup);
+    return noErr;
+}
+
+static OSErr color_image_publish(FSSpec* source, FSSpec* destination, bool replace, const color_jpeg* jpeg,
+                                 const color_jpeg* metadata, const Byte* profile, uint32_t profile_size)
+{
+    FInfo info;
+    OSErr status = C_FSpGetFInfo(source, &info);
+    if (status)
+        return status;
+    FInfo existing;
+    status = C_FSpGetFInfo(destination, &existing);
+    const bool exists = status == noErr;
+    if (exists && !replace)
+        return dupFNErr;
+    if (!exists && status != fnfErr)
+        return status;
+
+    FSSpec temporary = *destination;
+    const unsigned long stamp = TickCount();
+    for (unsigned attempt = 0; attempt < 256; ++attempt) {
+        color_image_temporary_name(&temporary, stamp, attempt);
+        status = C_FSpCreate(&temporary, CL(info.fdCreator), CL(info.fdType), -1);
+        if (status != dupFNErr)
+            break;
+    }
+    if (status)
+        return status;
+
+    INTEGER refnum;
+    status = C_FSpOpenDF(&temporary, fsWrPerm, &refnum);
+    if (!status) {
+        const int16_t file = CW(refnum);
+        status = color_jpeg_write_copy(file, jpeg, metadata, profile, profile_size);
+        const OSErr closed = FSClose(file);
+        if (!status)
+            status = closed;
+    }
+    if (!status)
+        status = exists ? color_image_replace(destination, &temporary, stamp)
+                        : C_FSpRename(&temporary, destination->name);
+    C_FSpDelete(&temporary);
+    return status;
+}
+
 static int color_edit_image(ROMlib_carbon_ppc_frame* call, const char* name, enum color_image_edit operation)
 {
     const FSSpec* source = call->words[0] ? ROMlib_carbon_try_guest_memory(call->words[0], sizeof *source, 0) : NULL;
     const FSSpec* target = call->words[1] ? ROMlib_carbon_try_guest_memory(call->words[1], sizeof *target, 0) : NULL;
     if (!source || source->name[0] >= sizeof source->name)
         return font_result(call, paramErr);
-    if (!target || call->words[2])
-        return color_image_saved(call, name, paramErr);
-    if (target->name[0] >= sizeof target->name)
+    if (call->words[1] && (!target || target->name[0] >= sizeof target->name))
         return font_result(call, paramErr);
 
-    FSSpec destination = *target;
+    FSSpec destination = target ? *target : *source;
     FSSpec original = *source;
+    const bool replace = !target || (uint8_t)call->words[2] != 0;
+    OSErr status = target ? color_image_destination(&destination, &original) : noErr;
+    if (status)
+        return color_image_saved(call, name, status);
     color_jpeg jpeg = {0};
     Byte* profile = NULL;
     uint32_t profile_size = 0;
-    OSErr status = color_jpeg_read(&original, &jpeg);
+    status = color_jpeg_read(&original, &jpeg);
     if (!status && operation == color_image_set && (call->words[3] != 1 || !jpeg.chunks))
         status = color_profile_index_error;
     if (!status && operation != color_image_unembed)
@@ -328,26 +449,137 @@ static int color_edit_image(ROMlib_carbon_ppc_frame* call, const char* name, enu
         return color_image_saved(call, name, status);
     }
 
-    FInfo info;
-    status = C_FSpGetFInfo(&original, &info);
-    if (!status)
-        status = C_FSpCreate(&destination, CL(info.fdCreator), CL(info.fdType), -1);
-    if (!status) {
-        INTEGER refnum;
-        status = C_FSpOpenDF(&destination, fsWrPerm, &refnum);
-        if (!status) {
-            const int16_t file = CW(refnum);
-            status = color_jpeg_write_copy(file, &jpeg, profile, profile_size);
-            const OSErr closed = FSClose(file);
-            if (!status)
-                status = closed;
-        }
-        if (status)
-            C_FSpDelete(&destination);
-    }
+    status = color_image_publish(&original, &destination, replace, &jpeg, NULL, profile, profile_size);
     free(profile);
     free(jpeg.bytes);
     return font_result(call, status);
+}
+
+enum color_image_transform { color_image_match, color_image_proof, color_image_link };
+
+static bool color_jpeg_can_transform(const color_jpeg* jpeg)
+{
+    if (jpeg->space != TICK("RGB "))
+        return false;
+    size_t offset = 2;
+    while (offset < jpeg->scan) {
+        Byte marker;
+        const Byte* payload;
+        size_t size;
+        if (color_jpeg_segment(jpeg, &offset, &marker, &payload, &size))
+            return false;
+        // Keep EXIF/XMP, Photoshop metadata and comments. Other APP markers can
+        // govern how the codec interprets pixels, so leave those to the plugin.
+        if ((marker == 0xe0 && (size != 14 || memcmp(payload, "JFIF", 4))) ||
+            (marker > 0xe0 && marker <= 0xef && !color_jpeg_preserve_metadata(marker) &&
+             !color_jpeg_is_profile(payload, size, marker)))
+            return false;
+    }
+    return true;
+}
+
+static OSErr color_image_load_transform_profile(const color_jpeg* jpeg, uint32_t ref, uint32_t intent,
+                                                 bool source, ROMlib_color_image_profile* profile)
+{
+    Byte* data = NULL;
+    uint32_t size = 0;
+    if (ref) {
+        const OSErr status = color_jpeg_pack_profile(ref, &data, &size);
+        if (status)
+            return status;
+    }
+    else if (source && jpeg->profile_size) {
+        size = jpeg->profile_size;
+        data = malloc(size);
+        if (!data)
+            return memFullErr;
+        Byte* position = data;
+        for (unsigned i = 0; i < jpeg->chunks; ++i) {
+            memcpy(position, jpeg->parts[i].bytes, jpeg->parts[i].size);
+            position += jpeg->parts[i].size;
+        }
+    }
+    else if (!source)
+        return paramErr;
+
+    if (data && (size < 128 || font_read32(data + 36) != TICK("acsp"))) {
+        free(data);
+        return color_profile_invalid;
+    }
+    if (intent == UINT32_MAX)
+        intent = data ? font_read32(data + 64) : 0;
+    if (intent > 3) {
+        free(data);
+        return paramErr;
+    }
+    *profile = (ROMlib_color_image_profile){data, size, intent};
+    return noErr;
+}
+
+static int color_transform_image(ROMlib_carbon_ppc_frame* call, const char* name, enum color_image_transform operation)
+{
+    const FSSpec* input = call->words[0] ? ROMlib_carbon_try_guest_memory(call->words[0], sizeof *input, 0) : NULL;
+    const FSSpec* target = call->words[1] ? ROMlib_carbon_try_guest_memory(call->words[1], sizeof *target, 0) : NULL;
+    if (!input || input->name[0] >= sizeof input->name ||
+        (call->words[1] && (!target || target->name[0] >= sizeof target->name)))
+        return font_result(call, paramErr);
+    const unsigned count = operation == color_image_link ? 1 : operation == color_image_proof ? 3 : 2;
+    const unsigned quality = call->words[3];
+    if (quality > 2)
+        return color_image_saved(call, name, paramErr);
+    FSSpec source = *input;
+    FSSpec destination = target ? *target : source;
+    OSErr status = target ? color_image_destination(&destination, &source) : noErr;
+    if (status)
+        return color_image_saved(call, name, status);
+
+    const bool link = operation == color_image_link;
+    color_jpeg jpeg = {0}, converted = {0};
+    ROMlib_color_image_profile profiles[3] = {{0}};
+    status = color_jpeg_read(&source, &jpeg);
+    if (!status && !color_jpeg_can_transform(&jpeg))
+        status = color_profile_invalid;
+    for (unsigned i = 0; !status && i < count; ++i) {
+        const uint32_t intent = i == 0 ? call->words[5] : UINT32_MAX;
+        const uint32_t profile = call->words[i == 0 ? 4 : 5 + i];
+        status = color_image_load_transform_profile(&jpeg, profile, intent, i == 0 && !link, &profiles[i]);
+    }
+
+    const Byte* first = profiles[0].bytes;
+    const Byte* last = profiles[count - 1].bytes;
+    if (!status && ((first && font_read32(first + 16) != TICK("RGB ")) || !last ||
+                    font_read32(last + (link ? 20 : 16)) != TICK("RGB ") ||
+                    (link && font_read32(last + 12) != TICK("link"))))
+        status = color_profile_invalid;
+    if (!status && !ROMlib_color_transform_jpeg(jpeg.bytes, jpeg.length, profiles, count, quality,
+                                                &converted.bytes, &converted.length))
+        status = color_profile_invalid;
+    if (!status)
+        status = color_jpeg_parse(&converted);
+    const bool ready = !status;
+    if (ready)
+        status = color_image_publish(&source, &destination, !target || (uint8_t)call->words[2], &converted, &jpeg,
+                                     link ? NULL : last, link ? 0 : profiles[count - 1].length);
+    for (unsigned i = 0; i < count; ++i)
+        free((void*)profiles[i].bytes);
+    free(converted.bytes);
+    free(jpeg.bytes);
+    return ready ? font_result(call, status) : color_image_saved(call, name, status);
+}
+
+static int carbon_CMMatchImage(ROMlib_carbon_ppc_frame* call)
+{
+    return color_transform_image(call, "CMMatchImage", color_image_match);
+}
+
+static int carbon_CMProofImage(ROMlib_carbon_ppc_frame* call)
+{
+    return color_transform_image(call, "CMProofImage", color_image_proof);
+}
+
+static int carbon_CMLinkImage(ROMlib_carbon_ppc_frame* call)
+{
+    return color_transform_image(call, "CMLinkImage", color_image_link);
 }
 
 static int carbon_CMEmbedImage(ROMlib_carbon_ppc_frame* call)

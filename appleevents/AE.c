@@ -30,6 +30,7 @@
 #include "MemoryMgr.h"
 #include "ProcessMgr.h"
 #include "OSEvent.h"
+#include "ToolboxEvent.h"
 #include "OSUtil.h"
 #include "ResourceMgr.h"
 #include "WindowMgr.h"
@@ -206,12 +207,18 @@ static syn68k_addr_t gregs_browser_bookmark_window(syn68k_addr_t pc, void* unuse
 typedef struct ae_suspended_event {
     struct ae_suspended_event* next;
     AppleEvent event, reply;
-    bool dispatching;
+    bool dispatching, client_owned_reply;
 } ae_suspended_event;
 
 typedef struct {
+    uint32 started, duration;
+} ae_reply_timer;
+
+typedef struct {
     AppleEvent* event;
+    AppleEvent* reply;
     ae_suspended_event* suspended;
+    ae_reply_timer* timer;
 } ae_dispatch_scope;
 
 static ae_dispatch_scope* active_dispatch;
@@ -266,10 +273,11 @@ static OSErr find_event_handler(AEEventClass event_class, AEEventID event_id, ui
     return status;
 }
 
-static OSErr invoke_event_handler(AppleEvent* event, AppleEvent* reply, ProcPtr handler, int32 refcon, bool dispose)
+static OSErr invoke_event_handler(AppleEvent* event, AppleEvent* reply, ProcPtr handler, int32 refcon, bool dispose,
+                                  bool client_owned_reply, ae_reply_timer* timer)
 {
     ae_dispatch_scope* previous = active_dispatch;
-    ae_dispatch_scope scope = {.event = event};
+    ae_dispatch_scope scope = {.event = event, .reply = reply, .timer = timer};
     active_dispatch = &scope;
     const OSErr status = CToPascalCall(handler, CTOP_EventHandlerTemplate, event, reply, refcon);
     active_dispatch = previous;
@@ -277,9 +285,13 @@ static OSErr invoke_event_handler(AppleEvent* event, AppleEvent* reply, ProcPtr 
         scope.suspended->event = *event;
         scope.suspended->reply = *reply;
         scope.suspended->dispatching = false;
+        scope.suspended->client_owned_reply = client_owned_reply;
+        if (client_owned_reply)
+            return errAETimeout;
     }
     else if (dispose) {
-        AEDisposeDesc(reply);
+        if (!client_owned_reply)
+            AEDisposeDesc(reply);
         AEDisposeDesc(event);
     }
     return status;
@@ -398,7 +410,7 @@ P1(PUBLIC pascal trap, OSErr, AEProcessAppleEvent, EventRecord*, evtrec)
             AEDisposeDesc(evt);
             AE_RETURN_ERROR(err);
         }
-        retval = invoke_event_handler(evt, reply, HIDDEN_NATIVE(hdlr), refcon, true);
+        retval = invoke_event_handler(evt, reply, HIDDEN_NATIVE(hdlr), refcon, true, false, NULL);
     }
     AE_RETURN_ERROR(retval);
 }
@@ -428,6 +440,52 @@ static OSErr post_self_apple_event(AppleEvent* event, AEEventClass event_class, 
     }
     AEDisposeDesc(&delivered);
     return error;
+}
+
+static OSErr dispatch_self_reply(AppleEvent* event, AppleEvent* reply, AEDesc* target, AEEventClass event_class,
+                                  AEEventID event_id, AESendMode mode, int32 timeout)
+{
+    if (!reply || reply == event || timeout < -2)
+        return paramErr;
+    DESC_TYPE_X(reply) = CLC(typeNull);
+    FIELD_ASSIGN_RAW(DESC_DATA_X(reply), CLC_NULL);
+
+    HIDDEN_ProcPtr handler;
+    int32 refcon;
+    OSErr status = find_event_handler(CL(event_class), CL(event_id), 0, &handler, &refcon);
+    if (status)
+        return status;
+    _Alignas(16) AppleEvent delivered;
+    status = AEDuplicateDesc(event, &delivered);
+    if (status)
+        return status;
+    const int16 source = CWC(kAEDirectCall);
+    const int32 interaction = CL((mode & (_kAEInteractMask | kAECanSwitchLayer | _kAEReplyMask)) |
+                                 ((mode & _kAEInteractMask) ? 0 : kAECanInteract));
+    status = AEPutAttributePtr(&delivered, keyEventSourceAttr, TICK("shor"), (Ptr)&source, sizeof source);
+    if (!status)
+        status = AEPutAttributePtr(&delivered, keyInteractLevelAttr, TICK("long"), (Ptr)&interaction, sizeof interaction);
+    if (!status)
+        status = AECreateAppleEvent(kCoreEventClass, kAEAnswer, target, -1, -1, reply);
+    if (status) {
+        AEDisposeDesc(&delivered);
+        return status;
+    }
+
+    ae_reply_timer timer = {.started = (uint32)TickCount(),
+                            .duration = timeout == -2 ? UINT32_MAX : timeout == -1 ? 3600 : (uint32)timeout};
+    status = invoke_event_handler(&delivered, reply, HIDDEN_NATIVE(handler), CL(refcon), true, true, &timer);
+    if (status == errAETimeout)
+        return status;
+    if (timer.duration != UINT32_MAX && (uint32)TickCount() - timer.started >= timer.duration) {
+        AEDisposeDesc(reply);
+        return errAETimeout;
+    }
+    if (status) {
+        int32 error_number = CL((int32)status);
+        status = AEPutKeyPtr(reply, TICK("errn"), TICK("long"), (Ptr)&error_number, sizeof error_number);
+    }
+    return status;
 }
 
 P7(PUBLIC pascal trap, OSErr, AESend, AppleEvent*, evt, AppleEvent*, reply, AESendMode, send_mode, AESendPriority,
@@ -477,15 +535,13 @@ P7(PUBLIC pascal trap, OSErr, AESend, AppleEvent*, evt, AppleEvent*, reply, AESe
         if (same_process_p) {
             /* we are sending the AppleEvent to ourselves */
 
-            if ((send_mode & _kAEReplyMask) == kAEWaitReply) {
-                /* ### ignoring timeout/receipt requests */
-                warning_unimplemented("target kCurrentProcess && kAEWaitReply");
-                AE_RETURN_ERROR(errAEEventNotHandled);
-            }
-
-            if ((send_mode & _kAEReplyMask) == kAEQueueReply) {
-                warning_unimplemented("can't handle reply requests yet");
-                AE_RETURN_ERROR(errAEEventNotHandled);
+            if ((send_mode & _kAEReplyMask) == kAEWaitReply || (send_mode & _kAEReplyMask) == kAEQueueReply) {
+                err = AECreateDesc(typeProcessSerialNumber, (Ptr)current_psn, sizeof *current_psn, target);
+                if (!err) {
+                    err = dispatch_self_reply(evt, reply, target, event_class, event_id, send_mode, timeout);
+                    AEDisposeDesc(target);
+                }
+                AE_RETURN_ERROR(err);
             }
 
             AE_RETURN_ERROR(post_self_apple_event(evt, event_class, event_id, send_mode));
@@ -569,11 +625,13 @@ P4(PUBLIC pascal trap, OSErr, AEResumeTheCurrentEvent, AppleEvent*, evt, AppleEv
     if (manual_event == state)
         manual_event = NULL;
     _Alignas(16) AppleEvent event = state->event, response = state->reply;
+    const bool client_owned_reply = state->client_owned_reply;
     free(state);
     if (dispatcher && !status)
-        status = invoke_event_handler(&event, &response, dispatcher, refcon, dispose);
+        status = invoke_event_handler(&event, &response, dispatcher, refcon, dispose, client_owned_reply, NULL);
     else if (dispose) {
-        AEDisposeDesc(&response);
+        if (!client_owned_reply)
+            AEDisposeDesc(&response);
         AEDisposeDesc(&event);
     }
     AE_RETURN_ERROR(status);
@@ -672,7 +730,9 @@ P3(PUBLIC pascal trap, OSErr, AEInteractWithUser, int32, timeout, NMRecPtr, nm_r
 
 P1(PUBLIC pascal trap, OSErr, AEResetTimer, AppleEvent*, evt)
 {
-    warning_unimplemented(NULL_STRING);
+    if (!active_dispatch || !active_dispatch->timer || !same_apple_event(active_dispatch->reply, evt))
+        AE_RETURN_ERROR(errAEReplyNotValid);
+    active_dispatch->timer->started = (uint32)TickCount();
     AE_RETURN_ERROR(noErr);
 }
 

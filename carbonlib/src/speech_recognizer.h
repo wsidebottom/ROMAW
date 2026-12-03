@@ -50,6 +50,9 @@ static int carbon_SRNewRecognizer(ROMlib_carbon_ppc_frame* call)
     const OSErr status = sr_new(system->token, sr_recognizer, 0, 0, &recognizer);
     if (!status) {
         recognizer->feedback_mode = system->feedback_mode;
+        recognizer->notification_mask = 2; /* kSRNotifyRecognitionDone */
+        recognizer->search_status = 1;     /* kSRIdleRecognizer */
+        recognizer->sound_source = call->words[2];
         font_store32(output, recognizer->token);
     }
     return font_result(call, status);
@@ -246,10 +249,15 @@ static int carbon_SRSpeechBusy(ROMlib_carbon_ppc_frame* call)
     return font_result(call, !sr_synthesis_service(sr_get_speech_info, args) && status[0] != 0);
 }
 
+#include "speech_listening.h"
+
 static int carbon_SRIdle(ROMlib_carbon_ppc_frame* call)
 {
     ROMlib_carbon_reference original;
     ROMlib_speech_poll();
+#if defined(CYGWIN32) && defined(SYN68K)
+    sr_poll_listening(false);
+#endif
     if (ROMlib_carbon_load_reference("SpeechRecognitionLib", "SRIdle", &original))
         return ROMlib_carbon_invoke_frame(original.function, call);
     return font_result(call, noErr);

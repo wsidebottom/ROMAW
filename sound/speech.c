@@ -70,6 +70,8 @@ static const struct {
     {"GetSpeechPitch", "2pp", 0x0450000c},
     {"SetSpeechInfo", "2p4p", 0x0654000c},
     {"GetSpeechInfo", "2p4p", 0x0658000c},
+    {"TextToPhonemes", "2pp4pp", 0x0a5c000c},
+    {"UseDictionary", "2pp", 0x0460000c},
 };
 
 static void* speech_memory(uint32 address, uint32 length, int write)
@@ -297,6 +299,46 @@ int ROMlib_speech_service(uint32_t selector, const uint32_t* a, uint32_t* result
             channel->text_pending = channel->accept_next = a[2] != 0;
             ++channel->generation;
         }
+    }
+    else if (selector == 0x0460000c) {
+        Handle dictionary = speech_memory(a[1], sizeof *dictionary, FALSE);
+        if (!dictionary)
+            error = paramErr;
+        else {
+            const Size length = GetHandleSize(dictionary);
+            error = MemError();
+            if (!error) {
+                const void* data = length > 0 && STARH(dictionary) ? STARH(dictionary) : NULL;
+                const int status = host_speech_use_dictionary(channel->host, data, length > 0 ? (size_t)length : 0);
+                error = status == 1 ? noErr : status == -1 ? memFullErr : status == -2 ? -248 : -246;
+            }
+        }
+    }
+    else if (selector == 0x0a5c000c) {
+        const char* text = a[2] ? speech_memory(a[1], a[2], FALSE) : "";
+        Handle handle = speech_memory(a[3], sizeof *handle, FALSE);
+        void* length_field = speech_memory(a[4], sizeof(uint32), TRUE);
+        char* phonemes = NULL;
+        size_t length = 0;
+        if (!text || (int32)a[2] < 0 || !handle || !length_field)
+            error = paramErr;
+        else if (!host_speech_phonemes(channel->host, text, a[2], &phonemes, &length))
+            error = -248; /* synthNotSupported */
+        else {
+            SetHandleSize(handle, (Size)length);
+            error = MemError();
+            if (!error) {
+                if (length)
+                    memcpy(STARH(handle), phonemes, length);
+                /* Synthesis and resizing may move the caller's handle. */
+                length_field = speech_memory(a[4], sizeof(uint32), TRUE);
+                if (length_field)
+                    speech_write(length_field, (uint32)length);
+                else
+                    error = paramErr;
+            }
+        }
+        free(phonemes);
     }
     else if (selector == 0x022c000c) {
         error = host_speech_stop(channel->host) ? noErr : -242;

@@ -1454,6 +1454,7 @@ PRIVATE selector_table_entry_t pack8_table[] = {
     {0x040E, PTOCBLOCK(AEDeleteItem)},
     /* AEDeleteParam */
     {0x0413, PTOCBLOCK(AEDeleteKeyDesc)},
+    {0x042F, {C__AE_hdlr_dispose, 0542}}, /* internal, pointer/long -> word */
     {0x0441, PTOCBLOCK(AEManagerInfo)},
     {0x0500, PTOCBLOCK(AEInstallSpecialHandler)},
     {0x0501, PTOCBLOCK(AERemoveSpecialHandler)},
@@ -1477,6 +1478,7 @@ PRIVATE selector_table_entry_t pack8_table[] = {
     {0x0828, PTOCBLOCK(AESizeOfAttribute)},
     {0x0829, PTOCBLOCK(AESizeOfKeyDesc)},
     {0x082A, PTOCBLOCK(AESizeOfNthItem)},
+    {0x0830, {C__AE_hdlr_add, PTOC__AE_hdlr_install}}, /* internal */
     {0x0831, PTOCBLOCK(_AE_hdlr_install)}, /* internal */
     {0x0833, PTOCBLOCK(_AE_hdlr_lookup)},  /* internal */
     {0x091F, PTOCBLOCK(AEInstallEventHandler)},
@@ -1490,6 +1492,7 @@ PRIVATE selector_table_entry_t pack8_table[] = {
     {0x0A0F, PTOCBLOCK(AEPutKeyPtr)},
     {0x0A16, PTOCBLOCK(AEPutAttributePtr)},
     {0x0A22, PTOCBLOCK(AEInstallCoercionHandler)},
+    {0x0A5E, {C__AE_hdlr_key_at_value, 0545542}}, /* internal, handle/long/pointer/pointer/long -> word */
     {0x0B0D, PTOCBLOCK(AEPutArray)},
     {0x0B14, PTOCBLOCK(AECreateAppleEvent)},
     {0x0B24, PTOCBLOCK(AEGetCoercionHandler)},
@@ -3312,6 +3315,8 @@ static struct {
     BOOLEAN dimming_suspended;
 } power_preferences;
 
+static uint32 power_idle_inhibitors;
+
 STUB(IMVI_IdleUpdate)
 {
     if (EM_D1 == 0xa285) {
@@ -3319,8 +3324,17 @@ STUB(IMVI_IdleUpdate)
         ROMlib_power_note_activity(ROMlib_power_overall_activity, ticks);
         EM_D0 = ticks;
     }
-    else if (EM_D1 == 0xa485 && (int32)EM_D0 < 0)
-        EM_D0 = ROMLIB_PPC_CORE_MHZ;
+    else if (EM_D1 == 0xa485) {
+        const int32 selector = EM_D0;
+        if (selector < 0)
+            EM_D0 = ROMLIB_PPC_CORE_MHZ; /* This desktop board has a fixed clock. */
+        else if (selector > 0) {
+            if (power_idle_inhibitors != UINT32_MAX)
+                ++power_idle_inhibitors;
+        }
+        else if (power_idle_inhibitors && --power_idle_inhibitors == 0)
+            ROMlib_power_note_activity(ROMlib_power_overall_activity, CL(Ticks_UL.u));
+    }
     else
         EM_D0 = power_unimplemented;
     RTS();

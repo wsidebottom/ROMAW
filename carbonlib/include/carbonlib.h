@@ -39,6 +39,8 @@ extern "C" {
 #define ROMLIB_CARBON_COMPANION_ONLY 2
 #define ROMLIB_CARBON_EXTENSION 4
 #define ROMLIB_CARBON_PRELOAD_REFERENCE 8
+/* The adapter reproduces a return-only reference body. */
+#define ROMLIB_CARBON_REFERENCE_RETURN 16
 
 typedef struct ROMlib_carbon_export {
     const char* name;
@@ -65,6 +67,8 @@ typedef enum ROMlib_carbon_data_kind {
     ROMLIB_CARBON_DATA_STRING_HASH_CALLBACKS,
     ROMLIB_CARBON_DATA_SYSTEM_ALLOCATOR,
     ROMLIB_CARBON_DATA_CF_SHARED,
+    ROMLIB_CARBON_DATA_PM_LOG_CONTROLS,
+    ROMLIB_CARBON_DATA_PM_MUTEX_TABLE,
 } ROMlib_carbon_data_kind;
 
 /* Immutable re-exports have per-launch guest addresses, independent of host pointers. */
@@ -78,6 +82,22 @@ typedef struct ROMlib_carbon_data_export {
 } ROMlib_carbon_data_export;
 
 const ROMlib_carbon_data_export* ROMlib_carbon_data_exports(size_t* count);
+
+/* Guest layout of the per-launch logging store used without CarbonLib PEF. */
+enum {
+    ROMLIB_CARBON_PM_LOG_CONTROL_SLOT = 0,
+    ROMLIB_CARBON_PM_LOG_CONTROL = 4,
+    ROMLIB_CARBON_PM_LOG_INITIALIZED = 12,
+    ROMLIB_CARBON_PM_LOG_FILE_STARTED = 16,
+    ROMLIB_CARBON_PM_LOG_SEQUENCE = 20,
+    ROMLIB_CARBON_PM_LOG_CATEGORIES = 24,
+    ROMLIB_CARBON_PM_LOG_CATEGORY_COUNT = 23,
+    ROMLIB_CARBON_PM_LOG_CATEGORY_BYTES = 24,
+    ROMLIB_CARBON_PM_LOG_NAMES =
+        ROMLIB_CARBON_PM_LOG_CATEGORIES + ROMLIB_CARBON_PM_LOG_CATEGORY_COUNT * ROMLIB_CARBON_PM_LOG_CATEGORY_BYTES,
+    ROMLIB_CARBON_PM_LOG_NAMES_BYTES = 0xeb,
+};
+uint32_t ROMlib_carbon_pm_log_storage(void);
 
 /* In guest record order, with the string-copy retain alternative last. */
 enum {
@@ -118,6 +138,9 @@ typedef struct ROMlib_carbon_ppc_frame {
     void* guest_opaque;
 } ROMlib_carbon_ppc_frame;
 
+/* The caller frees the formatted bytes with free(). */
+int ROMlib_carbon_format_text(const ROMlib_carbon_ppc_frame* call, unsigned format_word, char** text, size_t* length);
+
 int ROMlib_carbon_cf_preference_keys(ROMlib_carbon_ppc_frame* call);
 int ROMlib_carbon_cf_url_keys(ROMlib_carbon_ppc_frame* call);
 int ROMlib_carbon_cf_bundle_keys(ROMlib_carbon_ppc_frame* call);
@@ -129,6 +152,10 @@ int ROMlib_carbon_cf_number_constants(ROMlib_carbon_ppc_frame* call);
 #pragma pack(pop)
 
 typedef int (*ROMlib_carbon_frame_entry)(ROMlib_carbon_ppc_frame* call_frame);
+
+enum { ROMLIB_CARBON_PM_MUTEX_METHOD_COUNT = 6 };
+const ROMlib_carbon_frame_entry* ROMlib_carbon_pm_mutex_methods(void);
+uint32_t ROMlib_carbon_pm_mutex_table(void);
 
 /* Dispatch without interpreting any argument types. Failed entries leave the
    caller's register outputs untouched; diagnostic ownership stays in ROMAW.
@@ -190,6 +217,10 @@ int ROMlib_carbon_stdlib_qsort(ROMlib_carbon_ppc_frame* call_frame);
 int ROMlib_carbon_stdlib_bsearch(ROMlib_carbon_ppc_frame* call_frame);
 
 void ROMlib_carbon_sound_input_poll(void);
+void ROMlib_carbon_speech_stop_recognizers(void);
+void ROMlib_carbon_poll_speech_recognizers(void);
+uint32_t ROMlib_carbon_ppc_callback_vector(uint32_t procedure);
+void ROMlib_carbon_sound_driver_done(uint32_t request, int16_t status);
 void ROMlib_carbon_sound_input_reset(int testing);
 void ROMlib_carbon_url_access_reset(void);
 void ROMlib_carbon_navigation_reset(void);
@@ -230,9 +261,17 @@ void* ROMlib_carbon_try_guest_memory(uint32_t address, size_t length, int write_
 const void* ROMlib_carbon_mp_context(void);
 void ROMlib_carbon_mp_memory_reset(const void* context);
 uint32_t ROMlib_carbon_mp_current_task(void);
+int32_t ROMlib_carbon_mp_create_task(const uint32_t arguments[8]);
+int32_t ROMlib_carbon_mp_terminate_task(uint32_t task, uint32_t status, uint32_t stack);
+int32_t ROMlib_carbon_mp_task_query(const char* name, uint32_t task, uint32_t argument, uint32_t output,
+                                   uint32_t stack);
+int32_t ROMlib_carbon_mp_post_queue(const void* context, uint32_t queue, uint32_t first, uint32_t second,
+                                  uint32_t status);
 int ROMlib_carbon_mp_yield(uint32_t stack);
 void ROMlib_carbon_mp_sync_reset(const void* context);
 void ROMlib_carbon_mp_task_storage_reset(const void* context, uint32_t task);
+void ROMlib_carbon_keychain_note_sleep(void);
+void ROMlib_carbon_keychain_poll(void);
 void ROMlib_carbon_mp_poll_timers(const void* context);
 
 /* Preserve an existing failure; otherwise fail the active native PPC operation. */
@@ -267,6 +306,8 @@ int ROMlib_carbon_load_reference(const char* library, const char* name, ROMlib_c
 
 /* Execute a validated CFM request against the active launch's loader. */
 int ROMlib_carbon_call_cfm(const char* name, ROMlib_carbon_ppc_frame* call);
+int ROMlib_carbon_install_deferred_task(ROMlib_carbon_ppc_frame* call);
+int ROMlib_carbon_install_exception_handler(ROMlib_carbon_ppc_frame* call);
 
 /* Resolve a symbol on the current launch's real CFM connection. Name is a
    host-accessible Pascal string; address/class outputs are native words. */

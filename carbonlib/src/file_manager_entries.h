@@ -17,6 +17,7 @@
 
 #include "file_manager.h"
 #include "rsys/afp_catalog.h"
+#include "rsys/pstuff.h"
 
 #define CARBON_FILE_PB(name, trap, selector, record)                                           \
     static int carbon_file_##name(ROMlib_carbon_ppc_frame* call_frame)                         \
@@ -54,6 +55,38 @@ static int carbon_file_afp_block(ROMlib_carbon_ppc_frame* call, const char* name
     }
     return ROMlib_carbon_file_parameter_block(call, asynchronous ? 0xa660 : 0xa260, selector, extent);
 }
+
+static int carbon_file_share_block(ROMlib_carbon_ppc_frame* call, const char* name, uint16_t trap_word, uint16_t selector)
+{
+    /* The ROMAW HFS dispatcher has no built-in file sharing service. Honor
+       the live vector when a guest installs one, and keep InterfaceLib's
+       implementation available when the vector still points to the ROMAW stub. */
+    const uint32_t* vector = ROMlib_carbon_try_guest_memory(0x580, sizeof *vector, 0);
+    if (call->words[0] && vector && CL(*vector) == (uint32_t)(uintptr_t)osstuff[0x60].orig) {
+        ROMlib_carbon_reference original;
+        if (ROMlib_carbon_load_reference("InterfaceLib", name, &original))
+            return ROMlib_carbon_invoke_frame(original.function, call);
+    }
+    if (!ROMlib_carbon_file_parameter_block(call, trap_word, selector, sizeof(HParamBlockRec)))
+        return 0;
+    call->words[0] = (uint32_t)(int32_t)(int16_t)call->words[0];
+    return 1;
+}
+
+#define CARBON_SHARE_PB(name, trap, selector)                           \
+    static int carbon_file_##name(ROMlib_carbon_ppc_frame* call)         \
+    {                                                                 \
+        return carbon_file_share_block(call, #name, trap, selector);     \
+    }
+
+CARBON_SHARE_PB(PBShareSync, 0xa260, 0x42)
+CARBON_SHARE_PB(PBShareAsync, 0xa660, 0x42)
+CARBON_SHARE_PB(PBUnshareSync, 0xa260, 0x43)
+CARBON_SHARE_PB(PBUnshareAsync, 0xa660, 0x43)
+CARBON_SHARE_PB(PBGetUGEntrySync, 0xa260, 0x44)
+CARBON_SHARE_PB(PBGetUGEntryAsync, 0xa660, 0x44)
+
+#undef CARBON_SHARE_PB
 
 static int carbon_file_PBHGetDirAccessAsync(ROMlib_carbon_ppc_frame* call)
 {

@@ -218,13 +218,9 @@ static int carbon_LAResetAnalysis(ROMlib_carbon_ppc_frame* call)
     return font_result(call, noErr);
 }
 
-static int carbon_LAContinuousMorphemeAnalysis(ROMlib_carbon_ppc_frame* call)
+static int la_continuous_analysis(ROMlib_carbon_ppc_frame* call, la_context* context,
+                                  const uint16_t* input, uint32_t length)
 {
-    la_context* context = *la_context_slot(call->words[0]);
-    if (!context)
-        return la_saved(call, "LAContinuousMorphemeAnalysis", la_invalid_path);
-    const uint32_t length = call->words[2];
-    const uint16_t* input = la_text_input(call->words[1], length);
     Byte* modified = font_output(call->words[6], 1);
     if ((length && !input) || !modified || call->words[4] || call->words[5])
         return font_result(call, paramErr);
@@ -255,17 +251,70 @@ static int carbon_LAContinuousMorphemeAnalysis(ROMlib_carbon_ppc_frame* call)
     return font_result(call, status);
 }
 
-static int carbon_LAGetMorphemes(ROMlib_carbon_ppc_frame* call)
+static OSErr la_legacy_text(uint32_t address, uint32_t length, uint16_t** result)
+{
+    *result = NULL;
+    if (!length)
+        return noErr;
+    if (length > INT32_MAX / 2)
+        return la_text_overflow;
+    const Byte* input = address ? ROMlib_carbon_try_guest_memory(address, length, 0) : NULL;
+    if (!input)
+        return paramErr;
+    uint16_t* converted = malloc((size_t)length * sizeof *converted);
+    if (!converted)
+        return memFullErr;
+    for (uint32_t i = 0; i < length; ++i)
+        converted[i] = CW(ROMlib_macroman_character_to_unicode(input[i]));
+    *result = converted;
+    return noErr;
+}
+
+static int carbon_LAContinuousMorphemeAnalysis(ROMlib_carbon_ppc_frame* call)
+{
+    la_context* context = *la_context_slot(call->words[0]);
+    if (!context)
+        return la_saved(call, "LAContinuousMorphemeAnalysis", la_invalid_path);
+    const uint32_t length = call->words[2];
+    return la_continuous_analysis(call, context, la_text_input(call->words[1], length), length);
+}
+
+static int carbon_LAContinuousMorphemeAnalysisPriv(ROMlib_carbon_ppc_frame* call)
+{
+    la_context* context = *la_context_slot(call->words[0]);
+    if (!context)
+        return la_saved(call, "LAContinuousMorphemeAnalysisPriv", la_invalid_path);
+    const uint32_t length = call->words[2];
+    uint16_t* text;
+    const OSErr status = la_legacy_text(call->words[1], length, &text);
+    if (status)
+        return font_result(call, status);
+    const int result = la_continuous_analysis(call, context, text, length);
+    free(text);
+    return result;
+}
+
+static int la_get_morphemes(ROMlib_carbon_ppc_frame* call, const char* name)
 {
     const la_context* context = *la_context_slot(call->words[0]);
     if (!context)
-        return la_saved(call, "LAGetMorphemes", la_invalid_path);
+        return la_saved(call, name, la_invalid_path);
     AEDesc* output = font_output(call->words[1], sizeof *output);
     if (!output)
         return font_result(call, paramErr);
     if (!context->count)
         return font_result(call, la_no_morpheme);
     return font_result(call, la_make_path(context->text, context->tokens, context->count, output));
+}
+
+static int carbon_LAGetMorphemes(ROMlib_carbon_ppc_frame* call)
+{
+    return la_get_morphemes(call, "LAGetMorphemes");
+}
+
+static int carbon_LAGetMorphemesPriv(ROMlib_carbon_ppc_frame* call)
+{
+    return la_get_morphemes(call, "LAGetMorphemesPriv");
 }
 
 static int carbon_LAShiftMorphemes(ROMlib_carbon_ppc_frame* call)
@@ -295,13 +344,9 @@ static int carbon_LAShiftMorphemes(ROMlib_carbon_ppc_frame* call)
     return font_result(call, status);
 }
 
-static int carbon_LAMorphemeAnalysis(ROMlib_carbon_ppc_frame* call)
+static int la_morpheme_analysis(ROMlib_carbon_ppc_frame* call, const la_context* context,
+                                const uint16_t* text, uint32_t length)
 {
-    const la_context* context = *la_context_slot(call->words[0]);
-    if (!context)
-        return la_saved(call, "LAMorphemeAnalysis", la_invalid_path);
-    const uint32_t length = call->words[2];
-    const uint16_t* text = la_text_input(call->words[1], length);
     AEDesc* output = font_output(call->words[6], sizeof *output);
     if ((length && !text) || !output || call->words[3] || call->words[4])
         return font_result(call, paramErr);
@@ -327,6 +372,30 @@ static int carbon_LAMorphemeAnalysis(ROMlib_carbon_ppc_frame* call)
     else
         C_AEDisposeDesc(&bundle);
     return font_result(call, status);
+}
+
+static int carbon_LAMorphemeAnalysis(ROMlib_carbon_ppc_frame* call)
+{
+    const la_context* context = *la_context_slot(call->words[0]);
+    if (!context)
+        return la_saved(call, "LAMorphemeAnalysis", la_invalid_path);
+    const uint32_t length = call->words[2];
+    return la_morpheme_analysis(call, context, la_text_input(call->words[1], length), length);
+}
+
+static int carbon_LAMorphemeAnalysisPriv(ROMlib_carbon_ppc_frame* call)
+{
+    const la_context* context = *la_context_slot(call->words[0]);
+    if (!context)
+        return la_saved(call, "LAMorphemeAnalysisPriv", la_invalid_path);
+    const uint32_t length = call->words[2];
+    uint16_t* text;
+    const OSErr status = la_legacy_text(call->words[1], length, &text);
+    if (status)
+        return font_result(call, status);
+    const int result = la_morpheme_analysis(call, context, text, length);
+    free(text);
+    return result;
 }
 
 static int carbon_LATextToMorphemes(ROMlib_carbon_ppc_frame* call)

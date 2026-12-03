@@ -282,10 +282,10 @@ static dcm_registry_iterator* dcm_new_iterator(size_t count)
     return iterator;
 }
 
-static int carbon_DCMCreateDictionaryIterator(ROMlib_carbon_ppc_frame* call)
+static int dcm_create_dictionary_iterator(ROMlib_carbon_ppc_frame* call, const char* name)
 {
     ROMlib_carbon_reference original;
-    if (!dcm_files && ROMlib_carbon_load_reference("DictionaryMgrLib", "DCMCreateDictionaryIterator", &original))
+    if (!dcm_files && ROMlib_carbon_load_reference("DictionaryMgrLib", name, &original))
         return ROMlib_carbon_invoke_frame(original.function, call);
     Byte* output = font_output(call->words[0], 4);
     if (!output)
@@ -300,6 +300,16 @@ static int carbon_DCMCreateDictionaryIterator(ROMlib_carbon_ppc_frame* call)
         iterator->ids[--count] = entry->identifier;
     font_store32(output, iterator->token);
     return font_result(call, noErr);
+}
+
+static int carbon_DCMCreateDictionaryIterator(ROMlib_carbon_ppc_frame* call)
+{
+    return dcm_create_dictionary_iterator(call, "DCMCreateDictionaryIterator");
+}
+
+static int carbon_DCMCreateDictionaryIteratorInternal(ROMlib_carbon_ppc_frame* call)
+{
+    return dcm_create_dictionary_iterator(call, "DCMCreateDictionaryIteratorInternal");
 }
 
 static int carbon_DCMCountObjectIterator(ROMlib_carbon_ppc_frame* call)

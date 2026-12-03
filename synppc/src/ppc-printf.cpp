@@ -19,6 +19,7 @@
 #include <string>
 #include <vector>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 #include <climits>
@@ -119,18 +120,19 @@ struct formatter {
 }
 
 static int ppc_format(ROMlib_ppc_registers* regs, ROMlib_ppc_memory_fn memory, void* opaque, bool bounded,
-                      bool indirect, char* error, size_t error_size)
+                      bool indirect, char* error, size_t error_size, char** output = nullptr,
+                      unsigned first_argument = 0, uint32_t format_address = 0)
 {
     if (!regs || !memory || !error || !error_size)
         return 0;
     error[0] = 0;
     try {
-        formatter f(*regs, memory, opaque, bounded ? 3 : 2);
+        formatter f(*regs, memory, opaque, output ? first_argument : bounded ? 3 : 2);
         f.indirect = indirect;
         if (indirect)
             f.cursor = regs->gpr[5];
         const uint32_t destination = regs->gpr[3], capacity = bounded ? regs->gpr[4] : UINT32_MAX;
-        std::string format = f.string(regs->gpr[bounded ? 5 : 4]), out;
+        std::string format = f.string(output ? format_address : regs->gpr[bounded ? 5 : 4]), out;
         for (size_t i = 0; i < format.size();) {
             if (format[i] != '%') {
                 if (out.size() == maximum_output)
@@ -232,7 +234,14 @@ static int ppc_format(ROMlib_ppc_registers* regs, ROMlib_ppc_memory_fn memory, v
             else
                 throw std::runtime_error("unsupported printf conversion");
         }
-        if (capacity) {
+        if (output) {
+            char* text = static_cast<char*>(std::malloc(out.size() + 1));
+            if (!text)
+                throw std::bad_alloc();
+            std::memcpy(text, out.c_str(), out.size() + 1);
+            *output = text;
+        }
+        else if (capacity) {
             size_t bytes = out.size() < capacity ? out.size() : (size_t)capacity - 1;
             char* p = (char*)f.span(destination, bytes + 1, true);
             if (bytes)
@@ -262,4 +271,18 @@ extern "C" int ROMlib_ppc_vformat(ROMlib_ppc_registers* regs, ROMlib_ppc_memory_
                                   char* error, size_t error_size)
 {
     return ppc_format(regs, memory, opaque, false, true, error, error_size);
+}
+
+extern "C" int ROMlib_ppc_format_text(ROMlib_ppc_registers* regs, ROMlib_ppc_memory_fn memory, void* opaque,
+                                     uint32_t format_address, unsigned first_argument, char** text, size_t* length)
+{
+    char error[128];
+    if (!text || !length)
+        return 0;
+    *text = nullptr;
+    *length = 0;
+    if (!ppc_format(regs, memory, opaque, false, false, error, sizeof error, text, first_argument, format_address))
+        return 0;
+    *length = regs->gpr[3];
+    return 1;
 }

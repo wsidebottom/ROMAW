@@ -209,6 +209,9 @@ extern pascal trap OSErr C__AE_hdlr_table_alloc(int32, int32, int32, int8, HIDDE
 extern pascal trap OSErr C__AE_hdlr_delete(AE_hdlr_table_h, int32, AE_hdlr_selector_t*);
 extern pascal trap OSErr C__AE_hdlr_lookup(AE_hdlr_table_h, int32, AE_hdlr_selector_t*, AE_hdlr_t*);
 extern pascal trap OSErr C__AE_hdlr_install(AE_hdlr_table_h, int32, AE_hdlr_selector_t*, AE_hdlr_t*);
+extern pascal trap OSErr C__AE_hdlr_add(AE_hdlr_table_h, int32, AE_hdlr_selector_t*, AE_hdlr_t*);
+extern pascal trap OSErr C__AE_hdlr_dispose(HIDDEN_AE_hdlr_table_h*, int32);
+extern pascal trap OSErr C__AE_hdlr_key_at_value(AE_hdlr_table_h, int32, AE_hdlr_selector_t*, AE_hdlr_t*, int32);
 
 /* private */
 

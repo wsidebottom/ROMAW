@@ -188,6 +188,37 @@ static BOOLEAN carbon_IsMenuBarVisible(void)
     return CW(MBarHeight) > 0;
 }
 
+static int carbon_MenuBarVisibleKludgeNotification(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_load_reference("MenusLib", "MenuBarVisibleKludgeNotification", &ref))
+        return 0;
+    if (ref.code_offset != 0x1568 || ref.code_size != 0x162a4 || !ref.toc || ref.toc_offset ||
+        ref.toc_size <= 0x605)
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    Byte* state = ROMlib_carbon_try_guest_memory(US_TO_SYN68K(ref.toc) + 0x604, 2, 1);
+    if (!state)
+        return 0;
+    if (!state[0])
+        state[0] = state[1] = 1;
+
+    uint32_t front;
+    if (!cfp_private(&ref, 0x14b2c, NULL, 0, &front))
+        return 0;
+    if ((uint8_t)front) {
+        const int16_t height = Cx(MBarHeight);
+        const bool hidden = state[1] && !height;
+        const bool shown = !state[1] && height > 0;
+        if (hidden || shown) {
+            state[1] = shown;
+            const uint32_t message[] = {hidden ? TICK("mhid") : TICK("msho"), 0};
+            return cfp_private(&ref, 0x14b44, message, NELEM(message), NULL);
+        }
+    }
+    return 1;
+}
+
 static int carbon_HideMenuBar(ROMlib_carbon_ppc_frame* call)
 {
     ROMlib_menu_hide_bar();

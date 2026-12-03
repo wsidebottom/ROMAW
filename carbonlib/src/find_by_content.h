@@ -40,6 +40,7 @@ enum {
     fbc_no_indexes = -30501,
     fbc_alloc_failed = -30502,
     fbc_bad_param = -30503,
+    fbc_index_not_found = -30518,
     fbc_no_session = -30519,
     fbc_canceled = -30521,
     fbc_illegal_change = -30526,
@@ -695,6 +696,70 @@ static OSErr fbc_catalog(int16_t encoded_volume, uint32_t encoded_parent, int16_
     block->hFileInfo.ioFDirIndex = CW(index);
     PP_ASSIGN(block->hFileInfo.ioNamePtr, (StringPtr)name);
     return PBGetCatInfo(block, FALSE);
+}
+
+static OSErr fbc_volume_index_catalog(int16_t volume, CInfoPBRec* file)
+{
+    enum { volume_root_id = 2 };
+    HParamBlockRec info;
+    const OSErr status = fbc_volume_info(volume, 0, &info);
+    if (status)
+        return status;
+
+    Str255 folder = {22, 'T', 'h', 'e', 'F', 'i', 'n', 'd', 'B', 'y', 'C', 'o', 'n', 't', 'e', 'n', 't',
+                    'F', 'o', 'l', 'd', 'e', 'r'};
+    static const Byte leaf[] = {21, 'T', 'h', 'e', 'F', 'i', 'n', 'd', 'B', 'y', 'C', 'o', 'n', 't', 'e', 'n', 't',
+                               'I', 'n', 'd', 'e', 'x'};
+    Str255 name;
+    CInfoPBRec directory;
+    const int16_t ref = info.volumeParam.ioVRefNum;
+    if (!fbc_catalog(ref, CLC(volume_root_id), 0, folder, &directory) &&
+        (directory.dirInfo.ioFlAttrib & ATTRIB_ISADIR)) {
+        memcpy(name, leaf, sizeof leaf);
+        if (!fbc_catalog(ref, directory.dirInfo.ioDrDirID, 0, name, file) &&
+            !(file->hFileInfo.ioFlAttrib & ATTRIB_ISADIR) &&
+            (file->hFileInfo.ioFlLgLen || file->hFileInfo.ioFlRLgLen))
+            return noErr;
+    }
+    memcpy(name, leaf, sizeof leaf);
+    if (!fbc_catalog(ref, CLC(volume_root_id), 0, name, file) &&
+        !(file->hFileInfo.ioFlAttrib & ATTRIB_ISADIR) &&
+        (file->hFileInfo.ioFlLgLen || file->hFileInfo.ioFlRLgLen))
+        return noErr;
+    return fbc_index_not_found;
+}
+
+static int carbon_FBCVolumeIsIndexed(ROMlib_carbon_ppc_frame* call)
+{
+    CInfoPBRec file;
+    const OSErr status = fbc_volume_index_catalog((int16_t)call->words[0], &file);
+    return status ? fbc_saved("FBCVolumeIsIndexed", call, 0) : font_result(call, 1);
+}
+
+static int fbc_index_metadata(ROMlib_carbon_ppc_frame* call, const char* name, bool size)
+{
+    Byte* output = font_output(call->words[1], 4);
+    if (!output)
+        return font_result(call, paramErr);
+    CInfoPBRec file;
+    const OSErr status = fbc_volume_index_catalog((int16_t)call->words[0], &file);
+    if (status)
+        return fbc_saved(name, call, status);
+    const uint64_t allocation = (uint64_t)(uint32_t)CL(file.hFileInfo.ioFlPyLen) +
+                                (uint32_t)CL(file.hFileInfo.ioFlRPyLen);
+    const uint32_t value = size ? MIN(allocation, UINT32_MAX) : CL(file.hFileInfo.ioFlMdDat);
+    font_store32(output, value);
+    return font_result(call, noErr);
+}
+
+static int carbon_FBCVolumeIndexPhysicalSize(ROMlib_carbon_ppc_frame* call)
+{
+    return fbc_index_metadata(call, "FBCVolumeIndexPhysicalSize", true);
+}
+
+static int carbon_FBCVolumeIndexTimeStamp(ROMlib_carbon_ppc_frame* call)
+{
+    return fbc_index_metadata(call, "FBCVolumeIndexTimeStamp", false);
 }
 
 static bool fbc_text_file(const CInfoPBRec* block, const Str255 name)

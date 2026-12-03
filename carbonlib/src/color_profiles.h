@@ -196,7 +196,8 @@ static int color_profile_open_memory(ROMlib_carbon_ppc_frame* call, int creating
         const unsigned char* input = color_profile_memory(source, directory_offset, 0);
         if (!input)
             return color_profile_result(call, color_profile_invalid_location);
-        if (color_read(input + 36, 4) != UINT32_C(0x61637370) || input[8] != 2)
+        /* ICC v2 and v4 use the same header and tag-directory layout. */
+        if (color_read(input + 36, 4) != UINT32_C(0x61637370) || (input[8] != 2 && input[8] != 4))
             return color_profile_result(call, -170);
         const uint32_t extent = color_read(input, 4);
         count = color_read(input + header_size, 4);

@@ -61,8 +61,13 @@ static OSErr keychain_replace_hfs(FSSpec spec, const Byte* wire, uint32_t total)
     return status;
 }
 
-static OSErr keychain_publish(keychain_store* store, const Byte* payload, uint32_t size)
+/* A settings save can replace the password, policy, or both in a single
+   authenticated write. The unlocked store changes only after publication. */
+static OSErr keychain_publish(keychain_store* store, const Byte* payload, uint32_t size, keychain_policy policy,
+                              const Byte* new_password, uint32_t password_size)
 {
+    if (!store->payload || !keychain_policy_valid(policy) || password_size > 255)
+        return paramErr;
     OSErr status = keychain_check_write_access(store->spec);
     if (status)
         return status;
@@ -73,15 +78,44 @@ static OSErr keychain_publish(keychain_store* store, const Byte* payload, uint32
     if (memcmp(original, store->header, sizeof original))
         return keychain_item_conflict;
 
-    const uint32_t total = keychain_header_size + size;
+    const uint32_t trailer_size = policy.present ? keychain_policy_size : 0;
+    if (size > keychain_max_size - trailer_size)
+        return keychain_data_too_large;
+    const uint32_t payload_size = size + trailer_size;
+    const uint32_t total = keychain_header_size + payload_size;
     Byte* wire = malloc(total);
     if (!wire)
         return memFullErr;
+    Byte* extended = trailer_size ? malloc(payload_size) : NULL;
+    if (trailer_size && !extended) {
+        free(wire);
+        return memFullErr;
+    }
+    if (extended) {
+        memcpy(extended, payload, size);
+        memcpy(extended + size, "KCS1", 4);
+        font_store32(extended + size + 4, policy.flags);
+        font_store32(extended + size + 8, policy.idle_minutes);
+    }
     memcpy(wire, original, keychain_nonce_offset);
-    font_store32(wire + 4, size);
-    if (!ROMlib_keychain_random(wire + keychain_nonce_offset, keychain_nonce_size) ||
-        !ROMlib_keychain_encrypt(store->key, wire + keychain_nonce_offset, wire, keychain_tag_offset, payload,
-                                 size, wire + keychain_header_size, wire + keychain_tag_offset)) {
+    font_store32(wire + 4, payload_size);
+    Byte replacement_key[keychain_key_size] = {0};
+    bool ready = true;
+    if (new_password) {
+        ready = ROMlib_keychain_random(wire + keychain_salt_offset, keychain_salt_size) &&
+                ROMlib_keychain_derive(new_password, password_size, wire + keychain_salt_offset, replacement_key);
+    }
+    const Byte* write_key = new_password ? replacement_key : store->key;
+    const bool encrypted = ready && ROMlib_keychain_random(wire + keychain_nonce_offset, keychain_nonce_size) &&
+        ROMlib_keychain_encrypt(write_key, wire + keychain_nonce_offset, wire, keychain_tag_offset,
+                                extended ? extended : payload, payload_size,
+                                wire + keychain_header_size, wire + keychain_tag_offset);
+    if (extended) {
+        keychain_wipe(extended, payload_size);
+        free(extended);
+    }
+    if (!encrypted) {
+        keychain_wipe(replacement_key, sizeof replacement_key);
         free(wire);
         return ioErr;
     }
@@ -92,8 +126,13 @@ static OSErr keychain_publish(keychain_store* store, const Byte* payload, uint32
         status = ROMlib_keychain_replace_file(path, wire, total) ? noErr : ioErr;
     else
         status = keychain_replace_hfs(spec, wire, total);
-    if (!status)
+    if (!status) {
         memcpy(store->header, wire, keychain_header_size);
+        store->policy = policy;
+        if (new_password)
+            memcpy(store->key, replacement_key, sizeof store->key);
+    }
+    keychain_wipe(replacement_key, sizeof replacement_key);
     free(path);
     free(wire);
     return status;
@@ -203,7 +242,7 @@ static OSErr keychain_write_item(keychain_store* store, keychain_item* item, enu
         }
     }
     memcpy(cursor, after, end - after);
-    const OSErr status = keychain_publish(store, payload, (uint32_t)total);
+    const OSErr status = keychain_publish(store, payload, (uint32_t)total, store->policy, NULL, 0);
     if (status) {
         keychain_wipe(payload, (size_t)total);
         free(payload);

@@ -31,6 +31,7 @@
 #include "sdlevents.h"
 #include "windowprefs.h"
 #include "rsys/displayscale.h"
+#include "../carbonlib/include/carbonlib.h"
 
 /* SDL 1.2 has no hidden-window video flag. Suppress its initial show request
    until the launcher knows whether to present a desktop or a cropped DA. */
@@ -251,6 +252,10 @@ PUBLIC int sdl_syswm_event(const SDL_Event* event)
             limits->ptMaxSize = limits->ptMinTrackSize;
         }
     } break;
+    case WM_POWERBROADCAST:
+        if (event->syswm.msg->wParam == PBT_APMSUSPEND)
+            ROMlib_carbon_keychain_note_sleep();
+        break;
     case WM_DESTROYCLIPBOARD:
         discard_cached_clipboard_picture();
         break;

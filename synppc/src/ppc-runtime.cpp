@@ -626,7 +626,9 @@ class romaw_powerpc_cpu : public powerpc_cpu {
         const instr_info_t adapted[] = {
             {"lwarx", (execute_pmf)&romaw_powerpc_cpu::reserve_word, PPC_I(LWARX), X_form, 31, 20, CFLOW_NORMAL},
             {"stwcx.", (execute_pmf)&romaw_powerpc_cpu::reserve_word, PPC_I(STWCX), X_form, 31, 150, CFLOW_NORMAL},
-            {"stfiwx", (execute_pmf)&romaw_powerpc_cpu::store_fpr_integer, PPC_I(MAX), X_form, 31, 983, CFLOW_NORMAL}};
+            {"stfiwx", (execute_pmf)&romaw_powerpc_cpu::store_fpr_integer, PPC_I(MAX), X_form, 31, 983, CFLOW_NORMAL},
+            {"twi", (execute_pmf)&romaw_powerpc_cpu::trap_word, PPC_I(MAX), D_form, 3, 0, CFLOW_TRAP},
+            {"tw", (execute_pmf)&romaw_powerpc_cpu::trap_word, PPC_I(MAX), X_form, 31, 4, CFLOW_TRAP}};
         for (const instr_info_t& entry : adapted)
             init_decoder_entry(&entry);
     }
@@ -634,6 +636,22 @@ class romaw_powerpc_cpu : public powerpc_cpu {
     uint32* reservation_slot()
     {
         return &romaw_registers().reserve_valid;
+    }
+
+    void trap_word(uint32 opcode)
+    {
+        bool immediate = (opcode >> 26) == 3;
+        if (!immediate && (opcode & 1))
+            romaw_ppc_invalid_instruction("illegal PowerPC trap instruction");
+        uint32 left = gpr((opcode >> 16) & 31);
+        uint32 right = immediate ? uint32(int32(int16(opcode))) : gpr((opcode >> 11) & 31);
+        if (romaw_ppc_trap_matches((opcode >> 21) & 31, left, right)) {
+            if (romaw_ppc_environment->system)
+                throw romaw_ppc_arch_fault{0x700, 0x20000, 0};
+            romaw_ppc_environment->classic_exception = 2; // kTrapException
+            throw std::runtime_error("PowerPC trap instruction");
+        }
+        increment_pc(4);
     }
 
     void store_fpr_integer(uint32 opcode)
@@ -781,6 +799,7 @@ extern "C" int ROMlib_ppc_execute(ROMlib_ppc_registers* r, ROMlib_ppc_environmen
 {
     if (!r || !env || (!env->system && !env->memory))
         return 0;
+    env->classic_exception = 0;
     if (env->system && (!env->physical_bus || !env->physical_bus->transfer || !env->physical_bus->history)) {
         snprintf(env->error, sizeof env->error, "missing PowerPC 750 physical bus");
         return 0;

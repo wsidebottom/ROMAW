@@ -40,7 +40,7 @@ objects += $(addprefix $(OBJ)/,cfx_algorithms.o cfx_bundles.o cfx_charsets.o cfx
 objects += $(OBJ)/collection_manager.o $(OBJ)/atsu.o $(OBJ)/printing.o $(OBJ)/fs_refs.o
 objects += $(OBJ)/carbon_events.o $(OBJ)/carbon_scrap.o $(OBJ)/text_conversion.o $(OBJ)/encoding_converter.o
 objects += $(OBJ)/threads.o
-objects += $(OBJ)/sound_input.o
+objects += $(OBJ)/sound_input.o $(OBJ)/color_jpeg_codec.o
 objects += $(OBJ)/math_decimal.o
 objects += $(OBJ)/cfx_timezones.o $(OBJ)/timezone_icu.o
 objects += $(OBJ)/cf_keys.o
@@ -79,7 +79,7 @@ $(OBJ)/windows-test.exe: $(OBJ)/cf-services-cases.inc $(ROOT)/tests/cf_services_
 $(OBJ)/windows-test.exe: $(ROOT)/tests/toolbox_link_stubs.c
 $(OBJ)/windows-test.exe: $(OBJ)/cf-collections-cases.inc $(OBJ)/cf-frameworks-cases.inc
 $(OBJ)/windows-test.exe: $(ROOT)/tests/cf_values_test.c $(ROOT)/tests/cf_values_test.h $(OBJ)/cf-values-cases.inc $(ROOT)/tests/windows_test.c $(ROOT)/tests/host_tests.c $(ROOT)/tests/pascal_test.c $(ROOT)/tests/corefoundation_test.c $(ROOT)/tests/encodings_test.c $(ROOT)/tests/encodings_test.h $(ROOT)/tests/bundle_state_test.c $(ROOT)/tests/bundle_state_test.h $(ROOT)/tests/bundle_lifecycle_test.c $(ROOT)/tests/bundle_lifecycle_test.h $(ROOT)/tests/urls_test.c $(ROOT)/tests/urls_test.h $(ROOT)/tests/cfstrings_test.c $(ROOT)/tests/cfstrings_test.h $(ROOT)/tests/classic_access_test.c $(OBJ)/classic-access-cases.inc $(ROOT)/tests/gworld_test.c $(library)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(filter-out $(PPC_LIBRARY),$(filter %.c %.a,$^)) $(PPC_LIBRARY) -static -lstdc++ -lquadmath -lwinmm -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(filter-out $(PPC_LIBRARY),$(filter %.c %.a,$^)) $(PPC_LIBRARY) -static -lstdc++ -lquadmath -lwinmm -lole32 -lwindowscodecs -lmscms -luuid -o $@
 check: $(OBJ)/windows-test.exe
 	$(OBJ)/windows-test.exe
 clean:

@@ -124,15 +124,13 @@ OSErr hdlr_table_elt(AE_hdlr_table_h table, AE_hdlr_selector_t* selector, AE_hdl
     }
 
     if (create_p) {
-        n_elts++;
-
-        AE_TABLE_N_ELTS_X(table) = CL(n_elts);
-
-        SetHandleSize((Handle)table, (sizeof(AE_hdlr_table_t) + n_elts * sizeof(AE_hdlr_table_elt_t)));
-
+        const Size capacity = sizeof(AE_hdlr_table_t) + (++n_elts) * sizeof(AE_hdlr_table_elt_t);
+        SetHandleSize((Handle)table, capacity);
         if (MemErr != CWC(noErr))
             AE_RETURN_ERROR(CW(MemErr));
 
+        AE_TABLE_N_ELTS_X(table) = CL(n_elts);
+        AE_TABLE_N_ALLOCATED_BYTES_X(table) = CL(capacity);
         elts = AE_TABLE_ELTS(table);
         elt = &elts[n_elts - 1];
 
@@ -152,19 +150,19 @@ P5(PUBLIC pascal trap, OSErr, _AE_hdlr_table_alloc, int32, unknown_1, int32, unk
 {
     AE_hdlr_table_h table;
 
-    gui_assert(unknown_1 == 16);
-    gui_assert(unknown_2 == 0x80008);
-    gui_assert(unknown_3 == 0);
-
-    /* #### unknown_p is currently ignored */
-
-    /* #### actual initial allocation size is probably a function of the
-     first argument */
-    table = (AE_hdlr_table_h)NewHandleClear(52);
+    if (!table_return)
+        AE_RETURN_ERROR(paramErr);
+    HIDDEN_RAW_SET(*table_return, 0);
+    /* This is the fixed eight-byte key/value representation used by the
+       native Apple Event handler tables. */
+    if (unknown_1 < 0 || unknown_2 != 0x80008 || unknown_3)
+        AE_RETURN_ERROR(paramErr);
+    (void)unknown_p;
+    table = (AE_hdlr_table_h)NewHandleClear(sizeof(AE_hdlr_table_t));
     if (MemErr != CWC(noErr))
         AE_RETURN_ERROR(CW(MemErr));
 
-    AE_TABLE_N_ALLOCATED_BYTES_X(table) = CLC(52);
+    AE_TABLE_N_ALLOCATED_BYTES_X(table) = CLC(sizeof(AE_hdlr_table_t));
     AE_TABLE_N_ELTS_X(table) = CLC(0);
 
     HIDDEN_RAW_SET(*table_return, RM(table));
@@ -187,7 +185,7 @@ P3(PUBLIC pascal trap, OSErr, _AE_hdlr_delete, AE_hdlr_table_h, table, int32, un
     n_elts = AE_TABLE_N_ELTS(table);
     elt_offset = elt - elts;
 
-    memmove(&elts[elt_offset + 1], &elts[elt_offset], (n_elts - elt_offset - 1) * sizeof *elts);
+    memmove(&elts[elt_offset], &elts[elt_offset + 1], (n_elts - elt_offset - 1) * sizeof *elts);
 
     AE_TABLE_N_ELTS_X(table) = CL(n_elts - 1);
 
@@ -210,20 +208,69 @@ P4(PUBLIC pascal trap, OSErr, _AE_hdlr_lookup, AE_hdlr_table_h, table, int32, un
     AE_RETURN_ERROR(noErr);
 }
 
-P4(PUBLIC pascal trap, OSErr, _AE_hdlr_install, AE_hdlr_table_h, table, int32, unknown_1, AE_hdlr_selector_t*, selector,
-   AE_hdlr_t*, hdlr)
+static OSErr ae_write_hash_entry(AE_hdlr_table_h table, int32 allocator, AE_hdlr_selector_t* selector,
+                                 AE_hdlr_t* value, bool replace)
 {
-    AE_hdlr_table_elt_t* elt;
-    OSErr err;
+    if (!table || !STARH(table) || allocator || !selector || !value)
+        return paramErr;
 
-    gui_assert(unknown_1 == 0);
+    AE_hdlr_table_elt_t* entry;
+    OSErr status = hdlr_table_elt(table, selector, NULL, FALSE, &entry);
+    if (!status && !replace)
+        return -1722; /* Pack8 reports an existing key to AEAddKeyEntry. */
+    if (status == errAEHandlerNotFound) {
+        const AE_hdlr_selector_t key = *selector;
+        const AE_hdlr_t data = *value;
+        AE_hdlr_selector_t insertion = key;
+        status = hdlr_table_elt(table, &insertion, NULL, TRUE, &entry);
+        if (!status)
+            entry->hdlr = data;
+    }
+    else if (!status) {
+        entry->hdlr = *value;
+    }
+    return status;
+}
 
-    err = hdlr_table_elt(table, selector, hdlr, TRUE, &elt);
-    if (err != noErr)
-        AE_RETURN_ERROR(err);
+P4(PUBLIC pascal trap, OSErr, _AE_hdlr_install, AE_hdlr_table_h, table, int32, allocator, AE_hdlr_selector_t*, selector,
+   AE_hdlr_t*, value)
+{
+    AE_RETURN_ERROR(ae_write_hash_entry(table, allocator, selector, value, true));
+}
 
-    elt->hdlr = *hdlr;
-    AE_RETURN_ERROR(noErr);
+P4(PUBLIC pascal trap, OSErr, _AE_hdlr_add, AE_hdlr_table_h, table, int32, allocator, AE_hdlr_selector_t*, selector,
+   AE_hdlr_t*, value)
+{
+    AE_RETURN_ERROR(ae_write_hash_entry(table, allocator, selector, value, false));
+}
+
+P2(PUBLIC pascal trap, OSErr, _AE_hdlr_dispose, HIDDEN_AE_hdlr_table_h*, slot, int32, allocator)
+{
+    if (!slot || allocator)
+        AE_RETURN_ERROR(paramErr);
+    AE_hdlr_table_h table = HIDDEN_RAW(*slot) ? PPR((*slot)) : NULL;
+    HIDDEN_RAW_SET(*slot, 0);
+    if (table)
+        DisposHandle((Handle)table);
+    AE_RETURN_ERROR(table ? CW(MemErr) : noErr);
+}
+
+P5(PUBLIC pascal trap, OSErr, _AE_hdlr_key_at_value, AE_hdlr_table_h, table, int32, allocator,
+   AE_hdlr_selector_t*, key, AE_hdlr_t*, value, int32, length)
+{
+    if (!table || !STARH(table) || allocator || !key || !value || length > (int32)sizeof(*value))
+        AE_RETURN_ERROR(paramErr);
+    const size_t bytes = length > 0 ? (size_t)length : sizeof(*value);
+    const AE_hdlr_table_elt_t* entries = AE_TABLE_ELTS(table);
+    const int32 count = AE_TABLE_N_ELTS(table);
+    for (int32 i = 0; i < count; ++i) {
+        if (!memcmp(&entries[i].hdlr, value, bytes)) {
+            *key = entries[i].selector;
+            AE_RETURN_ERROR(noErr);
+        }
+    }
+    key->sel0 = 0;
+    AE_RETURN_ERROR(-1723); /* No matching value in the Pack8 hash table. */
 }
 
 boolean_t application_accepts_open_app_aevt_p;

@@ -56,11 +56,11 @@ def make_regression(destination, groups, *, reference_only=False, math=False):
         if target != destination or options:
             raise ValueError(f"Unexpected application fragment {name}")
         images.append((name, image))
-        for resource_type, resource_id, content in extra_resources:
-            key = (resource_type, resource_id)
-            if key in resources and resources[key] != content:
+        for resource in extra_resources:
+            key = resource[:2]
+            if key in resources and resources[key] != resource:
                 raise ValueError(f"Conflicting application resource {key} in {name}")
-            resources[key] = content
+            resources[key] = resource
 
     destination.mkdir(parents=True, exist_ok=True)
     coverage_path = destination / "coverage.json"
@@ -84,7 +84,7 @@ def make_regression(destination, groups, *, reference_only=False, math=False):
         APPLICATION,
         APPLICATION,
         checks,
-        extra_resources=[(*key, data) for key, data in resources.items()],
+        extra_resources=list(resources.values()),
         debug_library="CarbonLib",
         exit_at_end=bool({"Toolbox", "Textension"}.intersection(groups)) and not reference_only and not math,
     )

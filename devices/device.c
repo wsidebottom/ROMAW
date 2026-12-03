@@ -139,8 +139,15 @@ OSErr ROMlib_driver_remove(INTEGER refnum)
 
 /* RAM drivers return through JIODone for synchronous controls. The outer
    dispatch owns the parameter block and stores D0 after the guest returns. */
+#if defined(CYGWIN32) && defined(SDL) && defined(SYN68K)
+#include "carbonlib/include/carbonlib.h"
+#endif
+
 static syn68k_addr_t ram_driver_done(syn68k_addr_t address, void* argument)
 {
+#if defined(CYGWIN32) && defined(SDL) && defined(SYN68K)
+    ROMlib_carbon_sound_driver_done(EM_A0, (int16_t)EM_D0);
+#endif
     return POPADDR();
 }
 

@@ -37,6 +37,7 @@ typedef enum {
     carbon_math_extended_abs,
     carbon_math_copy_sign,
     carbon_math_extended_copy_sign,
+    carbon_math_extended_nextafter,
     carbon_math_infinity,
     carbon_math_relation
 } carbon_math_bits_op;
@@ -115,6 +116,7 @@ int ROMlib_carbon_fixed_atan2(ROMlib_carbon_ppc_frame* call);
 int ROMlib_carbon_math_dd_unary(ROMlib_carbon_ppc_frame* call_frame, double (*function)(double));
 int ROMlib_carbon_math_dd_binary(ROMlib_carbon_ppc_frame* call_frame, double (*function)(double, double));
 int ROMlib_carbon_math_dd_remquo(ROMlib_carbon_ppc_frame* call_frame);
+int ROMlib_carbon_math_next_double_double(ROMlib_carbon_ppc_frame* call_frame);
 int ROMlib_carbon_math_quad_unary(ROMlib_carbon_ppc_frame* call_frame, __float128 (*function)(__float128));
 int ROMlib_carbon_math_quad_binary(ROMlib_carbon_ppc_frame* call_frame, __float128 (*function)(__float128, __float128));
 

@@ -142,6 +142,25 @@ static int carbon_ModemStatus(ROMlib_carbon_ppc_frame* call)
     return 1;
 }
 
+static int power_change_idle(uint32_t selector)
+{
+    const ROMlib_carbon_ppc_frame arguments = {.words = {selector}};
+    uint32_t ignored;
+    return ROMlib_carbon_call_register_vector(0x0614, 0x71802, 0xa485, 1, &arguments, &ignored);
+}
+
+static int carbon_DisableIdle(ROMlib_carbon_ppc_frame* call)
+{
+    (void)call;
+    return power_change_idle(1);
+}
+
+static int carbon_EnableIdle(ROMlib_carbon_ppc_frame* call)
+{
+    (void)call;
+    return power_change_idle(0);
+}
+
 static int carbon_GetCPUSpeed(ROMlib_carbon_ppc_frame* call)
 {
     const ROMlib_carbon_ppc_frame arguments = {.words = {UINT32_MAX}};
