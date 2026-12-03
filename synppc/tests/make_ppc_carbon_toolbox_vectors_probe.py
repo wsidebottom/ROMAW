@@ -7282,6 +7282,10 @@ def url_access_operations(probe, destination):
         call("URLGetCurrentState", [url_ref, probe.ptr(base + 12)])
         word(12, expected, "URL transfer reports the expected state")
 
+    call("URLGetURLAccessVersion", [probe.ptr(base + 24)])
+    word(24, 0x01008000, "the built-in URL Access transport reports its ABI version")
+    call("URLGetURLAccessVersion", [0], -50)
+
     call("HRGetHTMLRenderingLibVersion", [probe.ptr(base + 24)])
     word(24, 0x010A8000, "HRGetHTMLRenderingLibVersion writes the companion version record")
     call("HRGetHTMLRenderingLibVersion", [0], -50)
@@ -8153,10 +8157,119 @@ def script_utility_operations(probe):
             p.expect(item, "GetFormatOrder reverses runs opposite the line direction")
     probe.call("DisposeRoutineDescriptor", [order_upp])
 
+    token_map = bytearray(256)
+    token_map[ord("A")] = token_map[ord("B")] = 4
+    token_map[ord(" ")] = 1
+    token_map[ord("7")] = 5
+    token_map[ord(",")] = 45
+    token_map[ord("\r")] = 6
+    itl4 = bytearray(68)
+    struct.pack_into(">I", itl4, 2, int.from_bytes(b"itl4", "big"))
+    struct.pack_into(">H", itl4, 10, 1)
+    struct.pack_into(">II", itl4, 20, 68, 324)
+    struct.pack_into(">I", itl4, 28, 324)
+    resource = probe.far_raw(bytes(itl4 + token_map))
+    resource_handle = probe.slot(state + 48)
+    probe.call("PtrToHand", [resource, probe.ptr(state + 48), 324])
+    p.expect(0, "allocate a token map handle")
+    block = bytearray(100)
+    struct.pack_into(">III", block, 4, 4, 0, 4)
+    block[36:60] = b"\xff\xfe" * 12
+    parameters = probe.far_raw(bytes(block))
+    input_text = probe.far_raw(b"AB 7\r")
+    token_records = probe.far_raw(bytes(56))
+
+    def token_field(offset, value):
+        probe.arguments([parameters, value], 0)
+        p.emit(0x90830000 | offset)
+
+    token_field(0, input_text)
+    token_field(8, token_records)
+    probe.call("IntlTokenize", [0xFFFFFFFC])
+    p.expect(5, "reject a token parameter block crossing the guest address boundary")
+    token_field(64, resource_handle)
+    token_field(12, 2)
+    probe.call("IntlTokenize", [parameters])
+    p.expect(1, "tokenization reports overflow at the token list capacity")
+    probe.arguments([parameters], 0)
+    p.emit(0x80630010)
+    p.expect(2, "tokenization reports the records written before overflow")
+    token_field(12, 4)
+    probe.call("IntlTokenize", [parameters])
+    p.expect(0, "tokenize alphabetic text, whitespace and digits")
+    token_field(4, 1)
+    probe.arguments([input_text, parameters], 0)
+    p.emit(0x38630004, 0x90640000)
+    token_field(32, 0x00010000)
+    probe.call("IntlTokenize", [parameters])
+    p.expect(0, "append the newline token to the existing list")
+    probe.arguments([parameters], 0)
+    p.emit(0x80630010)
+    p.expect(4, "the appended newline advances the token count")
+    for index, (kind, extent) in enumerate(((4, 2), (1, 1), (5, 1), (6, 1))):
+        probe.arguments([token_records], 0)
+        p.emit(0xA0630000 | index * 14)
+        p.expect(kind, "token record stores the resource-defined token type")
+        probe.arguments([token_records], 0)
+        p.emit(0xA0630000 | (index * 14 + 6))
+        p.expect(0, "the token record extent fits in its low halfword")
+        probe.arguments([token_records], 0)
+        p.emit(0xA0630000 | (index * 14 + 8))
+        p.expect(extent, "token record stores the byte extent of its source text")
+    strings = probe.far_raw(bytes(12))
+    token_field(0, input_text)
+    token_field(4, 4)
+    token_field(20, strings)
+    token_field(24, 4)
+    token_field(32, 0x01000000)
+    probe.call("IntlTokenize", [parameters])
+    p.expect(2, "tokenization reports a full string list separately")
+    probe.arguments([parameters], 0)
+    p.emit(0x80630010)
+    p.expect(1, "string overflow publishes only the complete token")
+    token_field(24, 12)
+    probe.call("IntlTokenize", [parameters])
+    p.expect(0, "tokenization generates Pascal strings")
+    probe.arguments([parameters], 0)
+    p.emit(0x8063001C)
+    p.expect(12, "the string count includes the null terminators and padding")
+    for offset, expected in ((0, 0x02414200), (4, 0x01200000), (8, 0x01370000)):
+        probe.arguments([strings], 0)
+        p.emit(0x80630000 | offset)
+        p.expect(expected, "token text is stored as a padded Pascal string")
+    decimal_text = probe.far_raw(b"7,7")
+    token_field(0, decimal_text)
+    token_field(4, 3)
+    token_field(60, 45)
+    probe.call("IntlTokenize", [parameters])
+    p.expect(0, "tokenize a real number using the caller's decimal token")
+    probe.arguments([token_records], 0)
+    p.emit(0xA0630000)
+    p.expect(12, "the numeric token spans the decimal separator")
+    probe.arguments([strings], 0)
+    p.emit(0x80630000)
+    p.expect(0x03372E37, "real token strings normalize the decimal separator")
+    probe.call("DisposeHandle", [resource_handle])
+
+    probe.call("ClearIntlResourceCache", [])
+    words = probe.raw(b"ab cd")
+    for script, leading, boundary in ((0, 1, 0x00030005), (-1, 0, 0x00020003), (-2, 1, 0x00030005)):
+        probe.call("FindWordBreaks", [words, 5, 3, leading, 0, output, script])
+        p.emit(0x807E0000 | state)
+        p.expect(boundary, "Roman word breaks distinguish leading and trailing edges")
+        for offset in (4, 8):
+            p.emit(0x807E0000 | (state + offset))
+            p.expect(0, "Roman word breaks clear unused offset pairs")
+
     probe.call("HiliteText", [text, 3, -4, 17, output])
     for index, value in enumerate((3, 0, 0)):
         p.emit(0x807E0000 | (state + index * 4))
         p.expect(value, "Roman HiliteText clamps the selection and clears unused pairs")
+
+    for kind, modifiers, expected in ((1, 0x1000, 1), (1, 0x1400, 1), (1, 0x1100, 0), (1, 0, 0), (2, 0x1000, 0)):
+        click = probe.far_raw(struct.pack(">HIIhhh", kind, 0, 0, 0, 0, modifiers))
+        probe.call("IsShowContextualMenuClick", [click])
+        p.expect(expected, "only a mouse-down with Control and no other command modifiers opens the contextual menu")
 
     event = probe.raw(struct.pack(">HIIhhh", 3, 0x2E00, 0, 0, 0, 0x300))
     for letter, matched in ((b"M", 1), (b"m", 1), (b"x", 0)):
@@ -8169,6 +8282,25 @@ def script_utility_operations(probe):
     for index, extra in enumerate((0, 0, 4, 4)):
         p.emit(0xA07E0000 | (state + 16 + index * 2), 0xA09E0000 | (state + index * 2), 0x7C641850)
         p.expect(extra, "MeasureJustified adds the slop to caret positions after the space")
+
+    source, destination = probe.slot(state + 56), probe.slot(state + 60)
+    for size, offset in ((4, 56), (2, 60)):
+        probe.call("NewHandle", [size])
+        p.nonzero("allocate a movable text buffer for Roman transliteration")
+        p.emit(0x907E0000 | (state + offset))
+    probe.arguments([source, int.from_bytes(b"aBZz", "big")], 0)
+    p.emit(0x80630000, 0x90830000)
+    probe.call("TransliterateText", [source, destination, 0x8000, -1, 0])
+    p.expect(-50, "transliteration rejects an undersized destination")
+    probe.call("SetHandleSize", [destination, 4])
+    for target, expected in ((0x8000, b"ABZZ"), (0x4000, b"abzz")):
+        probe.call("TransliterateText", [source, destination, target, -1, 0])
+        p.expect(0, "transliterate Roman text into its selected case")
+        probe.arguments([destination], 0)
+        p.emit(0x80630000, 0x80630000)
+        p.expect(int.from_bytes(expected, "big"), "transliteration writes the whole destination payload")
+    for handle in (source, destination):
+        probe.call("DisposeHandle", [handle])
 
     for selector, new in ((8, 0x7E), (12, 321), (84, 0x00150010)):
         probe.call("GetScriptVariable", [0, selector])
@@ -16524,7 +16656,7 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
                 ("SetDialogTracksCursor", 0x7A8, 0x306),
             )
         )
-    manager_rows = vector_cases("manager_vectors.h", 177) if file_entries else []
+    manager_rows = vector_cases("manager_vectors.h", 178) if file_entries else []
     browser_control_rows = data_browser_control_cases() if file_entries else []
 
     native_names = file_names | {row["name"] for row in interface_rows + manager_rows}
@@ -16595,6 +16727,8 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
                 "GetTSMTEDialogTSMTERecHandle",
                 "SetTSMTEDialogDocumentID",
                 "SetTSMTEDialogTSMTERecHandle",
+                "FindWordBreaks",
+                "IntlTokenize",
                 "GetFontFamilyFromMenuSelection",
             )
         )
@@ -16940,6 +17074,7 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
             (
                 "deltapoint",
                 "IsCmdChar",
+                "IsShowContextualMenuClick",
                 "GetFormatOrder",
                 "HiliteText",
                 "SetDialogCancelItem",
@@ -17437,7 +17572,12 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
         probe.section("Apple Event array representations and ownership", lambda: apple_event_array_operations(probe))
         probe.section("Dictionary Manager field records", lambda: dictionary_field_operations(probe))
     if manager_rows:
-        probe.section("Toolbox manager dispatchers", lambda: patched_vectors(probe, manager_rows, sides=(0,)))
+        probe.section(
+            "Toolbox manager dispatchers",
+            lambda: patched_vectors(
+                probe, [row for row in manager_rows if row["name"] != "TransliterateText"], sides=(0,)
+            ),
+        )
         probe.section("Installed Toolbox manager operations", lambda: manager_operations(probe))
         if not original_only:
             probe.section("Picture and pixmap analysis", lambda: picture_utility_operations(probe))

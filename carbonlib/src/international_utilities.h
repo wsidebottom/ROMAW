@@ -194,6 +194,7 @@ CARBON_INTL(TextOrder, 0x22, 0xaaaf, 2, 0)
 CARBON_INTL(LanguageOrder, 0x20, 0xa, 2, 0)
 CARBON_INTL(ScriptOrder, 0x1e, 0xa, 2, 0)
 CARBON_INTL(GetIntlResource, 0x06, 0x2, 3, 0)
+CARBON_INTL(ClearIntlResourceCache, 0x18, 0, 0, 0)
 CARBON_INTL(GetIntlResourceTable, 0x24, 0x3fa, 0, 0)
 
 #undef CARBON_INTL

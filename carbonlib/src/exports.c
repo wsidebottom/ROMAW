@@ -595,6 +595,45 @@ static int carbon_UnregisterEventHotKey(ROMlib_carbon_ppc_frame* call)
     return ROMlib_carbon_hot_key("UnregisterEventHotKey", 0x4046c, call);
 }
 
+static int carbon_TransliterateText(ROMlib_carbon_ppc_frame* call)
+{
+    const uint32_t source = call->words[0], destination = call->words[1];
+    const uint16_t target = call->words[2];
+    const uint32_t mask = call->words[3];
+    int16_t script = (int16_t)call->words[4];
+    if (script == smSystemScript)
+        script = (int16_t)C_GetEnvirons(smSysScript);
+    if (script != smRoman ||
+        (target & ~(smTransNative | smTransLower | smTransUpper)) ||
+        mask != (uint32_t)smMaskAll) {
+        ROMlib_carbon_reference ref;
+        if (ROMlib_carbon_probe_reference("CarbonLib", "TransliterateText", &ref) && ref.function)
+            return ROMlib_carbon_invoke_frame(ref.function, call);
+        call->words[0] = (uint32_t)-4;
+        return 1;
+    }
+
+    const Handle input = source ? ROMlib_carbon_try_guest_memory(source, 4, false) : NULL;
+    const Handle output = destination ? ROMlib_carbon_try_guest_memory(destination, 4, false) : NULL;
+    uint32_t input_data, output_data;
+    if (!input || !output || !cfp_get(source, &input_data) || !cfp_get(destination, &output_data)) {
+        call->words[0] = (uint32_t)paramErr;
+        return 1;
+    }
+    const Size length = GetHandleSize(input);
+    if (length < 0 || GetHandleSize(output) < length ||
+        (length && (!input_data || !output_data || !ROMlib_carbon_try_guest_memory(input_data, length, false) ||
+                    !ROMlib_carbon_try_guest_memory(output_data, length, true)))) {
+        call->words[0] = (uint32_t)paramErr;
+        return 1;
+    }
+    if (!length) {
+        call->words[0] = (target & smTransLower) && (target & smTransUpper) ? UINT32_MAX : noErr;
+        return 1;
+    }
+    return carbon_vector_TransliterateText(call);
+}
+
 #include "power_manager.h"
 #include "code_fragments.h"
 #include "navigation.h"
@@ -3101,6 +3140,7 @@ static const ROMlib_carbon_export exports[] = {
      ROMLIB_CARBON_PPC_ONLY},
     {"SleepQInstall", carbon_SleepQInstall, ROMLIB_CARBON_PPC_FRAME, 0x483, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
     {"SleepQRemove", carbon_SleepQRemove, ROMLIB_CARBON_PPC_FRAME, 0x6a8, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
+    {"TransliterateText", carbon_TransliterateText, ROMLIB_CARBON_PPC_FRAME, 0x549, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
     {"IdleUpdate", carbon_IdleUpdate, ROMLIB_CARBON_PPC_FRAME, 0x739, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
     {"SpeechManagerVersion", carbon_vector_SpeechManagerVersion, ROMLIB_CARBON_PPC_FRAME, 0x957, "SpeechLib",
      ROMLIB_CARBON_PPC_ONLY},
@@ -3251,6 +3291,8 @@ static const ROMlib_carbon_export exports[] = {
      ROMLIB_CARBON_PPC_ONLY},
     {"NavDisposeReply", carbon_NavDisposeReply, ROMLIB_CARBON_PPC_FRAME, 0xb83, "NavigationLib.CL",
      ROMLIB_CARBON_PPC_ONLY},
+    {"URLGetURLAccessVersion", carbon_URLGetURLAccessVersion, ROMLIB_CARBON_PPC_FRAME, 0x9ee, "URLAccessLib",
+     ROMLIB_CARBON_PPC_ONLY},
     {"URLUpload", carbon_URLUpload, ROMLIB_CARBON_PPC_FRAME, 0x9f6, "URLAccessLib", ROMLIB_CARBON_PPC_ONLY},
     {"URLSimpleUpload", carbon_URLSimpleUpload, ROMLIB_CARBON_PPC_FRAME, 0x9f9, "URLAccessLib", ROMLIB_CARBON_PPC_ONLY},
     {"URLSimpleDownload", carbon_URLSimpleDownload, ROMLIB_CARBON_PPC_FRAME, 0x9f2, "URLAccessLib",
@@ -3396,6 +3438,8 @@ static const ROMlib_carbon_export exports[] = {
     {"TextOrder", carbon_intl_TextOrder, ROMLIB_CARBON_PPC_FRAME, 0x50f0, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"LanguageOrder", carbon_intl_LanguageOrder, ROMLIB_CARBON_PPC_FRAME, 0x51b4, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"ScriptOrder", carbon_intl_ScriptOrder, ROMLIB_CARBON_PPC_FRAME, 0xa6e20, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"ClearIntlResourceCache", carbon_intl_ClearIntlResourceCache, ROMLIB_CARBON_PPC_FRAME, 0x513, "InterfaceLib",
+     ROMLIB_CARBON_PPC_ONLY},
     {"GetIntlResource", carbon_intl_GetIntlResource, ROMLIB_CARBON_PPC_FRAME, 0x6fe, "InterfaceLib",
      ROMLIB_CARBON_PPC_ONLY},
     {"GetIntlResourceTable", carbon_intl_GetIntlResourceTable, ROMLIB_CARBON_PPC_FRAME, 0x59c, "InterfaceLib",
@@ -5021,7 +5065,11 @@ static const ROMlib_carbon_export exports[] = {
      ROMLIB_CARBON_PPC_ONLY},
     {"MeasureJustified", carbon_vector_MeasureJustified, ROMLIB_CARBON_PPC_FRAME, 0x5c9, "InterfaceLib",
      ROMLIB_CARBON_PPC_ONLY},
+    {"IsShowContextualMenuClick", carbon_IsShowContextualMenuClick, ROMLIB_CARBON_PPC_FRAME, 0x368, "ContextualMenu",
+     ROMLIB_CARBON_PPC_ONLY},
     {"IsCmdChar", carbon_IsCmdChar, ROMLIB_CARBON_PPC_FRAME, 0x4a2, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
+    {"IntlTokenize", carbon_IntlTokenize, ROMLIB_CARBON_PPC_FRAME, 0x55e, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
+    {"FindWordBreaks", carbon_FindWordBreaks, ROMLIB_CARBON_PPC_FRAME, 0x67a, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
     {"FindScriptRun", carbon_FindScriptRun, ROMLIB_CARBON_PPC_FRAME, 0xa71d8, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"GetFormatOrder", carbon_GetFormatOrder, ROMLIB_CARBON_PPC_FRAME, 0x6f2, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},
     {"HiliteText", carbon_HiliteText, ROMLIB_CARBON_PPC_FRAME, 0x69f, "InterfaceLib", ROMLIB_CARBON_PPC_ONLY},

@@ -18,6 +18,16 @@
 #include "rsys/osevent.h"
 #include "rsys/osutil.h"
 
+static int carbon_IsShowContextualMenuClick(ROMlib_carbon_ppc_frame* call)
+{
+    const uint32_t address = call->words[0];
+    const EventRecord* event =
+        address ? ROMlib_carbon_try_guest_memory(address, sizeof *event, false) : NULL;
+    const uint16_t modifiers = ControlKey | optionKey | shiftKey | cmdKey;
+    call->words[0] = event && CW(event->what) == mouseDown && (CW(event->modifiers) & modifiers) == ControlKey;
+    return 1;
+}
+
 static int carbon_IsCmdChar(ROMlib_carbon_ppc_frame* call)
 {
     const EventRecord* event = ROMlib_carbon_guest_memory(call->words[0], sizeof *event, 0);
@@ -211,6 +221,164 @@ static int carbon_FindScriptRun(ROMlib_carbon_ppc_frame* call)
     const uint16_t script_status = CW(C_FindScriptRun(text, length, &actual));
     memcpy(used, &actual, sizeof actual);
     memcpy(status, &script_status, sizeof script_status);
+    return 1;
+}
+
+static uint32_t token_resource_word(const Byte* bytes)
+{
+    uint32_t value;
+    memcpy(&value, bytes, sizeof value);
+    return CL(value);
+}
+
+static const Byte* intl_single_byte_token_map(uint32_t address)
+{
+    const Handle handle = address && address <= UINT32_MAX - 3 ?
+                          ROMlib_carbon_try_guest_memory(address, 4, false) : NULL;
+    uint32_t data;
+    if (!handle || !cfp_get(address, &data) || !data)
+        return NULL;
+    const Size extent = GetHandleSize(handle);
+    const Byte* header = extent >= 68 + 256 && (uint64_t)data + extent <= UINT64_C(0x100000000) ?
+                         ROMlib_carbon_try_guest_memory(data, extent, false) : NULL;
+    if (!header || token_resource_word(header + 2) != TICK("itl4") || header[10] || header[11] != 1)
+        return NULL;
+    const uint32_t map = token_resource_word(header + 20);
+    const uint32_t fetch = token_resource_word(header + 28);
+    if (map < 68 || map > (uint32_t)extent - 256 || fetch != map + 256)
+        return NULL;
+    return header + map;
+}
+
+static int carbon_IntlTokenize(ROMlib_carbon_ppc_frame* call)
+{
+    enum { token_white = 1, token_alpha = 4, token_numeric = 5, token_newline = 6, token_real = 12, token_record_size = 14 };
+    const uint32_t block_address = call->words[0];
+    Byte* block = block_address && block_address <= UINT32_MAX - 99 ?
+                  ROMlib_carbon_try_guest_memory(block_address, 100, true) : NULL;
+    if (!block) {
+        call->words[0] = 5; /* crash: invalid token block. */
+        return 1;
+    }
+    const uint32_t source = token_resource_word(block), length = token_resource_word(block + 4);
+    const uint32_t list = token_resource_word(block + 8), capacity = token_resource_word(block + 12);
+    uint32_t count = block[33] ? token_resource_word(block + 16) : 0;
+    const Byte* map = intl_single_byte_token_map(token_resource_word(block + 64));
+    const Byte* text = length && source && length <= INT32_MAX &&
+                       (uint64_t)source + length <= UINT64_C(0x100000000) ?
+                       ROMlib_carbon_try_guest_memory(source, length, false) : NULL;
+    const uint64_t list_size = (uint64_t)capacity * token_record_size;
+    Byte* tokens = list && list_size && (uint64_t)list + list_size <= UINT64_C(0x100000000) ?
+                   ROMlib_carbon_try_guest_memory(list, list_size, true) : NULL;
+    const bool make_strings = block[32] != 0;
+    const uint32_t string_list = token_resource_word(block + 20);
+    const uint32_t string_capacity = token_resource_word(block + 24);
+    uint32_t string_count = block[33] ? token_resource_word(block + 28) : 0;
+    Byte* strings = make_strings && string_list && string_capacity &&
+                    (uint64_t)string_list + string_capacity <= UINT64_C(0x100000000) ?
+                    ROMlib_carbon_try_guest_memory(string_list, string_capacity, true) : NULL;
+    if (!map || (length && !text) || (capacity && !tokens) || count > capacity ||
+        (make_strings && ((string_capacity && !strings) || string_count > string_capacity)))
+        goto saved;
+    /* Comments, literals and resource-defined punctuation are handled by the saved tokenizer. */
+    for (unsigned i = 36; i < 60; i += 2)
+        if (block[i] != 0xff || block[i + 1] != 0xfe)
+            goto saved;
+    const uint16_t decimal = ((uint16_t)block[62] << 8) | block[63];
+    bool seen_decimal = false;
+    for (uint32_t i = 0; i < length; ++i) {
+        const Byte kind = map[text[i]];
+        if (decimal > token_newline && kind == decimal) {
+            if (!i || map[text[i - 1]] != token_numeric || block[34] || seen_decimal)
+                goto saved;
+            seen_decimal = true;
+            continue;
+        }
+        if (kind != token_numeric)
+            seen_decimal = false;
+        if (kind != token_white && kind != token_alpha && kind != token_numeric && kind != token_newline)
+            goto saved;
+    }
+
+    uint32_t position = 0;
+    uint32_t status = 0;
+    while (position < length && count < capacity) {
+        const uint32_t start = position++;
+        const Byte kind = map[text[start]];
+        while (position < length && kind != token_newline &&
+               (map[text[position]] == kind ||
+                (block[34] && kind == token_alpha && map[text[position]] == token_numeric)))
+            ++position;
+        const uint32_t separator = position - start;
+        const bool real = kind == token_numeric && decimal > token_newline && position < length &&
+                          map[text[position]] == decimal;
+        if (real) {
+            ++position;
+            while (position < length && map[text[position]] == token_numeric)
+                ++position;
+        }
+        uint32_t string_address = 0;
+        const uint32_t token_length = position - start;
+        if (make_strings) {
+            const uint32_t padded = (token_length + 3) & ~UINT32_C(1);
+            if (token_length > UINT8_MAX || padded > string_capacity - string_count) {
+                status = 2; /* stringOverflow */
+                break;
+            }
+            Byte* string = strings + string_count;
+            string[0] = (uint8_t)token_length;
+            memmove(string + 1, text + start, token_length);
+            if (real)
+                string[1 + separator] = '.';
+            memset(string + 1 + token_length, 0, padded - 1 - token_length);
+            string_address = string_list + string_count;
+            string_count += padded;
+        }
+        Byte* record = tokens + (size_t)count++ * token_record_size;
+        const uint16_t type = CW((uint16_t)(real ? token_real : kind));
+        const uint32_t fields[] = {CL(source + start), CL(token_length), CL(string_address)};
+        memcpy(record, &type, sizeof type);
+        memcpy(record + sizeof type, fields, sizeof fields);
+    }
+    if (!cfp_write(block_address + 16, count))
+        return 0;
+    if (make_strings && !cfp_write(block_address + 28, string_count))
+        return 0;
+    call->words[0] = status ? status : position < length ? 1 : 0;
+    return 1;
+
+saved: {
+        ROMlib_carbon_reference reference;
+        if (ROMlib_carbon_probe_reference("CarbonLib", "IntlTokenize", &reference) && reference.function)
+            return ROMlib_carbon_invoke_frame(reference.function, call);
+        call->words[0] = 5;
+        return 1;
+    }
+}
+
+static int carbon_FindWordBreaks(ROMlib_carbon_ppc_frame* call)
+{
+    const uint32_t* args = call->words;
+    int16_t script = (int16_t)args[6];
+    const int16_t length = (int16_t)args[1];
+    if (script == smSystemScript)
+        script = C_GetEnvirons(smSysScript);
+    else if (script == smCurrentScript)
+        script = C_FontScript();
+    if (args[4] || script != smRoman) {
+        ROMlib_carbon_reference ref;
+        return ROMlib_carbon_reference_function("CarbonLib", "FindWordBreaks", &ref) &&
+               ROMlib_carbon_invoke_frame(ref.function, call);
+    }
+    if (!args[5])
+        return 1;
+    INTEGER* offsets = ROMlib_carbon_try_guest_memory(args[5], 6 * sizeof *offsets, true);
+    Ptr text = length > 0 && args[0] ? ROMlib_carbon_try_guest_memory(args[0], length, false) : NULL;
+    if (!offsets || (length > 0 && !text))
+        return 0;
+    _Alignas(16) INTEGER result[6];
+    C_FindWord(text, length, (int16_t)args[2], (uint8_t)args[3] != 0, NULL, result);
+    memcpy(offsets, result, sizeof result);
     return 1;
 }
 

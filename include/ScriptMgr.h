@@ -190,7 +190,7 @@ typedef struct PACKED {
     int32 reserved[4];
 } TogglePB;
 
-enum { smSystemScript = -1 };
+enum { smSystemScript = -1, smCurrentScript = -2 };
 
 #if !defined(TESysJust)
 extern INTEGER TESysJust;

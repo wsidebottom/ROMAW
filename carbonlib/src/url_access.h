@@ -84,6 +84,19 @@ static int url_writable(uint32_t address, size_t length)
     return address && ROMlib_carbon_try_guest_memory(address, length, 1);
 }
 
+static int carbon_URLGetURLAccessVersion(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference saved;
+    if (ROMlib_carbon_load_reference("URLAccessLib", "URLGetURLAccessVersion", &saved))
+        return ROMlib_carbon_invoke_frame(saved.function, call);
+
+    const uint32_t output = call->words[0];
+    if (output > UINT32_MAX - 3 || !url_writable(output, sizeof(uint32_t)))
+        return url_result(call, paramErr);
+    /* The built-in local-file transport provides the original URL Access ABI. */
+    return cfp_write(output, UINT32_C(0x01008000)) && url_result(call, noErr);
+}
+
 static const char* url_guest_string(uint32_t address, unsigned maximum)
 {
     if (!address)
