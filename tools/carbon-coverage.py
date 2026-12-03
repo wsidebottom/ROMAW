@@ -3,7 +3,7 @@
 #
 #   Summary:   Audit native Carbon bindings against local PEF metadata, without executing it.
 #
-#   Classes:   None declared.
+#   Classes:   ReferenceBodies.
 #
 #   Functions: native_entries, application_imports, trace_symbols, reference_exports, audit, main
 #
@@ -19,10 +19,12 @@ metadata, application bytes and generated reports remain local ignored assets.
 """
 
 import argparse
+from collections import Counter
 import importlib.util
 import json
 from pathlib import Path
 import re
+import struct
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -41,6 +43,7 @@ def native_entries(source):
             "ROMLIB_CARBON_COMPANION_ONLY",
             "ROMLIB_CARBON_EXTENSION",
             "ROMLIB_CARBON_PRELOAD_REFERENCE",
+            "ROMLIB_CARBON_REFERENCE_RETURN",
         }:
             raise ValueError(f"Unrecognized native binding flags: {name}")
         if "ROMLIB_CARBON_PRELOAD_REFERENCE" in flags and not library:
@@ -61,6 +64,10 @@ def native_entries(source):
             if library or entry["offset"] != 0xFFFFFFFF or companion_only:
                 raise ValueError(f"Extension binding cannot declare a reference location: {name}")
             entry["extension"] = True
+        if "ROMLIB_CARBON_REFERENCE_RETURN" in flags:
+            if companion_only or entry.get("extension") or "ROMLIB_CARBON_PPC_ONLY" not in flags:
+                raise ValueError(f"Reference return needs a CarbonLib PPC binding: {name}")
+            entry["reference_return"] = True
         entries[key] = entry
     if len(entries) != len(re.findall(r'\{\s*"([^"]+)"\s*,', source)):
         raise ValueError("Unparsed native binding; update the audit for its registry format")
@@ -77,8 +84,13 @@ def native_entries(source):
         r"\s*(0x[0-9a-fA-F]+)\s*\)"
     )
     layout_data = re.findall(callback_pattern, source) + re.findall(allocator_pattern, source)
+    local_data_pattern = (
+        r'CARBON_LOCAL_DATA\(\s*"([^"]+)"\s*,\s*(0x[0-9a-f]+)\s*,'
+        r"\s*ROMLIB_CARBON_DATA_(?:PM_LOG_CONTROLS|PM_MUTEX_TABLE)\s*\)"
+    )
+    layout_data += [(name, offset, None, offset) for name, offset in re.findall(local_data_pattern, source)]
     data_rows = re.findall(data_pattern, source) + [row[:3] for row in layout_data]
-    if len(data_rows) != len(re.findall(r"^\s+CARBON_(?:(?:CALLBACK|SYSTEM_ALLOCATOR)_)?DATA\(", source, re.M)):
+    if len(data_rows) != len(re.findall(r"^\s+CARBON_(?:(?:CALLBACK|SYSTEM_ALLOCATOR|LOCAL)_)?DATA\(", source, re.M)):
         raise ValueError("Unparsed native data binding")
     for name, offset, library in data_rows:
         if name in entries:
@@ -159,7 +171,57 @@ def reference_exports(reference):
     return exports
 
 
-def audit(reference, native, imports=(), observed=(), companions=None):
+class ReferenceBodies:
+    """Describe stored data and classify the first instructions of local code."""
+
+    def __init__(self, paths):
+        self.paths = paths
+        self.sections = {}
+
+    def section_bytes(self, library, section):
+        key = (library, section)
+        if key not in self.sections:
+            path = self.paths.get(library)
+            blob = path.with_name(f"section-{section}.bin") if path else None
+            self.sections[key] = blob.read_bytes() if blob and blob.is_file() else b""
+        return self.sections[key]
+
+    def describe(self, library, export):
+        if export["symbol_class"] == 1:
+            entry = {"kind": "data"}
+            section, offset = export.get("section"), export.get("offset")
+            if isinstance(section, int) and section >= 0 and isinstance(offset, int) and offset >= 0:
+                entry.update(data_section=section, data_offset=offset)
+                data = self.section_bytes(library, section)
+                if offset + 4 <= len(data):
+                    entry["unrelocated_word"] = struct.unpack_from(">I", data, offset)[0]
+            return entry
+        if export["symbol_class"] not in (0, 2):
+            return {"kind": "other"}
+        if export.get("section") == -3:
+            return {"kind": "unresolved_reexport"}
+        section = export.get("code_section")
+        offset = export.get("code_offset")
+        if section is None and export["symbol_class"] == 0:
+            section = export.get("section")
+            offset = export.get("offset")
+        if not isinstance(section, int) or section < 0 or not isinstance(offset, int) or offset < 0 or offset % 4:
+            return {"kind": "code_unavailable"}
+        data = self.section_bytes(library, section)
+        if offset + 4 > len(data):
+            return {"kind": "code_unavailable"}
+        entry = {"code_section": section, "code_offset": offset}
+        (first,) = struct.unpack_from(">I", data, offset)
+        if first == 0x4E800020:  # blr
+            return dict(entry, kind="return_only")
+        if first >> 16 == 0x3860 and offset + 8 <= len(data):
+            (second,) = struct.unpack_from(">I", data, offset + 4)
+            if second == 0x4E800020:  # li r3, signed immediate; blr
+                return dict(entry, kind="constant_return", value=struct.unpack_from(">h", data, offset + 2)[0])
+        return dict(entry, kind="executable")
+
+
+def audit(reference, native, imports=(), observed=(), companions=None, reference_bodies=None):
     if "CarbonLib" in (companions or {}):
         raise ValueError("CarbonLib metadata belongs in the main reference, not companion metadata")
     companions = {name: reference_exports(metadata) for name, metadata in (companions or {}).items()}
@@ -194,6 +256,16 @@ def audit(reference, native, imports=(), observed=(), companions=None):
                 and origin.get("name") == name
                 and origin.get("symbol_class") in classes
             )
+        elif location.get("data"):
+            matched = item.get("section") == 1 and item.get("offset") == location.get("data_offset") == offset
+        elif location.get("data"):
+            matched = item.get("section") == 1 and item.get("offset") == location.get("data_offset") == offset
+        elif location.get("data"):
+            matched = item.get("section") == 1 and item.get("offset") == location.get("data_offset") == offset
+        elif location.get("data"):
+            matched = item.get("section") == 1 and item.get("offset") == location.get("data_offset") == offset
+        elif location.get("data"):
+            matched = item.get("section") == 1 and item.get("offset") == location.get("data_offset") == offset
         else:
             matched = item.get("code_offset") == offset
         if item["symbol_class"] not in classes or not matched:
@@ -219,7 +291,13 @@ def audit(reference, native, imports=(), observed=(), companions=None):
             library = origin["library"]
             referenced_companions.add(library)
         if name not in main_native:
-            pending.append(dict(item, library=library))
+            row = dict(item, library=library)
+            if reference_bodies is not None:
+                provider = item if library == "CarbonLib" else companions.get(library, {}).get(name)
+                row["reference_body"] = (
+                    reference_bodies.describe(library, provider) if provider else {"kind": "provider_unavailable"}
+                )
+            pending.append(row)
             pending_by_origin[library] = pending_by_origin.get(library, 0) + 1
     libraries = {
         "CarbonLib": {
@@ -260,6 +338,7 @@ def audit(reference, native, imports=(), observed=(), companions=None):
         "native_extension_exports": sorted(extensions),
         "native_code_exports": sum("code_offset" in exports[name] for name in main_native),
         "native_data_exports": sum(bool(item.get("data")) for item in main_native.values()),
+        "native_reference_return_exports": sorted(name for name, item in main_native.items() if item.get("reference_return")),
         "native_reexport_exports": sum(exports[name].get("section") == -3 for name in main_native),
         "libraries": libraries,
         "unverified_companion_libraries": sorted(referenced_companions - companions.keys()),
@@ -276,6 +355,9 @@ def audit(reference, native, imports=(), observed=(), companions=None):
         "application_pending_weak": sum(not row["native_archive"] and row["weak"] for row in rows),
         "application": sorted(rows, key=lambda row: (row["native_archive"], row["weak"], row["name"])),
         "pending_exports_by_origin": dict(sorted(pending_by_origin.items())),
+        "pending_reference_body_counts": dict(
+            sorted(Counter(row["reference_body"]["kind"] for row in pending if "reference_body" in row).items())
+        ),
         "pending": pending,
         "note": "Pending entries may already have native bridge delegates or real PEF fallback; neither is counted as a new archive implementation.",
     }
@@ -314,7 +396,8 @@ def main():
     companions = {name: json.loads(path.read_text()) for name, path in companion_paths.items()}
     imports = application_imports(args.application) if args.application else []
     observed = trace_symbols(args.trace.read_text(errors="replace")) if args.trace else ()
-    report = audit(json.loads(args.reference.read_text()), native, imports, observed, companions)
+    bodies = ReferenceBodies({"CarbonLib": args.reference, **companion_paths})
+    report = audit(json.loads(args.reference.read_text()), native, imports, observed, companions, bodies)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2, ensure_ascii=True) + "\n", encoding="utf-8", newline="\n")
     print(json.dumps({key: value for key, value in report.items() if key not in {"pending", "application"}}, indent=2))

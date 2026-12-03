@@ -16,6 +16,8 @@
 
 import importlib.util
 from pathlib import Path
+import struct
+import tempfile
 import unittest
 
 spec = importlib.util.spec_from_file_location("carbon_coverage", Path(__file__).with_name("carbon-coverage.py"))
@@ -24,6 +26,68 @@ spec.loader.exec_module(coverage)
 
 
 class CoverageTests(unittest.TestCase):
+    def test_native_reference_returns_remain_separately_reported(self):
+        binding = (
+            '{"ClassicReturn", fn, ROMLIB_CARBON_PPC_FRAME, 0x1234, NULL, '
+            'ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_REFERENCE_RETURN},'
+        )
+        rows = coverage.native_entries(binding)
+        reference = {"exports": [{"name": "ClassicReturn", "symbol_class": 2, "code_offset": 0x1234}]}
+        report = coverage.audit(reference, rows)
+        self.assertEqual(report["native_archive_exports"], 1)
+        self.assertEqual(report["native_reference_return_exports"], ["ClassicReturn"])
+        self.assertFalse(report["claims_full_compatibility"])
+        with self.assertRaisesRegex(ValueError, "Reference return needs a CarbonLib PPC binding"):
+            coverage.native_entries(binding.replace("ROMLIB_CARBON_PPC_ONLY | ", ""))
+
+    def test_pending_reference_bodies_are_evidence_not_bindings(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            main, companion = root / "carbon", root / "companion"
+            main.mkdir()
+            companion.mkdir()
+            (main / "section-0.bin").write_bytes(struct.pack(">4I", 0x3860FFFC, 0x4E800020, 0x60000000, 0x4E800020))
+            (companion / "section-0.bin").write_bytes(struct.pack(">I", 0x4E800020))
+            (main / "section-1.bin").write_bytes(struct.pack(">2I", 0, 0xE908))
+            bodies = coverage.ReferenceBodies({"CarbonLib": main / "pef.json", "Companion": companion / "pef.json"})
+            reference = {
+                "exports": [
+                    {"name": "ReturnsError", "symbol_class": 2, "code_section": 0, "code_offset": 0},
+                    {"name": "HasCode", "symbol_class": 0, "section": 0, "offset": 8},
+                    {"name": "SharedData", "symbol_class": 1, "section": 1, "offset": 4},
+                    {"name": "Empty", "symbol_class": 2, "section": -3, "offset": 1},
+                    {"name": "MissingProvider", "symbol_class": 2, "section": -3, "offset": 2},
+                    {"name": "Unavailable", "symbol_class": 2, "code_section": 0, "code_offset": 16},
+                ],
+                "imports": [
+                    {"index": 1, "name": "Empty", "library": "Companion"},
+                    {"index": 2, "name": "MissingProvider", "library": "Companion"},
+                ],
+            }
+            companions = {"Companion": {"exports": [{"name": "Empty", "symbol_class": 0, "section": 0, "offset": 0}]}}
+            report = coverage.audit(reference, {}, companions=companions, reference_bodies=bodies)
+            rows = {row["name"]: row["reference_body"] for row in report["pending"]}
+            self.assertEqual(report["native_archive_exports"], 0)
+            self.assertEqual(report["pending_reference_exports"], 6)
+            self.assertEqual(
+                rows["ReturnsError"], {"kind": "constant_return", "code_section": 0, "code_offset": 0, "value": -4}
+            )
+            self.assertEqual(rows["HasCode"]["kind"], "executable")
+            self.assertEqual(rows["Empty"]["kind"], "return_only")
+            self.assertEqual(
+                rows["SharedData"], {"kind": "data", "data_section": 1, "data_offset": 4, "unrelocated_word": 0xE908}
+            )
+            self.assertEqual(rows["MissingProvider"]["kind"], "provider_unavailable")
+            self.assertEqual(rows["Unavailable"]["kind"], "code_unavailable")
+            self.assertEqual(sum(report["pending_reference_body_counts"].values()), 6)
+
+    def test_local_data_binding_is_validated_against_its_section_offset(self):
+        native = coverage.native_entries('    CARBON_LOCAL_DATA("pmLogControls", 0xe910, ROMLIB_CARBON_DATA_PM_LOG_CONTROLS),')
+        export = {"name": "pmLogControls", "symbol_class": 1, "section": 1, "offset": 0xE910}
+        self.assertEqual(coverage.audit({"exports": [export]}, native)["native_data_exports"], 1)
+        with self.assertRaisesRegex(ValueError, "Native/reference symbol mismatch"):
+            coverage.audit({"exports": [dict(export, section=2)]}, native)
+
     def test_trace_is_evidence_of_calls_only(self):
         trace = "trace: PPC service CarbonLib:Fallback r3=0\ntrace: PPC service InterfaceLib:Other r3=0\n"
         self.assertEqual(coverage.trace_symbols(trace), {"Fallback"})
