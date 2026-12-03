@@ -30,16 +30,19 @@ static void completion_case(unsigned config, unsigned page, unsigned busy, unsig
     ram[base + size - 40] = 0x60;
     static const unsigned commands[] = {0x040e, 0x0401, 0x5c00}; /* FSIN, FINT, FMOVECR. */
     put32(base + size - 36, commands[command_kind] << 16);
-    ram[base + size - 28] = (busy == 2 ? 6 : 4) | (flags_kind & 1); /* E1, optional E3 and S. */
+    ram[base + size - 28] = (busy >= 2 ? 6 : 4) | (flags_kind & 1); /* E1, optional E3 and S. */
     ram[base + size - 27] = flags_kind & 2 ? 0x80 : 0; /* Optionally X. */
     put32(base + size - 12, 0x7fff0000);
     put32(base + size - 8, 0xc0000000);
     cpu_state.fpu.fpcr = precision * 0x40 + rounding * 0x10 + ((mask & 1) || mask == 4 ? 0x4000 : 0);
     cpu_state.fpu.fpsr = 0x08000088 | ((mask & 2) || mask == 4 ? 0x4000 : 0);
-    if (busy == 2) {
+    if (busy >= 2) {
         put32(base + 0x18, 0x3fff0000);
         put32(base + 0x1c, 0x80000000); /* Older E3 value = 1. */
-        put32(base + 0x34, 0x00120000); /* Older FADD writeback to FP0. */
+        /* gen_except can derive CMDREG3 from the completed software opcode. */
+        unsigned command = commands[command_kind];
+        unsigned command3 = (command & 0x03c3) | ((command & 4) << 3) | ((command & 0x38) >> 1);
+        put32(base + 0x34, (busy == 3 ? command3 : 0x0012) << 16);
         if (mask == 3)
             cpu_state.fpu.fpsr |= 0x1000;
     }
@@ -70,16 +73,13 @@ static void completion_case(unsigned config, unsigned page, unsigned busy, unsig
     require_direct_restore = 0;
     assert(run.reason == SYN68K_MAPPED_BUDGET && cpu.pc == 0x10002);
     assert(EM_A0 == 0x20040 + post * size && EM_A1 == 0x20100);
-    if (busy == 2 && mask != 3)
+    if (busy >= 2 && mask != 3)
         before.regs[0] = (Syn68kFP80){0x3fff, UINT64_C(0x8000000000000000)};
     assert(!memcmp(before.regs, cpu_state.fpu.regs, sizeof before.regs));
     assert(before.fpcr == cpu_state.fpu.fpcr && before.fpsr == cpu_state.fpu.fpsr &&
            before.fpiar == cpu_state.fpu.fpiar && !cpu_state.fpu.null_state);
-    unsigned expected_vector = busy == 2 && mask == 3 ? 53
-                               : flags_kind != 3       ? 11
-                               : mask >= 3             ? 54
-                                                       : 0;
-    if (busy == 2 && mask != 3 && expected_vector)
+    unsigned expected_vector = busy >= 2 && mask == 3 ? 53 : flags_kind != 3 ? 11 : mask >= 3 ? 54 : 0;
+    if (busy >= 2 && mask != 3 && expected_vector)
         assert((cpu_state.fpu.frame[0x48] & 6) == 4);
     if (cpu_state.fpu.pending_vector != expected_vector || cpu_state.fpu.frame_size != (expected_vector ? size : 0)) {
         fprintf(stderr, "FPSP completion config=%u page=%u busy=%u post=%u precision=%u rounding=%u mask=%u "
@@ -114,7 +114,7 @@ int main(int argc, char** argv)
     unsigned count = 0;
     for (unsigned config = 0; config < 4; ++config)
         for (unsigned page = 0; page < 2; ++page)
-            for (unsigned busy = 0; busy < 3; ++busy)
+            for (unsigned busy = 0; busy < 4; ++busy)
                 for (unsigned post = 0; post < 2; ++post)
                     for (unsigned precision = 0; precision < 3; ++precision)
                         for (unsigned rounding = 0; rounding < 4; ++rounding)
@@ -122,8 +122,10 @@ int main(int argc, char** argv)
                                 for (unsigned command = 0; command < 3; ++command)
                                     for (unsigned flags = 0; flags < 4; ++flags)
                                         for (unsigned oldstate = 0; oldstate < 3; ++oldstate) {
-                                            completion_case(config, page, busy, post, precision, rounding,
-                                                            mask, command, flags, oldstate);
+                                            if (busy == 3 && (mask != 3 || flags != 3))
+                                                continue; /* A pending E3 needs no arithmetic writeback. */
+                                            completion_case(config, page, busy, post, precision, rounding, mask,
+                                                            command, flags, oldstate);
                                             ++count;
                                         }
     uint64_t emitted = syn68k_native_compile_count() - compiled, loaded = syn68k_aot_hit_count() - hits;

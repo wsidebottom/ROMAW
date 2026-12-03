@@ -173,9 +173,10 @@ static void restore_writeback(Syn68kNative040Restore* packet)
     if (stages & 2) {
         unsigned command3 = image[0x34] * 256u + image[0x35];
         unsigned operation = fpu_writeback_operation(command3);
-        if (!fpu_writeback_supported(operation))
-            return;
         unsigned older_pending = fpu_exception_vector(fpu->fpsr & (fpu->fpcr | 0x1800) & 0x1a00);
+        // FPSP can synthesize CMDREG3 from its software instruction.
+        if (!fpu_writeback_supported(operation) && !(software_completed && older_pending))
+            return;
         if (older_pending)
             pending = older_pending;
         else {
