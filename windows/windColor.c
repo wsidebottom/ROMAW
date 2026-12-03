@@ -160,6 +160,14 @@ ROMlib_window_metadata* ROMlib_window_get_metadata(WindowPtr window)
 void ROMlib_window_extend_auxiliary_record(WindowPtr window)
 {
     AuxWinHandle aux = HIDDEN_NATIVE(*lookup_aux_win(window));
+    if (!aux) {
+        void* layer = ROMlib_layer_parent(window);
+        if (layer) {
+            void* old_layer = ROMlib_layer_swap(layer);
+            aux = HIDDEN_NATIVE(*lookup_aux_win(window));
+            ROMlib_layer_swap(old_layer);
+        }
+    }
     if (!aux || GetHandleSize((Handle)aux) != sizeof(AuxWinRec))
         return;
     SetHandleSize((Handle)aux, ROMLIB_AUX_WINDOW_SIZE);

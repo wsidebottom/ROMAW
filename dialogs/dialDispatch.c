@@ -54,8 +54,14 @@ P2(PUBLIC pascal trap, OSErr, SetDialogDefaultItem, DialogPtr, dialog, int16, ne
 
 static ROMlib_window_metadata* dialog_options(DialogPtr dialog)
 {
-    ROMlib_window_metadata* metadata = dialog ? ROMlib_window_get_metadata(dialog) : NULL;
-    return metadata && (WINDOW_KIND(dialog) == dialogKind || WINDOW_KIND(dialog) < 0) ? metadata : NULL;
+    if (!ROMlib_valid_window(dialog) || (WINDOW_KIND(dialog) != dialogKind && WINDOW_KIND(dialog) >= 0))
+        return NULL;
+    ROMlib_window_metadata* metadata = ROMlib_window_get_metadata(dialog);
+    if (!metadata) {
+        ROMlib_window_extend_auxiliary_record(dialog);
+        metadata = ROMlib_window_get_metadata(dialog);
+    }
+    return metadata;
 }
 
 P2(PUBLIC pascal trap, OSErr, SetDialogCancelItem, DialogPtr, dialog, int16, new_item)
