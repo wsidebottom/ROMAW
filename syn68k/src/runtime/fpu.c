@@ -992,7 +992,7 @@ static void state_frame(FPUContext* context)
                 stages &= ~2u;
                 cpu_state.fpu.frame[0x48] &= ~2u;
                 pending = unsupported ? 55
-                          : (stages && !valid_arithmetic && !move_out)
+                          : (stages && !valid_arithmetic && !move_out && !software_completed)
                               ? 11
                               : fpu_exception_vector(cpu_state.fpu.fpsr & (cpu_state.fpu.fpcr | nonmaskable));
                 cpu_state.fpu.frame_size = stages ? size : 0;

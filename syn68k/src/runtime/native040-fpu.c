@@ -182,7 +182,7 @@ static void restore_writeback(Syn68kNative040Restore* packet)
             writeback = fpu_frame_writeback(image, operation, native_fpu->precision);
             writeback_reg = command3 >> 7 & 7;
             stages &= ~2u;
-            if ((stages & 4) && software && !unsupported)
+            if ((stages & 4) && software && !unsupported && !software_completed)
                 pending = 11;
         }
     }

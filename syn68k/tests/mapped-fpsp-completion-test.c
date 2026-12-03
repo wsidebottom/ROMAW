@@ -34,8 +34,8 @@ static void completion_case(unsigned config, unsigned page, unsigned busy, unsig
     ram[base + size - 27] = flags_kind & 2 ? 0x80 : 0; /* Optionally X. */
     put32(base + size - 12, 0x7fff0000);
     put32(base + size - 8, 0xc0000000);
-    cpu_state.fpu.fpcr = precision * 0x40 + rounding * 0x10 + (mask & 1 ? 0x4000 : 0);
-    cpu_state.fpu.fpsr = 0x08000088 | (mask & 2 ? 0x4000 : 0);
+    cpu_state.fpu.fpcr = precision * 0x40 + rounding * 0x10 + ((mask & 1) || mask == 4 ? 0x4000 : 0);
+    cpu_state.fpu.fpsr = 0x08000088 | ((mask & 2) || mask == 4 ? 0x4000 : 0);
     if (busy == 2) {
         put32(base + 0x18, 0x3fff0000);
         put32(base + 0x1c, 0x80000000); /* Older E3 value = 1. */
@@ -75,7 +75,12 @@ static void completion_case(unsigned config, unsigned page, unsigned busy, unsig
     assert(!memcmp(before.regs, cpu_state.fpu.regs, sizeof before.regs));
     assert(before.fpcr == cpu_state.fpu.fpcr && before.fpsr == cpu_state.fpu.fpsr &&
            before.fpiar == cpu_state.fpu.fpiar && !cpu_state.fpu.null_state);
-    unsigned expected_vector = busy == 2 ? mask == 3 ? 53 : 11 : flags_kind == 3 ? mask == 3 ? 54 : 0 : 11;
+    unsigned expected_vector = busy == 2 && mask == 3 ? 53
+                               : flags_kind != 3       ? 11
+                               : mask >= 3             ? 54
+                                                       : 0;
+    if (busy == 2 && mask != 3 && expected_vector)
+        assert((cpu_state.fpu.frame[0x48] & 6) == 4);
     if (cpu_state.fpu.pending_vector != expected_vector || cpu_state.fpu.frame_size != (expected_vector ? size : 0)) {
         fprintf(stderr, "FPSP completion config=%u page=%u busy=%u post=%u precision=%u rounding=%u mask=%u "
                         "command=%u flags=%u old=%u frame=%u pending=%u\n",
@@ -113,7 +118,7 @@ int main(int argc, char** argv)
                 for (unsigned post = 0; post < 2; ++post)
                     for (unsigned precision = 0; precision < 3; ++precision)
                         for (unsigned rounding = 0; rounding < 4; ++rounding)
-                            for (unsigned mask = 0; mask < 4; ++mask)
+                            for (unsigned mask = 0; mask < 5; ++mask)
                                 for (unsigned command = 0; command < 3; ++command)
                                     for (unsigned flags = 0; flags < 4; ++flags)
                                         for (unsigned oldstate = 0; oldstate < 3; ++oldstate) {
