@@ -647,15 +647,30 @@ static void compound_locked_push(unsigned mode, unsigned trace, unsigned prefix,
     if (tail)
         assert(run.step.store_tail_address == 0x9070 && run.step.store_tail == 0xdeadbeef &&
                run.step.store_tail_fc == 5 && get(0x9070, 4) == 0x55667788);
-    Syn68kIntegerStep invalid = run.step;
-    invalid.access.cache.cycle.locked = 0;
-    invalid.access.cache.cycle.traffic = CACHE040_NORMAL;
     CPUState before = cpu_state;
     unsigned old_reads = data_reads, old_writes = push_writes;
     Syn68kMappedDelivery delivery;
-    assert(syn68k_mapped_exception_enter(&cpu, &invalid, 0, &delivery));
-    assert(delivery.reason == SYN68K_DELIVERY_UNSUPPORTED && cpu.pc == next);
-    assert(!memcmp(&before, &cpu_state, sizeof before) && data_reads == old_reads && push_writes == old_writes);
+    for (unsigned malformed = 0; malformed < 4; ++malformed) {
+        Syn68kIntegerStep invalid = run.step;
+        switch (malformed) {
+        case 0:
+            invalid.access.cache.cycle.locked = 0;
+            invalid.access.cache.cycle.traffic = CACHE040_NORMAL;
+            break;
+        case 1:
+            invalid.access.writing = 0;
+            break;
+        case 2:
+            ++invalid.access.logical;
+            break;
+        case 3:
+            invalid.access.cache.push_word ^= 1;
+            break;
+        }
+        assert(syn68k_mapped_exception_enter(&cpu, &invalid, 0, &delivery));
+        assert(delivery.reason == SYN68K_DELIVERY_UNSUPPORTED && cpu.pc == next);
+        assert(!memcmp(&before, &cpu_state, sizeof before) && data_reads == old_reads && push_writes == old_writes);
+    }
 
     unsigned char push_data[16];
     memcpy(push_data, run.step.access.cache.push_data, sizeof push_data);
