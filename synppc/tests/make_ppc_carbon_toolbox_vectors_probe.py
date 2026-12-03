@@ -2293,6 +2293,18 @@ def file_spec_operations(probe):
     p.expect(type_code, "FSpCreate writes the requested Finder type")
     p.emit(0x807E0000 | (info_offset + 4))
     p.expect(creator, "FSpCreate writes the requested Finder creator")
+
+    accepted_types = probe.far_raw(struct.pack(">II", type_code, 0))
+    open_method = probe.far_raw(bytes.fromhex("ffffbeef"))
+    translation = probe.far_raw(bytes([0xa5]) * 52)
+    call("CanDocBeOpened", [original, 0, creator, accepted_types, 1, open_method, translation])
+    probe.arguments([open_method], 0)
+    p.emit(0x80630000)
+    p.expect(0x0001BEEF, "a matching document opens natively without overwriting the method guard")
+    for offset, expected in ((0, 0x626C746E), (8, type_code), (24, creator), (48, 0xA5A5A5A5)):
+        probe.arguments([translation], 0)
+        p.emit(0x80630000 | offset)
+        p.expect(expected, "native document opening writes the built-in translation record")
     p.emit(
         0x387E0000 | (base + 6),
         0x907E0000 | (catalog + 0x12),
@@ -17142,6 +17154,7 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
                              "RedrawCachedMenuPixels", "SetMenuItemData"))
         native_names.update(("CurResFile", "InsertOverrideFile", "InsertSystemOverrideFile"))
         native_names.update(("NSLNewThread", "NSLDisposeThread"))
+        native_names.add("CanDocBeOpened")
         geometry = (ROOT / "carbonlib/src/geometry.h").read_text()
         native_names.update(re.findall(r"^static int carbon_([A-Z]\w*)\(", geometry, re.M))
         native_names.update(

@@ -642,6 +642,60 @@ static int carbon_TransliterateText(ROMlib_carbon_ppc_frame* call)
 #include "url_access.h"
 #include "upp_entries.h"
 #include "color_pictures.h"
+static int carbon_CanDocBeOpened(ROMlib_carbon_ppc_frame* call)
+{
+    const uint32_t* args = call->words;
+    const FSSpec* document = args[0] ? ROMlib_carbon_try_guest_memory(args[0], sizeof *document, false) : NULL;
+    FInfo info;
+    void* method_output = NULL;
+    void* spec_output = NULL;
+    uint16_t method = 0;
+    bool classified = false;
+    if (document && args[3] && (uint8_t)args[4]) {
+        FSSpec file = *document;
+        method_output = args[5] ? ROMlib_carbon_try_guest_memory(args[5], sizeof method, true) : NULL;
+        spec_output = args[6] ? ROMlib_carbon_try_guest_memory(args[6], 12 * sizeof(uint32_t), true) : NULL;
+        if (method_output && spec_output && !C_FSpGetFInfo(&file, &info)) {
+            const uint32_t type = CL(info.fdType);
+            for (unsigned index = 0; index < 64 && args[3] <= UINT32_MAX - index * 4; ++index) {
+                uint32_t allowed;
+                if (!cfp_get(args[3] + index * 4, &allowed))
+                    break;
+                if (!allowed) {
+                    classified = true;
+                    break;
+                }
+                if (allowed == type) {
+                    method = 1; /* domNative */
+                    classified = true;
+                    break;
+                }
+                if (allowed == TICK("****"))
+                    method = 3; /* domWildcard */
+                if (index == 63)
+                    classified = true;
+            }
+        }
+    }
+
+    /* The saved manager can consult installed translation components. */
+    if (method != 1) {
+        ROMlib_carbon_reference reference;
+        if (ROMlib_carbon_load_reference("Translation", "CanDocBeOpened", &reference))
+            return ROMlib_carbon_invoke_frame(reference.function, call);
+        if (!classified)
+            return 0;
+    }
+
+    const uint32_t built_in[] = {CL(TICK("bltn")), 0, info.fdType, 0, 0, info.fdType,
+                                 info.fdCreator, info.fdType, 0, CL(2), 0, 0};
+    const uint16_t method_be = CW(method);
+    memcpy(spec_output, built_in, sizeof built_in);
+    memcpy(method_output, &method_be, sizeof method_be);
+    call->words[0] = method ? noErr : (uint32_t)-3032; /* noPrefAppErr */
+    return 1;
+}
+
 #include "color_profiles.h"
 #include "color_worlds.h"
 #include "color_profile_search.h"
@@ -3297,6 +3351,7 @@ static const ROMlib_carbon_export exports[] = {
      ROMLIB_CARBON_PPC_ONLY},
     {"NavDisposeReply", carbon_NavDisposeReply, ROMLIB_CARBON_PPC_FRAME, 0xb83, "NavigationLib.CL",
      ROMLIB_CARBON_PPC_ONLY},
+    {"CanDocBeOpened", carbon_CanDocBeOpened, ROMLIB_CARBON_PPC_FRAME, 0x9c7, "Translation", ROMLIB_CARBON_PPC_ONLY},
     {"URLGetURLAccessVersion", carbon_URLGetURLAccessVersion, ROMLIB_CARBON_PPC_FRAME, 0x9ee, "URLAccessLib",
      ROMLIB_CARBON_PPC_ONLY},
     {"URLUpload", carbon_URLUpload, ROMLIB_CARBON_PPC_FRAME, 0x9f6, "URLAccessLib", ROMLIB_CARBON_PPC_ONLY},
