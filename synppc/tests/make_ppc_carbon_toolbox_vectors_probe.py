@@ -4087,6 +4087,24 @@ def network_location_operations(probe):
     p.emit(0x88630000, 0x88840000, 0x7C632378)
     p.expect(0, "an absent NSLE code clears both strings")
 
+    copied_table = probe.far_raw(bytes(4))
+    call("GetNSLErrorStringsResHandle", [spec, 128, copied_table])
+    probe.arguments([probe.slot(copied_table[1])], 0)
+    p.nonzero("the NSLE table copy survives closing its resource map")
+    probe.arguments([probe.slot(copied_table[1])], 0)
+    p.emit(0x80630000, 0xA0630000)
+    p.expect(2, "the copied NSLE handle retains the entry count")
+    probe.arguments([-4172, probe.slot(copied_table[1]), description, solution], 0)
+    p.call("GetNSLErrorStringsFromHandle", library="NSLPPCLib")
+    p.expect(0, "the NSL companion parses the detached error table")
+    probe.arguments([description, solution], 0)
+    p.emit(0x80630000)
+    p.expect(0x42616420, "the detached NSLE handle supplies the description")
+    probe.arguments([solution], 0)
+    p.emit(0x80630000)
+    p.expect(0x54727920, "the detached NSLE handle supplies the solution")
+    probe.call("DisposeHandle", [probe.slot(copied_table[1])])
+
 
 def classic_utility_operations(probe):
     p = probe.p
@@ -17551,7 +17569,13 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
             native_names=native_names,
             support_names=TEXTENSION_SUPPORT if file_entries else (),
             sections=("Script Manager type selection", "QuickDraw ports and Textension objects") if text_only else (),
-            companion_imports=nqd_imports,
+            companion_imports=nqd_imports
+            + (
+                ("NSLPPCLib", "GetNSLErrorStringsResHandle", 2),
+                ("NSLPPCLib", "GetNSLErrorStringsFromHandle", 2),
+            )
+            if nqd_imports
+            else (),
         )
     if not math_only:
         probe.p.imports.append(("NQD", "RSect", 2))

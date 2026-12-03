@@ -521,45 +521,104 @@ static OSErr nsl_error_strings(Handle resource, uint32 error, char* description,
     return noErr;
 }
 
-static int carbon_NSLGetErrorStringsFromResource(ROMlib_carbon_ppc_frame* call)
+static int nsl_write_error_strings(ROMlib_carbon_ppc_frame* call, uint32_t description_address,
+                                   uint32_t solution_address, const char* description, const char* solution,
+                                   OSErr status)
 {
-    const FSSpec* input = call->words[1] ? ROMlib_carbon_try_guest_memory(call->words[1], sizeof(FSSpec), 0) : NULL;
-    if (!input || !call->words[3] || !call->words[4])
-        return nsl_result(call, nsl_bad_parameter);
-    FSSpec spec = *input;
-    const INTEGER original_map = C_CurResFile();
-    const BOOLEAN original_loading = ResLoad;
-    BOOLEAN in_chain;
-    INTEGER opened;
-    const bool borrowed = ROMlib_resource_file_already_open(&spec, &in_chain, &opened) && in_chain;
-    if (borrowed)
-        opened = CW(opened);
-    else
-        opened = C_FSpOpenResFile(&spec, fsRdPerm);
-    if (opened == -1)
-        return nsl_result(call, C_ResError());
-
-    char description[256] = "", solution[256] = "";
-    C_UseResFile(opened);
-    OSErr status = C_ResError();
-    if (!status) {
-        C_SetResLoad(TRUE);
-        Handle resource = C_Get1Resource(TICK("NSLE"), (INTEGER)call->words[2]);
-        status = nsl_error_strings(resource, call->words[0], description, solution);
-    }
-    if (!borrowed)
-        C_CloseResFile(opened);
-    C_UseResFile(original_map);
-    C_SetResLoad(original_loading);
-
     const size_t description_size = strlen(description) + 1, solution_size = strlen(solution) + 1;
-    void* description_output = ROMlib_carbon_try_guest_memory(call->words[3], description_size, 1);
-    void* solution_output = ROMlib_carbon_try_guest_memory(call->words[4], solution_size, 1);
+    void* description_output = description_address ?
+        ROMlib_carbon_try_guest_memory(description_address, description_size, true) : NULL;
+    void* solution_output = solution_address ?
+        ROMlib_carbon_try_guest_memory(solution_address, solution_size, true) : NULL;
     if (!description_output || !solution_output)
         return nsl_result(call, nsl_bad_parameter);
     memcpy(description_output, description, description_size);
     memcpy(solution_output, solution, solution_size);
     return nsl_result(call, status);
+}
+
+static int carbon_GetNSLErrorStringsFromHandle(ROMlib_carbon_ppc_frame* call)
+{
+    if (!call->words[2] || !call->words[3])
+        return nsl_result(call, nsl_bad_parameter);
+    const uint32_t address = call->words[1];
+    Handle resource = address ? ROMlib_carbon_try_guest_memory(address, sizeof(*resource), false) : NULL;
+    char description[256] = {0}, solution[256] = {0};
+    const OSErr status = nsl_error_strings(resource, call->words[0], description, solution);
+    return nsl_write_error_strings(call, call->words[2], call->words[3], description, solution, status);
+}
+
+typedef struct {
+    INTEGER original, opened;
+    BOOLEAN res_load;
+    bool borrowed;
+} nsl_error_resource_map;
+
+static OSErr nsl_open_error_resource_map(FSSpec spec, nsl_error_resource_map* map)
+{
+    map->original = C_CurResFile();
+    map->res_load = ResLoad;
+    BOOLEAN in_chain;
+    map->borrowed = ROMlib_resource_file_already_open(&spec, &in_chain, &map->opened) && in_chain;
+    map->opened = map->borrowed ? CW(map->opened) : C_FSpOpenResFile(&spec, fsRdPerm);
+    if (map->opened == -1)
+        return C_ResError();
+    C_UseResFile(map->opened);
+    const OSErr status = C_ResError();
+    C_SetResLoad(TRUE);
+    return status;
+}
+
+static void nsl_close_error_resource_map(const nsl_error_resource_map* map)
+{
+    if (map->opened != -1 && !map->borrowed)
+        C_CloseResFile(map->opened);
+    C_UseResFile(map->original);
+    C_SetResLoad(map->res_load);
+}
+
+static int carbon_GetNSLErrorStringsResHandle(ROMlib_carbon_ppc_frame* call)
+{
+    const uint32_t output = call->words[2];
+    const FSSpec* spec = call->words[0] ?
+        ROMlib_carbon_try_guest_memory(call->words[0], sizeof(FSSpec), false) : NULL;
+    if (!spec || !output || !ROMlib_carbon_try_guest_memory(output, sizeof(uint32_t), true))
+        return nsl_result(call, nsl_bad_parameter);
+
+    nsl_error_resource_map map;
+    OSErr status = nsl_open_error_resource_map(*spec, &map);
+    Handle copy = NULL;
+    if (!status) {
+        copy = C_Get1Resource(TICK("NSLE"), (INTEGER)call->words[1]);
+        if (copy)
+            status = HandToHand(&copy);
+    }
+    nsl_close_error_resource_map(&map);
+    if (!cfp_write(output, !status && copy ? US_TO_SYN68K(copy) : 0)) {
+        if (!status && copy)
+            DisposHandle(copy);
+        return 0;
+    }
+    return nsl_result(call, status);
+}
+
+static int carbon_NSLGetErrorStringsFromResource(ROMlib_carbon_ppc_frame* call)
+{
+    const FSSpec* input = call->words[1] ? ROMlib_carbon_try_guest_memory(call->words[1], sizeof(FSSpec), 0) : NULL;
+    if (!input || !call->words[3] || !call->words[4])
+        return nsl_result(call, nsl_bad_parameter);
+
+    nsl_error_resource_map map;
+    OSErr status = nsl_open_error_resource_map(*input, &map);
+    if (map.opened == -1)
+        return nsl_result(call, status);
+    char description[256] = "", solution[256] = "";
+    if (!status) {
+        Handle resource = C_Get1Resource(TICK("NSLE"), (INTEGER)call->words[2]);
+        status = nsl_error_strings(resource, call->words[0], description, solution);
+    }
+    nsl_close_error_resource_map(&map);
+    return nsl_write_error_strings(call, call->words[3], call->words[4], description, solution, status);
 }
 
 static int nsl_next_result(ROMlib_carbon_ppc_frame* call, bool neighborhood)
