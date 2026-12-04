@@ -5208,7 +5208,7 @@ static void rte_header_only(void)
                     assert(run.step.vector == 2 && run.step.exception_pc == 0x10000 &&
                            run.step.access.request == frame + offsets[at] && EM_A7 == frame && status() == 0x2000 &&
                            !cpu.movem_pending);
-                    if (offsets[at] == 8) {
+                    if (offsets[at] == 8 || offsets[at] == 12) {
                         assert(run.reason == SYN68K_MAPPED_HALTED && cpu.halted == SYN68K_HALT_DOUBLE_FAULT &&
                                run.step.rte_internal_fault && !run.step.restartable_read);
                         unsigned before_reads = reads, before_writes = writes;
@@ -5265,11 +5265,19 @@ static void guest_rte_header_restarts(void)
                         Syn68kMappedRun run;
                         Syn68kMappedDelivery delivery;
                         assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
-                        assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.step.vector == 2 &&
-                               run.step.restartable_read && EM_A7 == frame && status() == (0x2000 | ccr));
+                        assert(run.step.vector == 2 && EM_A7 == frame && status() == (0x2000 | ccr));
                         assert(run.step.access.request == fault && run.step.access.size == sizes[at] &&
                                run.step.access.fc == 5 && !run.step.access.writing && !run.step.access.completed);
                         assert(!memcmp(&expected, &cpu_state.fpu, sizeof expected));
+                        if (offsets[at] == 12 && physical_fault) {
+                            assert(run.reason == SYN68K_MAPPED_HALTED && cpu.halted == SYN68K_HALT_DOUBLE_FAULT &&
+                                   run.step.rte_internal_fault && !run.step.restartable_read);
+                            assert(!run.completed && cpu.pc == 0x10000 && run.step.access.bus_error);
+                            fail_physical = UINT32_MAX;
+                            ++cases;
+                            continue;
+                        }
+                        assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.step.restartable_read);
                         fail_physical = UINT32_MAX;
                         assert(syn68k_mapped_exception_enter(&cpu, &run.step, 0, &delivery));
                         assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && EM_A7 == frame - 60);

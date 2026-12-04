@@ -54,6 +54,15 @@ static int abort_internal_push(void* opaque, uint32_t address, const unsigned ch
     return operand_write(opaque, address, bytes, size, attributes, fc);
 }
 
+static void dirty_descriptor(unsigned pte)
+{
+    uint32_t address = pte & ~15u;
+    Syn68kCache040Line* line = &rte_cache.lines[0][(address >> 4) & 63][0];
+    *line = (Syn68kCache040Line){.address = address, .valid = 1, .dirty = 15};
+    memcpy(line->bytes, ram + address, sizeof line->bytes);
+    line->bytes[(pte & 15) + 3] &= ~0x18u; /* Locked U update pushes this dirty line. */
+}
+
 static int invalidate_after_ssw(void* opaque, uint32_t address, unsigned char* bytes, unsigned size,
                                 uint32_t attributes, unsigned fc)
 {
@@ -62,13 +71,8 @@ static int invalidate_after_ssw(void* opaque, uint32_t address, unsigned char* b
         assert(size == 2 && fc == restore_fc);
         if (fault_source == RTE_PAGE)
             put32(invalidate_pte, 0);
-        else if (fault_source >= RTE_PUSH_FIRST) {
-            uint32_t line_address = invalidate_pte & ~15u;
-            Syn68kCache040Line* line = &rte_cache.lines[0][(line_address >> 4) & 63][0];
-            *line = (Syn68kCache040Line){.address = line_address, .valid = 1, .dirty = 15};
-            memcpy(line->bytes, ram + line_address, sizeof line->bytes);
-            line->bytes[(invalidate_pte & 15) + 3] &= ~0x18u; /* Locked U update pushes this dirty line. */
-        }
+        else if (fault_source >= RTE_PUSH_FIRST)
+            dirty_descriptor(invalidate_pte);
         syn68k_mmu040_flush(&mmu, 0, invalidate_page, restore_fc == 5, 1);
         invalidate_ssw = UINT32_MAX;
     }
@@ -154,7 +158,7 @@ static unsigned header_faults(void)
 {
     const struct {
         unsigned offset, size, partial, internal;
-    } fields[] = {{0, 2, 0, 0}, {2, 4, 0, 0}, {6, 2, 0, 0}, {12, 2, 0, 0}, {2, 4, 2, 0}, {8, 4, 0, 1}, {8, 4, 2, 1}};
+    } fields[] = {{0, 2, 0, 0}, {2, 4, 0, 0}, {6, 2, 0, 0}, {12, 2, 0, 1}, {2, 4, 2, 0}, {8, 4, 0, 1}, {8, 4, 2, 1}};
 
     unsigned passed = 0;
     for (unsigned config = 0; config < 4; ++config)
@@ -172,6 +176,7 @@ static unsigned header_faults(void)
                             memory.tables.read32 = table_read;
                             memory.write = operand_write;
                             syn68k_fpu_reset();
+                            int continuation_ea = fields[field].offset == 8;
                             int bus = fault_source == RTE_OPERAND_BUS;
                             int descriptor_abort = fault_source == RTE_DESCRIPTOR_BUS;
                             int push = fault_source >= RTE_PUSH_FIRST;
@@ -189,14 +194,14 @@ static unsigned header_faults(void)
                             put32(pte(0x10000), 0xc001);
                             put32(pte(0x20000), 0x10019 | (push ? 0x40u : 0));
                             put32(pte(boundary),
-                                  bus || descriptor_abort || fields[field].internal ? 0x14019 | (push ? 0x40u : 0) : 0);
+                                  fault_source != RTE_PAGE || continuation_ea ? 0x14019 | (push ? 0x40u : 0) : 0);
                             unsigned fault_pte = pte(boundary), watch = physical(next);
                             code_word(next, (ccr + 1) & 31);
                             put32(physical(next + 2), 0x10080);
                             code_word(next + 6, 0x7008);
                             put32(physical(next + 8), 0x12345678);
-                            code_word(next + 12, fields[field].internal ? 0x1000 : 0);
-                            if (fields[field].internal && !bus) {
+                            code_word(next + 12, continuation_ea ? 0x1000 : 0);
+                            if (continuation_ea && !bus) {
                                 invalidate_ssw = physical(next + 12);
                                 invalidate_pte = fault_pte;
                                 invalidate_page = boundary;
@@ -204,9 +209,13 @@ static unsigned header_faults(void)
                                 if (fault_source == RTE_DESCRIPTOR_BUS)
                                     memory.tables.read32 = abort_internal_descriptor;
                             }
-                            if (descriptor_abort && !fields[field].internal) {
+                            if (descriptor_abort && !continuation_ea) {
                                 invalidate_pte = fault_pte;
                                 memory.tables.read32 = abort_internal_descriptor;
+                            }
+                            if (push && !continuation_ea) {
+                                invalidate_pte = fault_pte;
+                                dirty_descriptor(fault_pte);
                             }
                             unsigned char original[14];
                             for (unsigned i = 0; i < 14; ++i)
@@ -242,6 +251,12 @@ static unsigned header_faults(void)
                             assert(invalidate_ssw == UINT32_MAX);
                             memory.read = operand_read;
                             if (fields[field].internal && fault_source != RTE_PAGE) {
+                                if (run.reason != SYN68K_MAPPED_HALTED)
+                                    fprintf(stderr, "RTE config=%u page=%u master=%u offset=%u fault=%u ccr=%u "
+                                                    "reason=%u vector=%u mmu=%u bus=%u request=%08x expected=%08x\n",
+                                            config, page, master, fields[field].offset, fault_source, ccr, run.reason,
+                                            run.step.vector, run.step.access.translation.fault, run.step.access.bus_error,
+                                            run.step.access.request, next + fields[field].offset);
                                 assert(run.reason == SYN68K_MAPPED_HALTED && cpu.halted == SYN68K_HALT_DOUBLE_FAULT &&
                                        run.step.rte_internal_fault && !run.step.restartable_read && !run.completed);
                                 assert(EM_A7 == next && status() == prefix_sr && cpu_state.isp == first + 8);

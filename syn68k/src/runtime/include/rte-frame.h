@@ -47,8 +47,9 @@ static Syn68kRTEFrameResult rte_frame_execute(CPUState* cpu, RTEBus* bus, uint32
             return (Syn68kRTEFrameResult){.pc = pc, .vector = 14};
 
         if (format == 7) {
+            /* The SSW belongs to the internal state of a validated frame. */
             if (!rte_frame_read(bus, cpu, cpu->regs[15].ul.n + 12, 2, &continuation))
-                return (Syn68kRTEFrameResult){.pc = pc, .backing_fault = 1};
+                return (Syn68kRTEFrameResult){.pc = pc, .backing_fault = 1, .restoring = 1};
             unsigned pending = continuation & 0xf000;
             if (pending == 0x1000 || pending == 0x2000 || pending == 0x4000 || pending == 0x8000)
                 if (!rte_frame_read(bus, cpu, cpu->regs[15].ul.n + 8, 4, &frame_ea))
