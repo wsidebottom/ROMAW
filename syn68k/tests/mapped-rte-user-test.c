@@ -30,13 +30,45 @@ int __wrap_syn68k_integer_step_decoded(uint32 pc, unsigned op, Syn68kMMU040Memor
 
 static uint32_t invalidate_ssw = UINT32_MAX, invalidate_pte, invalidate_page;
 
+enum RTEFaultSource { RTE_PAGE, RTE_OPERAND_BUS, RTE_DESCRIPTOR_BUS, RTE_PUSH_FIRST, RTE_PUSH_LAST, RTE_FAULT_COUNT };
+
+static unsigned fault_source, push_beats;
+static Syn68kCache040 rte_cache;
+static Syn68kMMU040Cache rte_cache_binding = {.state = &rte_cache, .cacr = &cpu_state.cacr};
+
+static int abort_internal_descriptor(void* opaque, uint32_t address, uint32_t* value)
+{
+    if (invalidate_ssw == UINT32_MAX && address == invalidate_pte)
+        return -1;
+    return table_read(opaque, address, value);
+}
+
+static int abort_internal_push(void* opaque, uint32_t address, const unsigned char* bytes, unsigned size,
+                               uint32_t attributes, unsigned fc)
+{
+    if (fc == 0) {
+        assert(size == 4 && address == (invalidate_pte & ~15u) + push_beats * 4);
+        if (push_beats++ == (fault_source == RTE_PUSH_LAST ? 3u : 0u))
+            return 0;
+    }
+    return operand_write(opaque, address, bytes, size, attributes, fc);
+}
+
 static int invalidate_after_ssw(void* opaque, uint32_t address, unsigned char* bytes, unsigned size,
                                 uint32_t attributes, unsigned fc)
 {
     int ok = operand_read(opaque, address, bytes, size, attributes, fc);
     if (ok && address == invalidate_ssw) {
         assert(size == 2 && fc == 1);
-        put32(invalidate_pte, 0);
+        if (fault_source == RTE_PAGE)
+            put32(invalidate_pte, 0);
+        else if (fault_source >= RTE_PUSH_FIRST) {
+            uint32_t line_address = invalidate_pte & ~15u;
+            Syn68kCache040Line* line = &rte_cache.lines[0][(line_address >> 4) & 63][0];
+            *line = (Syn68kCache040Line){.address = line_address, .valid = 1, .dirty = 15};
+            memcpy(line->bytes, ram + line_address, sizeof line->bytes);
+            line->bytes[(invalidate_pte & 15) + 3] &= ~0x18u; /* Locked U update pushes this dirty line. */
+        }
         syn68k_mmu040_flush(&mmu, 0, invalidate_page, 0, 1);
         invalidate_ssw = UINT32_MAX;
     }
@@ -54,20 +86,32 @@ static unsigned header_faults(void)
         for (unsigned page = 0; page < 2; ++page)
             for (unsigned master = 0; master < 2; ++master)
                 for (unsigned field = 0; field < sizeof fields / sizeof *fields; ++field)
-                    for (unsigned bus = 0; bus < 2; ++bus)
+                    for (fault_source = RTE_PAGE; fault_source < (fields[field].internal ? RTE_FAULT_COUNT : 2u);
+                         ++fault_source)
                         for (unsigned ccr = 0; ccr < 32; ++ccr) {
                             memory.native = NULL;
                             memory.cache = NULL;
                             memory.aligned_transfers = 1;
                             fixture(page, 1);
+                            memory.tables.read32 = table_read;
+                            memory.write = operand_write;
                             syn68k_fpu_reset();
+                            int bus = fault_source == RTE_OPERAND_BUS;
+                            int push = fault_source >= RTE_PUSH_FIRST;
+                            if (push) {
+                                memset(&rte_cache, 0, sizeof rte_cache);
+                                cpu_state.cacr = 0x80000000;
+                                memory.cache = &rte_cache_binding;
+                                memory.write = abort_internal_push;
+                                push_beats = 0;
+                            }
                             unsigned boundary = 0x20000 + page_size,
                                      next = boundary - fields[field].offset - fields[field].partial;
                             unsigned first = 0x20080, prefix_sr = ccr | (master ? 0x1000 : 0);
                             supervisor = 0;
                             put32(pte(0x10000), 0xc001);
-                            put32(pte(0x20000), 0x10019);
-                            put32(pte(boundary), bus || fields[field].internal ? 0x14019 : 0);
+                            put32(pte(0x20000), 0x10019 | (push ? 0x40u : 0));
+                            put32(pte(boundary), bus || fields[field].internal ? 0x14019 | (push ? 0x40u : 0) : 0);
                             unsigned fault_pte = pte(boundary), watch = physical(next);
                             code_word(next, (ccr + 1) & 31);
                             put32(physical(next + 2), 0x10080);
@@ -79,6 +123,8 @@ static unsigned header_faults(void)
                                 invalidate_pte = fault_pte;
                                 invalidate_page = boundary;
                                 memory.read = invalidate_after_ssw;
+                                if (fault_source == RTE_DESCRIPTOR_BUS)
+                                    memory.tables.read32 = abort_internal_descriptor;
                             }
                             unsigned char original[14];
                             for (unsigned i = 0; i < 14; ++i)
@@ -113,13 +159,20 @@ static unsigned header_faults(void)
                             assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
                             assert(invalidate_ssw == UINT32_MAX);
                             memory.read = operand_read;
-                            if (fields[field].internal && bus) {
+                            if (fields[field].internal && fault_source != RTE_PAGE) {
                                 assert(run.reason == SYN68K_MAPPED_HALTED && cpu.halted == SYN68K_HALT_DOUBLE_FAULT &&
                                        run.step.rte_internal_fault && !run.step.restartable_read && !run.completed);
                                 assert(EM_A7 == next && status() == prefix_sr && cpu_state.isp == first + 8);
                                 assert(run.step.access.request == next + fields[field].offset &&
                                        run.step.access.completed == fields[field].partial &&
                                        run.step.access.logical == boundary && run.step.access.fc == 1);
+                                if (!bus) {
+                                    assert(run.step.access.translation.fault == MMU040_PHYSICAL_ABORT &&
+                                           !run.step.cache_restart);
+                                    if (push)
+                                        assert(run.step.access.cache.fault == CACHE040_PUSH_FAULT &&
+                                               push_beats == (fault_source == RTE_PUSH_LAST ? 4u : 1u));
+                                }
                                 assert(!memcmp(&fpu, &cpu_state.fpu, sizeof fpu));
                                 unsigned previous_reads = reads;
                                 assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
@@ -343,6 +396,8 @@ static unsigned odd_traced_targets(void)
                             memory.native = NULL;
                             memory.cache = NULL;
                             fixture(page, 1);
+                            memory.tables.read32 = table_read;
+                            memory.write = operand_write;
                             memory.aligned_transfers = 1;
                             supervisor = 0;
                             put32(pte(0x10000), 0xc001);
@@ -419,6 +474,8 @@ static unsigned traced_movem_continuations(void)
                             memory.native = NULL;
                             memory.cache = NULL;
                             fixture(page, 1);
+                            memory.tables.read32 = table_read;
+                            memory.write = operand_write;
                             set_status(bank | (entry_trace << 14));
                             EM_A7 = frame;
                             cpu_state.isp = master ? 0x20100 : frame;

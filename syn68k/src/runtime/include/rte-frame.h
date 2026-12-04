@@ -83,7 +83,8 @@ static Syn68kRTEFrameResult rte_frame_execute(CPUState* cpu, RTEBus* bus, uint32
 static void rte_mark_read_fault(CPUState* cpu, Syn68kIntegerStep* step, int restoring)
 {
     const Syn68kMMU040Access* access = &step->access;
-    if (restoring && access->bus_error && access->translation.fault == MMU040_OK) {
+    if (restoring && (access->translation.fault == MMU040_PHYSICAL_ABORT ||
+                      (access->translation.fault == MMU040_OK && access->bus_error))) {
         step->rte_internal_fault = 1;
         return;
     }
