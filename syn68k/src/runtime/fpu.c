@@ -39,12 +39,6 @@
 #define FP_I 0x02000000u
 #define FP_NAN 0x01000000u
 #define FP_BSUN 0x8000u
-#define FP_SNAN 0x4000u
-#define FP_OPERR 0x2000u
-#define FP_OVFL 0x1000u
-#define FP_UNFL 0x0800u
-#define FP_DZ 0x0400u
-#define FP_INEX2 0x0200u
 
 typedef struct {
     uint32 start, pc, fault_address;
@@ -264,26 +258,8 @@ static void condition_codes(floatx80 value)
 
 static void exceptions(FPUContext* context)
 {
-    unsigned flags = float_exception_flags, status = context->extra_status, accrued = 0;
-    if (flags & float_flag_invalid) {
-        status |= context->signaling ? FP_SNAN : FP_OPERR;
-        accrued |= 0x80;
-    }
-    if (flags & float_flag_divbyzero)
-        status |= FP_DZ, accrued |= 0x10;
-    if (flags & float_flag_overflow)
-        status |= FP_OVFL, accrued |= 0x40;
-    if (flags & float_flag_underflow) {
-        status |= FP_UNFL;
-        if (flags & float_flag_inexact)
-            accrued |= 0x20;
-    }
-    if (flags & float_flag_inexact)
-        status |= FP_INEX2, accrued |= 0x08;
-    if (status & FP_OVFL)
-        accrued |= 0x48;
-    if ((status & (FP_UNFL | FP_INEX2)) == (FP_UNFL | FP_INEX2))
-        accrued |= 0x20;
+    unsigned accrued = 0;
+    unsigned status = fpu_arithmetic_status(float_exception_flags, context->extra_status, context->signaling, &accrued);
     cpu_state.fpu.fpsr = (cpu_state.fpu.fpsr & ~0xff00u) | status | accrued;
     unsigned enabled =
         status & (cpu_state.fpu.fpcr | context->extra_enables | (context->defer_exception ? FP_OVFL | FP_UNFL : 0));
@@ -385,23 +361,9 @@ static void unimplemented_instruction(FPUContext* context, unsigned extension, f
 static void writeback_frame(FPUContext* context, unsigned command, floatx80 source, floatx80 destination,
                             FPUdivision division)
 {
-    memset(cpu_state.fpu.frame, 0, sizeof cpu_state.fpu.frame);
     cpu_state.fpu.frame_size = 100;
-    frame_value(0, 4, 0x41600000);
-    frame_value(0x28, 4, context->start);
-    unsigned command3 = fpu_encode_writeback_command(command);
-    frame_value(0x34, 2, command3);
-    frame_value(0x3c, 1, (context->source_tag ? context->source_tag : fpu_operand_tag(source)) | division.grs);
-    frame_value(0x3d, 1, division.sticky << 7);
-    frame_value(0x40, 2, command);
-    frame_value(0x44, 1, fpu_operand_tag(destination));
-    if (context->restoring && context->restored_target_exponent < 0)
-        frame_value(0x44, 1, 0x10);
-    frame_value(0x45, 1, division.exponent15 << 4);
-    frame_value(0x48, 1, 2); /* E3 writeback exception. */
-    frame_extended(0x18, division.writeback);
-    frame_extended(0x4c, destination);
-    frame_extended(0x58, source);
+    fpu_e3_frame(cpu_state.fpu.frame, sizeof cpu_state.fpu.frame, context->start, command, source, context->source_tag,
+                 destination, context->restoring && context->restored_target_exponent < 0, division);
 }
 
 static void destination_exception_frame(FPUContext* context)
@@ -712,12 +674,11 @@ completed:
     exceptions(context);
     if (context->deferred_vector) {
         if ((base == 4 || base == 0x20 || base == 0x22 || base == 0x23 || base == 0x28) &&
-            (context->deferred_vector == 49 || context->deferred_vector == 51 || context->deferred_vector == 53))
+            fpu_rounding_exception(context->deferred_vector))
             writeback_frame(context, operation == 4 ? (extension & ~127u) | 5 : extension, source, target, division);
         else {
             operand_frame(context, operation == 4 ? (extension & ~127u) | 5 : extension, source);
-            if (division.finite &&
-                (context->deferred_vector == 49 || context->deferred_vector == 51 || context->deferred_vector == 53))
+            if (division.finite && fpu_rounding_exception(context->deferred_vector))
                 frame_extended(28, division.writeback);
         }
         cpu_state.fpu.pending_vector = context->deferred_vector;

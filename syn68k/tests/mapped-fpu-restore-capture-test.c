@@ -471,7 +471,6 @@ static void arithmetic_replay_operations(void)
             int negative_sqrt =
                 variant == 15 && (operations[i] == 4 || operations[i] == 5 || (operations[i] & ~4u) == 0x41);
             int divide = operations[i] == 0x20 || operations[i] == 0x24 || (operations[i] & ~4u) == 0x60;
-            int exceptional = variant == 4 && divide_inexact; /* Fresh E3 writeback still uses the checked exit. */
             unsigned pending = negative_sqrt ? 52 : variant == 13 ? 54 : variant == 14 && divide ? 50 : 0;
             Syn68kFPUState expected;
             for (unsigned config = 0; config < 2; ++config) {
@@ -523,14 +522,12 @@ static void arithmetic_replay_operations(void)
                     ram[physical(frame + 0x5c)] = 0xc0; /* ETEMP = 3. */
                 }
 #ifdef VERIFY_NATIVE_RESTORE_IMAGE
-                unsigned captures = complete_captures;
-                expect_direct_restore = config && !exceptional;
+                expect_direct_restore = config;
 #endif
                 Syn68kMappedRun run;
                 assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
 #ifdef VERIFY_NATIVE_RESTORE_IMAGE
                 expect_direct_restore = 0;
-                assert(complete_captures - captures == (unsigned)(config && exceptional));
 #endif
                 assert(run.reason == SYN68K_MAPPED_BUDGET && cpu.pc == 0x10002);
                 assert(EM_A0 == frame + 100);
@@ -665,27 +662,36 @@ static void stage_free_conversion_replay(void)
                 }
 }
 
-static void reposted_e1_guest_roundtrips(void)
+static void reposted_numeric_guest_roundtrips(void)
 {
     const struct {
-        unsigned vector, command, enable;
-        uint32_t source_header, source_hi, source_lo;
+        unsigned vector, command, fpcr, status, posted_size;
+        uint32_t source_header, source_hi, source_lo, target_header;
+        uint64_t rounded_significand;
     } faults[] = {
-        {50, 0x20, 0x0400, 0x80000000, 0, 0},
-        {52, 0x04, 0x2000, 0xbfff0000, 0x80000000, 0},
-        {54, 0x22, 0x4000, 0x7fff0000, 0x80000000, 1},
+        {50, 0x20, 0x0400, 0x0400, 52, 0x80000000, 0, 0, 0x40000000, 0},
+        {52, 0x04, 0x2000, 0x2000, 52, 0xbfff0000, 0x80000000, 0, 0x40000000, 0},
+        {54, 0x22, 0x4000, 0x4000, 52, 0x7fff0000, 0x80000000, 1, 0x40000000, 0},
+        {49, 0x20, 0x0200, 0x0200, 100, 0x40000000, 0xc0000000, 0, 0x40000000, UINT64_C(0xaaaaaaaaaaaaaaab)},
+        {49, 0x24, 0x0200, 0x0200, 100, 0x40000000, 0xc0000000, 0, 0x40000000, UINT64_C(0xaaaaab0000000000)},
+        {53, 0x20, 0x0040, 0x1000, 100, 0x3f800000, 0x80000000, 0, 0x40000000, 0},
+        {51, 0x20, 0x0040, 0x0800, 100, 0x40800000, 0x80000000, 0, 0x3fff0000, 0},
+        {51, 0x41, 0x0000, 0x0a00, 100, 0x3f000000, 0x80000000, 0, 0x3fff0000, 0},
+        {53, 0x40, 0x0000, 0x1000, 52, 0x40800000, 0x80000000, 0, 0x3fff0000, 0},
+        {51, 0x40, 0x0000, 0x0800, 52, 0x3f800000, 0x80000000, 0, 0x3fff0000, 0},
     };
 
     const unsigned images[] = {3, 5, 6, 7};
     for (unsigned n = 0; n < sizeof faults / sizeof *faults; ++n)
         for (unsigned image = 0; image < sizeof images / sizeof *images; ++image)
             for (unsigned page = 0; page < 2; ++page)
-                for (unsigned post = 0; post < 2; ++post)
+                for (unsigned post = 0; post < 2; ++post) {
+                    Syn68kFPUState checked;
                     for (unsigned config = 0; config < 4; ++config) {
                         const unsigned kind = images[image], size = kind == 3 ? 52 : 100;
                         const unsigned frame = 0x20000 + (page ? 8192 : 4096) - 48;
                         const unsigned output = 0x20240, handler = 0x10100, vector = faults[n].vector;
-                        Syn68kMappedCPU cpu = setup(config, page, kind, frame, post, 1, faults[n].enable);
+                        Syn68kMappedCPU cpu = setup(config, page, kind, frame, post, 1, faults[n].fpcr);
                         const unsigned sp = EM_A7;
                         cpu_state.ccc = cpu_state.ccx = 1;
                         cpu_state.ccv = cpu_state.ccn = cpu_state.ccnz = 0;
@@ -693,6 +699,7 @@ static void reposted_e1_guest_roundtrips(void)
                         const uint64_t old_fp1 = UINT64_C(0xf000000000000000);
                         cpu_state.fpu.regs[1] = (Syn68kFP80){0x4002, old_fp1};
                         put32(physical(frame + size - 36), (0x0080 | faults[n].command) << 16);
+                        put32(physical(frame + size - 24), faults[n].target_header);
                         put32(physical(frame + size - 12), faults[n].source_header);
                         put32(physical(frame + size - 8), faults[n].source_hi);
                         put32(physical(frame + size - 4), faults[n].source_lo);
@@ -715,15 +722,22 @@ static void reposted_e1_guest_roundtrips(void)
 #endif
                         assert(run.reason == SYN68K_MAPPED_BUDGET && cpu.pc == 0x10002 && run.completed == 1);
                         expect_registers(&entry, frame, size, post);
-                        assert(cpu_state.fpu.pending_vector == vector && cpu_state.fpu.frame_size == 52);
-                        assert(cpu_state.fpu.fpiar == fpiar && (cpu_state.fpu.fpsr & 0xff00) == faults[n].enable);
+                        unsigned posted_size = faults[n].posted_size;
+                        assert(cpu_state.fpu.pending_vector == vector && cpu_state.fpu.frame_size == posted_size);
+                        assert(cpu_state.fpu.fpiar == fpiar && (cpu_state.fpu.fpsr & 0xff00) == faults[n].status);
                         assert(cpu_state.fpu.regs[0].exponent == (kind >= 6 ? 0x3fffu : 0x4002u));
-                        assert(cpu_state.fpu.regs[1].exponent == 0x4002 &&
-                               cpu_state.fpu.regs[1].significand == old_fp1);
+                        assert(cpu_state.fpu.regs[1].exponent == (vector == 49 ? 0x3ffeu : 0x4002u));
+                        assert(cpu_state.fpu.regs[1].significand ==
+                               (vector == 49 ? faults[n].rounded_significand : old_fp1));
                         expect_once(size / 4);
                         Syn68kFPUState posted = cpu_state.fpu;
-                        assert(posted.frame[0] == 0x41 && posted.frame[1] == 0x30 && posted.frame[24] == 4);
-                        assert(posted.frame[17] == (0x80 | (vector == 52 ? 5u : faults[n].command)));
+                        if (!config)
+                            checked = posted;
+                        else
+                            assert(!memcmp(&checked, &posted, sizeof posted));
+                        assert(posted.frame[0] == 0x41 && posted.frame[1] == posted_size - 4);
+                        assert(posted.frame[posted_size - 28] == (posted_size == 100 ? 2 : 4));
+                        assert(posted.frame[posted_size - 35] == (0x80 | (vector == 52 ? 5u : faults[n].command)));
 
                         assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
                         assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.step.vector == vector &&
@@ -739,8 +753,8 @@ static void reposted_e1_guest_roundtrips(void)
                         assert(run.reason == SYN68K_MAPPED_BUDGET && cpu.pc == handler + 2);
                         assert(!cpu_state.fpu.pending_vector && !cpu_state.fpu.frame_size);
                         assert(cpu_state.fpu.fpiar == posted.fpiar && cpu_state.fpu.fpsr == posted.fpsr);
-                        assert(!memcmp(ram + physical(output), posted.frame, 52));
-                        for (unsigned i = 52; i < 100; ++i)
+                        assert(!memcmp(ram + physical(output), posted.frame, posted_size));
+                        for (unsigned i = posted_size; i < 100; ++i)
                             assert(ram[physical(output) + i] == 0xa5);
 
                         assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
@@ -752,6 +766,7 @@ static void reposted_e1_guest_roundtrips(void)
                         assert(run.reason == SYN68K_MAPPED_BUDGET && cpu.pc == 0x10006);
                         ++cases;
                     }
+                }
 }
 
 static void malformed_frame_exits(void)
@@ -800,7 +815,7 @@ int CAPTURE_TEST_ENTRY(int argc, char** argv)
     combined_stage_rounding();
     tagged_exponent_replay();
     stage_free_conversion_replay();
-    reposted_e1_guest_roundtrips();
+    reposted_numeric_guest_roundtrips();
     malformed_frame_exits();
     uint64_t emitted = syn68k_native_compile_count() - compiled, loaded = syn68k_aot_hit_count() - hits;
     if (argc == 3)

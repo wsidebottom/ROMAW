@@ -118,20 +118,10 @@ static int restore_arithmetic(const uint8* frame, unsigned size, unsigned operat
     else
         *result = fpu_calculate_ex(target, source, base, precision, te, se);
     unsigned flags = native_fpu->flags;
-    if ((flags & ~(float_flag_inexact | float_flag_invalid | float_flag_divbyzero)) || result->status)
+    if (flags &
+        ~(float_flag_inexact | float_flag_invalid | float_flag_divbyzero | float_flag_overflow | float_flag_underflow))
         return 0;
-    if (flags & float_flag_invalid) {
-        *status |= signaling ? 0x4000 : 0x2000; // SNAN or OPERR.
-        *accrued |= 0x80;
-    }
-    if (flags & float_flag_divbyzero) {
-        *status |= 0x0400;
-        *accrued |= 0x10;
-    }
-    if (flags & float_flag_inexact) {
-        *status |= 0x0200;
-        *accrued |= 0x08;
-    }
+    *status = fpu_arithmetic_status(flags, result->status, signaling, accrued);
     return 1;
 }
 
@@ -199,9 +189,7 @@ static void restore_writeback(Syn68kNative040Restore* packet)
     unsigned replay_status = 0, replay_accrued = 0;
     if (replay && !restore_arithmetic(image, size, command & 127, &result, &replay_status, &replay_accrued))
         return;
-    unsigned replay_vector = fpu_exception_vector(replay_status & fpu->fpcr);
-    if (replay_vector && replay_vector != 50 && replay_vector != 52 && replay_vector != 54)
-        return; // A newly posted E3 or inexact exception uses the checked exit.
+    unsigned replay_vector = fpu_exception_vector(replay_status & (fpu->fpcr | FP_OVFL | FP_UNFL));
     for (unsigned i = 0; i < size; ++i)
         fpu->frame[i] = image[i];
     if (writeback_reg < 8) {
@@ -212,7 +200,7 @@ static void restore_writeback(Syn68kNative040Restore* packet)
     if (replay) {
         unsigned reg = command >> 7 & 7;
         unsigned operation = command & 127;
-        if (!replay_vector && operation != 0x38 && operation != 0x3a) {
+        if (replay_vector == 49 || (!replay_vector && operation != 0x38 && operation != 0x3a)) {
             fpu->regs[reg].exponent = result.result.high;
             fpu->regs[reg].significand = result.result.low;
         }
@@ -231,9 +219,20 @@ static void restore_writeback(Syn68kNative040Restore* packet)
         floatx80 target = restore_operand(image + size - 24);
         if ((command & 127) == 4)
             command |= 1; // The E1 frame records the internal square-root command.
-        fpu->frame_size = 52;
-        fpu_e1_frame(fpu->frame, sizeof fpu->frame, command, source, image[size - 40] & 0xf0, target,
-                     operand_frame_exponent(target, image[size - 32]) < 0);
+        unsigned source_tag = image[size - 40] & 0xf0;
+        int target_wrapped = operand_frame_exponent(target, image[size - 32]) < 0;
+        int rounding_exception = fpu_rounding_exception(replay_vector);
+        if (rounding_exception && fpu_writeback_supported(command & 127)) {
+            fpu->frame_size = 100;
+            fpu_e3_frame(fpu->frame, sizeof fpu->frame, fpu->fpiar, command, source, source_tag, target, target_wrapped,
+                         result);
+        }
+        else {
+            fpu->frame_size = 52;
+            fpu_e1_frame(fpu->frame, sizeof fpu->frame, command, source, source_tag, target, target_wrapped);
+            if (rounding_exception && result.finite)
+                fpu_frame_extended(fpu->frame, 28, result.writeback);
+        }
         fpu->pending_vector = replay_vector;
         fpu->null_state = 0;
         packet->applied = 1;

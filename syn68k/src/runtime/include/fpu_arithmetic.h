@@ -22,6 +22,42 @@
 
 #include "fpu_exception.h"
 
+#define FP_SNAN 0x4000u
+#define FP_OPERR 0x2000u
+#define FP_OVFL 0x1000u
+#define FP_UNFL 0x0800u
+#define FP_DZ 0x0400u
+#define FP_INEX2 0x0200u
+
+static inline unsigned fpu_arithmetic_status(unsigned flags, unsigned status, int signaling, unsigned* accrued)
+{
+    if (flags & float_flag_invalid) {
+        status |= signaling ? FP_SNAN : FP_OPERR;
+        *accrued |= 0x80;
+    }
+    if (flags & float_flag_divbyzero)
+        status |= FP_DZ, *accrued |= 0x10;
+    if (flags & float_flag_overflow)
+        status |= FP_OVFL, *accrued |= 0x40;
+    if (flags & float_flag_underflow) {
+        status |= FP_UNFL;
+        if (flags & float_flag_inexact)
+            *accrued |= 0x20;
+    }
+    if (flags & float_flag_inexact)
+        status |= FP_INEX2, *accrued |= 0x08;
+    if (status & FP_OVFL)
+        *accrued |= 0x48;
+    if ((status & (FP_UNFL | FP_INEX2)) == (FP_UNFL | FP_INEX2))
+        *accrued |= 0x20;
+    return status;
+}
+
+static inline int fpu_rounding_exception(unsigned vector)
+{
+    return vector == 49 || vector == 51 || vector == 53;
+}
+
 static FPUdivision fpu_intermediate(unsigned sign, int exponent, uint64 high, uint64 low, unsigned precision)
 {
     FPUdivision value = {0};
@@ -144,6 +180,26 @@ static inline int fpu_restore_arithmetic(unsigned command)
 static inline unsigned fpu_encode_writeback_command(unsigned command)
 {
     return (command & 0x03c3) | ((command & 0x0038) >> 1) | ((command & 4) << 3);
+}
+
+/* MC68040 revision $41 busy frame with a pending writeback-stage exception. */
+static inline void fpu_e3_frame(uint8* frame, unsigned capacity, uint32 pc, unsigned command, floatx80 source,
+                                unsigned source_tag, floatx80 target, int target_wrapped, FPUdivision division)
+{
+    for (unsigned i = 0; i < capacity; ++i)
+        frame[i] = 0;
+    fpu_frame_value(frame, 0, 4, 0x41600000);
+    fpu_frame_value(frame, 0x28, 4, pc);
+    fpu_frame_value(frame, 0x34, 2, fpu_encode_writeback_command(command));
+    frame[0x3c] = (source_tag ? source_tag : fpu_operand_tag(source)) | division.grs;
+    frame[0x3d] = division.sticky << 7;
+    fpu_frame_value(frame, 0x40, 2, command);
+    frame[0x44] = target_wrapped ? 0x10 : fpu_operand_tag(target);
+    frame[0x45] = division.exponent15 << 4;
+    frame[0x48] = 2;
+    fpu_frame_extended(frame, 0x18, division.writeback);
+    fpu_frame_extended(frame, 0x4c, target);
+    fpu_frame_extended(frame, 0x58, source);
 }
 
 static inline unsigned fpu_writeback_operation(unsigned command)
