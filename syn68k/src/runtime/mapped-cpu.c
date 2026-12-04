@@ -539,13 +539,49 @@ static int movem_fault(const Syn68kIntegerStep* record)
 
 static int cache_push_restart(const Syn68kIntegerStep* record);
 
+static void append_prefetch(Syn68kMappedCPU* cpu, Syn68kMMU040Access access, uint32 first)
+{
+    for (unsigned offset = first - access.request; offset < access.size; offset += 2) {
+        Syn68kMMU040Access* entry = &cpu->prefetch_access[cpu->prefetch_valid++];
+        *entry = access;
+        entry->request = entry->logical = access.request + offset;
+        entry->size = 2;
+        if (access.completed >= offset + 2) {
+            entry->completed = 2;
+            entry->value = (access.value >> ((access.completed - offset - 2) * 8)) & 65535;
+        }
+        else {
+            entry->completed = 0;
+            entry->value = 0;
+        }
+    }
+}
+
+/* The queue is contiguous. An unsigned offset also handles PC wrap. */
+static unsigned prefetch_index(const Syn68kMappedCPU* cpu, unsigned count, uint32 address)
+{
+    if (count) {
+        uint32 delta = address - cpu->prefetch_access[0].request;
+        if (!(delta & 1) && delta / 2 < count)
+            return delta / 2;
+    }
+    return count;
+}
+
+static void retain_prefetch(Syn68kMappedCPU* cpu, unsigned count, unsigned index)
+{
+    cpu->prefetch_valid = count - index;
+    memmove(cpu->prefetch_access, cpu->prefetch_access + index,
+            cpu->prefetch_valid * sizeof cpu->prefetch_access[0]);
+}
+
 int syn68k_mapped_cpu_run(Syn68kMappedCPU* cpu, unsigned budget, Syn68kMappedRun* result)
 {
     if (!result)
         return 0;
     *result = (Syn68kMappedRun){.reason = SYN68K_MAPPED_BAD_REQUEST};
     if (!cpu || !cpu->memory || !cpu->memory->mmu || cpu->native > 1 || cpu->stopped > 1 ||
-        (unsigned)cpu->halted > SYN68K_HALT_DOUBLE_FAULT || cpu->prefetch_valid > 2 ||
+        (unsigned)cpu->halted > SYN68K_HALT_DOUBLE_FAULT || cpu->prefetch_valid > SYN68K_MAPPED_PREFETCH_WORDS ||
         (cpu->stopped && cpu->movem_pending))
         return 0;
 #ifndef GENERATE_X64_CODE
@@ -619,10 +655,27 @@ int syn68k_mapped_cpu_run(Syn68kMappedCPU* cpu, unsigned budget, Syn68kMappedRun
         Syn68kEAContext context = {.pc = cpu->pc, .memory = &memory};
         memory.instruction_word = cpu->prefetch_access;
         memory.instruction_word_count = 0;
+        if (first_error_fetch) {
+            /* Exception processing fills the instruction pipe before execution.
+               The first aligned longword can start below the handler PC. */
+            cpu->prefetch_valid = 0;
+            uint32 first = cpu->pc & ~3u;
+            for (unsigned offset = 0; offset < 16; offset += 4) {
+                uint32 address = first + offset, word = 0;
+                Syn68kMMU040Access access = syn68k_mmu040_read(&memory, address, bus.instruction_fc, 4, 0, &word);
+                if (access.translation.fault != MMU040_OK || access.bus_error) {
+                    context.error = 2;
+                    context.fault_address = access.logical;
+                    context.access = access;
+                    break;
+                }
+                append_prefetch(cpu, access, offset ? address : cpu->pc);
+            }
+        }
         if (cpu->prefetch_valid && cpu->prefetch_access[0].request == cpu->pc &&
             cpu->prefetch_access[0].fc == bus.instruction_fc)
             memory.instruction_word_count = cpu->prefetch_valid;
-        unsigned opcode = syn68k_ea_fetch_memory(&context, cpu->pc, 2);
+        unsigned opcode = context.error ? 0 : syn68k_ea_fetch_memory(&context, cpu->pc, 2);
         cpu->prefetch_valid = 0;
         cpu->error_handler_pending = 0;
         result->opcode = opcode;
@@ -949,7 +1002,7 @@ int syn68k_mapped_cpu_run(Syn68kMappedCPU* cpu, unsigned budget, Syn68kMappedRun
             exception(cpu, result);
             return 1;
         }
-        const Syn68kMMU040Access* queued_next = memory.instruction_word_count == 2 ? &cpu->prefetch_access[1] : NULL;
+        unsigned queued_words = memory.instruction_word_count;
         memory.instruction_word_count = 0;
         /* Prefetch both conditional branch paths. Use the
            decoded target so extension words are never read a second time. */
@@ -964,48 +1017,32 @@ int syn68k_mapped_cpu_run(Syn68kMappedCPU* cpu, unsigned budget, Syn68kMappedRun
             uint32_t fallthrough = cpu->pc + 2 + extra;
             uint32_t target = result->step.prefetch_address;
             uint32_t paths[] = {fallthrough, target};
+            unsigned queued_fallthrough = prefetch_index(cpu, queued_words, fallthrough);
             for (unsigned i = 0; i < 2; ++i) {
                 if ((paths[i] & 1) || (i && target == fallthrough))
                     continue;
-                uint32_t word = 0;
-                /* A short branch can already have its fallthrough in the queue. */
-                Syn68kMMU040Access access =
-                    !i && queued_next && queued_next->request == fallthrough
-                        ? *queued_next
-                        : syn68k_mmu040_read(&memory, paths[i], bus.instruction_fc, 2, 0, &word);
-                if (result->step.next == paths[i]) {
-                    cpu->prefetch_access[0] = access;
-                    cpu->prefetch_valid = 1;
+                if (!i && queued_fallthrough < queued_words) {
+                    if (result->step.next == fallthrough)
+                        retain_prefetch(cpu, queued_words, queued_fallthrough);
+                    continue;
                 }
+                uint32_t word = 0;
+                Syn68kMMU040Access access = syn68k_mmu040_read(&memory, paths[i], bus.instruction_fc, 2, 0, &word);
+                if (result->step.next == paths[i])
+                    append_prefetch(cpu, access, paths[i]);
             }
         }
         else if (!result->step.stopped && !result->step.flow_changed && !unconditional_flow_opcode(opcode) &&
                  before.sr == cpu_state.sr && !result->step.movem_state) {
             uint32_t next = result->step.next;
-            if (queued_next && queued_next->request == next) {
-                /* A two-byte instruction retired without consuming its queued neighbor. */
-                cpu->prefetch_access[0] = *queued_next;
-                cpu->prefetch_valid = 1;
-            }
+            unsigned index = prefetch_index(cpu, queued_words, next);
+            if (index < queued_words)
+                retain_prefetch(cpu, queued_words, index);
             else {
                 uint32_t word = 0;
                 unsigned size = next & 2 ? 2 : 4;
                 Syn68kMMU040Access access = syn68k_mmu040_read(&memory, next, bus.instruction_fc, size, 0, &word);
-                cpu->prefetch_valid = size / 2;
-                for (unsigned i = 0; i < cpu->prefetch_valid; ++i) {
-                    Syn68kMMU040Access* entry = &cpu->prefetch_access[i];
-                    *entry = access;
-                    entry->request = entry->logical = next + i * 2;
-                    entry->size = 2;
-                    if (access.completed >= (i + 1) * 2) {
-                        entry->completed = 2;
-                        entry->value = (access.value >> ((access.completed - (i + 1) * 2) * 8)) & 65535;
-                    }
-                    else {
-                        entry->completed = 0;
-                        entry->value = 0;
-                    }
-                }
+                append_prefetch(cpu, access, next);
             }
         }
         cpu->pc = result->step.next;

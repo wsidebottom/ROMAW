@@ -359,6 +359,53 @@ static void odd_access_restart(unsigned mode)
         }
 }
 
+static void error_handler_prefetch(unsigned mode)
+{
+    for (unsigned vector = 2; vector <= 3; ++vector)
+        for (unsigned half = 0; half < 2; ++half)
+            for (unsigned failed = 0; failed <= 4; ++failed) {
+                Syn68kMappedCPU cpu = setup(mode);
+                memory.cache = NULL;
+                memory.read = read_bus;
+                if (mode == 2)
+                    native.ram = (Syn68kNative040RAM){0};
+                unsigned target = 0x8100 + half * 2;
+                put(vector * 4, 4, target);
+                for (unsigned i = 0; i < 8; ++i)
+                    put(0x8100 + i * 2, 2, 0x7001); /* MOVEQ #1,D0 */
+                fail_at = ~0u;
+                Syn68kIntegerStep record = {.vector = vector, .format = 2, .exception_pc = cpu.pc};
+                Syn68kMappedDelivery delivery;
+                assert(syn68k_mapped_exception_enter(&cpu, &record, 0, &delivery));
+                assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == target);
+
+                unsigned stack = EM_A7;
+                callbacks = 0;
+                fail_at = failed == 4 ? ~0u : 0x8100 + failed * 4;
+                Syn68kMappedRun run;
+                assert(syn68k_mapped_cpu_run(&cpu, 0, &run));
+                assert(!callbacks && cpu.pc == target);
+                assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+                if (failed != 4) {
+                    assert(run.reason == SYN68K_MAPPED_HALTED && cpu.halted == SYN68K_HALT_DOUBLE_FAULT);
+                    assert(!run.completed && !run.opcode && EM_D0 == 0 && cpu.pc == target && EM_A7 == stack);
+                    assert(run.step.vector == 2 && run.step.access.request == fail_at && run.step.access.size == 4 &&
+                           run.step.access.fc == 6 && run.step.access.bus_error && callbacks == failed + 1);
+                }
+                else {
+                    assert(run.reason == SYN68K_MAPPED_BUDGET && run.completed == 1 && cpu.pc == target + 2);
+                    assert(callbacks == 4 && EM_D0 == 1);
+                    /* The remaining prefetched words survive successive budget stops. */
+                    for (unsigned pc = target + 2; pc < 0x810e; pc += 2) {
+                        put(pc, 2, 0x7003);
+                        assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+                        assert(run.completed == 1 && cpu.pc == pc + 2 && EM_D0 == 1 && callbacks == 4);
+                    }
+                }
+                ++cases;
+            }
+}
+
 static void normal_controls(unsigned mode)
 {
     for (unsigned level = 0; level < 3; ++level)
@@ -389,6 +436,7 @@ int main(int argc, char** argv)
         odd_exception_stacks(mode);
         odd_exception_stack_translation(mode);
         odd_access_restart(mode);
+        error_handler_prefetch(mode);
         normal_controls(mode);
     }
     printf("%u descriptor-lockup/double-fault/halt/IRQ/reset cases passed; emitted=%llu hits=%llu\n", cases,

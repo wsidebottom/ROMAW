@@ -31,6 +31,7 @@ enum Syn68kMappedStop {
 };
 
 enum Syn68kMappedHalt { SYN68K_HALT_NONE, SYN68K_HALT_DESCRIPTOR_LOCKUP, SYN68K_HALT_DOUBLE_FAULT };
+enum { SYN68K_MAPPED_PREFETCH_WORDS = 8 };
 
 typedef struct {
     /* Zero-initialize before setting pc/memory. CM state survives budget stops;
@@ -47,10 +48,10 @@ typedef struct {
        Eligible interrupts are reported without consuming their pending bit;
        accepted exception entry clears this latch. Reset owners clear it. */
     unsigned stopped;
-    /* The selected branch word or its access fault survives budget stops. */
+    /* Queued instruction words and selected prefetch faults survive budget stops. */
     unsigned prefetch_valid;
-    Syn68kMMU040Access prefetch_access[2];
-    /* Access/address-error entry remains active through its first opcode fetch. */
+    Syn68kMMU040Access prefetch_access[SYN68K_MAPPED_PREFETCH_WORDS];
+    /* Access/address-error entry remains active through its initial pipe fill. */
     uint32_t error_handler_pc;
     unsigned error_handler_pending;
     /* Sticky until the embedding performs a CPU reset and reinitializes this
@@ -121,9 +122,10 @@ typedef struct {
    descriptor lockup latches the CPU halt and reports HALTED. A double fault
    retains DOUBLE_FAULT and latches the halt as well. For an odd handler PC
    during access/address-error delivery, access describes the rejected prefetch
-   without a completed bus cycle. An aligned handler's first opcode is fetched
-   by the stream runner before it recognizes another interrupt. An access fault
-   on that fetch reports HALTED with the failing access in the run record.
+   without a completed bus cycle. The stream runner prefetches four aligned
+   longwords before executing an access/address-error handler or recognizing
+   another interrupt. A fault during that fill reports HALTED with the failing
+   access in the run record.
    Further exception entries
    report HALTED without touching state or buses; only embedding reset releases
    either halt. Format 7 accepts opcode-fetch faults

@@ -672,17 +672,18 @@ static void odd_error_handler_targets(void)
                     ++cases;
                 }
 }
+
 static void first_error_handler_fetch(void)
 {
     for (unsigned page8k = 0; page8k < 2; ++page8k)
         for (unsigned vector = 2; vector <= 3; ++vector)
-            for (unsigned test = 0; test < 4; ++test) {
+            for (unsigned test = 0; test < 5; ++test) {
                 fixture(page8k, 1);
                 EM_A7 = 0x20080;
                 cpu_state.vbr = 0x20000;
-                unsigned target = 0x10000 + page_size;
-                code_word(target, 0x4e71);
-                code_word(target + 2, 0x4e71);
+                unsigned target = 0x10000 + page_size - (test == 4 ? 4 : 0);
+                for (unsigned i = 0; i < 8; ++i)
+                    code_word(target + i * 2, 0x4e71);
                 put32(physical(cpu_state.vbr + vector * 4), target);
                 Syn68kIntegerStep record = {.vector = vector, .format = 2, .exception_pc = 0x10000};
                 Syn68kMappedCPU cpu = {.pc = 0x10000, .memory = &memory, .native = native_execution};
@@ -693,31 +694,34 @@ static void first_error_handler_fetch(void)
                 Syn68kMappedRun run;
                 assert(syn68k_mapped_cpu_run(&cpu, 0, &run) && run.reason == SYN68K_MAPPED_BUDGET);
                 assert(reads == before_reads && writes == before_writes);
-                if (test == 1)
-                    put32(pte(target), 0);
-                else
-                    fail_physical = physical(target + (test >= 2 ? 2 : 0));
-                if (test < 2) {
+                if (test < 2 || test == 4) {
+                    unsigned failed = target + (test == 4 ? 4 : 0);
+                    if (test)
+                        put32(pte(failed), 0);
+                    else
+                        fail_physical = physical(failed);
                     cpu_state.interrupt_pending[7] = 1;
                     assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
                     assert(run.reason == SYN68K_MAPPED_HALTED && cpu.halted == SYN68K_HALT_DOUBLE_FAULT &&
-                           !run.completed && run.step.vector == 2 && run.step.access.request == target &&
-                           run.step.access.size == 2 && run.step.access.fc == 6 &&
+                           !run.completed && run.step.vector == 2 && run.step.access.request == failed &&
+                           run.step.access.size == 4 && run.step.access.fc == 6 &&
                            run.step.access.bus_error == (test == 0));
                     assert(cpu.pc == target && EM_A7 == frame && writes == before_writes &&
                            cpu_state.interrupt_pending[7]);
                     cpu_state.interrupt_pending[7] = 0;
                 }
                 else {
+                    unsigned later = target + (test == 2 ? 16 : 2);
+                    fail_physical = physical(later);
                     if (test == 2) {
-                        assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
-                        assert(run.reason == SYN68K_MAPPED_BUDGET && cpu.pc == target + 2);
+                        assert(syn68k_mapped_cpu_run(&cpu, 8, &run));
+                        assert(run.reason == SYN68K_MAPPED_BUDGET && run.completed == 8 && cpu.pc == later);
                     }
                     else
-                        cpu.pc = target + 2;
+                        cpu.pc = later;
                     assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
                     assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.step.vector == 2 &&
-                           run.step.access.request == target + 2 && !cpu.halted);
+                           run.step.access.request == later && !cpu.halted);
                 }
                 ++cases;
             }
