@@ -88,8 +88,13 @@ function Test-GroupTrace([object]$Coverage, [string]$Trace, [string]$DiagnosticP
     if (-not $ReferenceOnly) {
         $library = if ($Coverage.group -in @('ClassicAccess', 'Toolbox', 'Textension', 'ATSUI', 'Printing')) { 'CarbonLib' } else { 'CoreFoundationLib' }
         foreach ($symbol in $Coverage.exercised_entries) {
-            if (-not $Trace.Contains('PPC service ' + $library + ':' + $symbol + ' ')) {
-                throw "$($Coverage.group) missed native entry ${symbol}"
+            $owner = $library
+            if ($Coverage.entry_libraries) {
+                $entry = $Coverage.entry_libraries.PSObject.Properties[$symbol]
+                if ($entry) { $owner = $entry.Value }
+            }
+            if (-not $Trace.Contains('PPC service ' + $owner + ':' + $symbol + ' ')) {
+                throw "$($Coverage.group) missed native entry ${owner}:${symbol}"
             }
         }
     }

@@ -20326,6 +20326,127 @@ def nqd_native_operations(probe):
     call("NQDDisposeGWorld", probe.slot(outputs + 8))
 
 
+TOOLBOX_UTILS_CHECKS = (
+    "CheckSumDataPtr",
+    "memswap",
+    "NewStackList",
+    "NewStackListSys",
+    "ClearStackList",
+    "DisposeStackList",
+    "CopyStackList",
+    "InsertStackListElement",
+    "ReplaceStackListElement",
+    "RemoveStackListElement",
+    "PushStackListElement",
+    "PopStackListElement",
+    "EnqueueStackListElement",
+    "DequeueStackListElement",
+    "CountStackListElements",
+    "GetStackListElementSize",
+    "GetStackListHeaderSize",
+    "GetStackListElementFromIndex",
+    "TopOfStackList",
+    "TailOfStackList",
+    "HeadOfStackList",
+    "BottomOfStackList",
+    "SearchStackListFirstFourBytes",
+    "GetFlatStackListSize",
+    "FlattenStackListToBuffer",
+    "ReplaceStackListFromFlatBuffer",
+    "NewHashTable",
+    "HashItemKeyCombination",
+    "DisposeHashTable",
+    "HLTBGetSystemProcess",
+    "HLTBIsSystemProcess",
+)
+
+
+def toolbox_utils_operations(probe):
+    p = probe.p
+    x = probe.far_raw(struct.pack(">II", 0x10203040, 0x50607080))
+    y = probe.far_raw(struct.pack(">II", 0x90A0B0C0, 0xD0E0F000))
+    data = probe.far_raw(bytes(range(1, 8)))
+    scratch = probe.far_raw(bytes(0x180))[1]
+    stack, clone, out, position, size = (scratch + i * 4 for i in range(5))
+    exchange, flat, serial = scratch + 0x30, scratch + 0x100, scratch + 0x60
+
+    def read(offset):
+        probe.arguments([probe.ptr(offset)], 0)
+        p.emit(0x80630000)
+
+    def write(offset, value):
+        probe.arguments([probe.ptr(offset), value], 0)
+        p.emit(0x90830000)
+
+    def check(name, args, expected=0, label=None):
+        probe.call(name, args, side)
+        p.expect(expected, label or name)
+
+    for side in (0, 1):
+        check("CheckSumDataPtr", [data, 7], 0x0C0A0204, "checksum combines complete words and a three-byte tail")
+        write(exchange, 0x11223344)
+        write(exchange + 4, 0x55667788)
+        probe.call("memswap", [probe.ptr(exchange), probe.ptr(exchange + 4), 3], side)
+        read(exchange)
+        p.expect(0x55667744, "memswap exchanges only its requested bytes")
+        read(exchange + 4)
+        p.expect(0x11223388, "memswap preserves the other trailing byte")
+
+        probe.call("HLTBGetSystemProcess", [probe.ptr(serial)], side)
+        check("HLTBIsSystemProcess", [probe.ptr(serial)], 1)
+        check("NewStackList", [4, 1, 0, 0, probe.ptr(stack)])
+        handle = probe.slot(stack)
+        check("GetStackListHeaderSize", [handle], 40)
+        check("GetStackListElementSize", [handle], 4)
+        check("PushStackListElement", [handle, x])
+        check("EnqueueStackListElement", [handle, y], label="enqueue grows a full one-element stack")
+        check("InsertStackListElement", [handle, 2, x])
+        check("ReplaceStackListElement", [handle, 2, y])
+        check("CountStackListElements", [handle], 3)
+        check("GetStackListElementFromIndex", [handle, 4, probe.ptr(out)], -146)
+        for name in ("TopOfStackList", "TailOfStackList", "GetStackListElementFromIndex"):
+            args = [handle, 2, probe.ptr(out)] if name == "GetStackListElementFromIndex" else [handle, probe.ptr(out)]
+            check(name, args)
+            read(out)
+            p.expect(0x90A0B0C0, name + " reads the stored element")
+        for name in ("HeadOfStackList", "BottomOfStackList"):
+            check(name, [handle, probe.ptr(out)])
+            read(out)
+            p.expect(0x10203040, name + " reads the first element")
+        write(position, 0)
+        check("SearchStackListFirstFourBytes", [handle, 0x90A0B0C0, probe.ptr(position)], 1)
+        read(position)
+        p.expect(2, "search advances to the matching one-based index")
+        check("GetFlatStackListSize", [handle], 52)
+        check("FlattenStackListToBuffer", [handle, probe.ptr(flat), 52, probe.ptr(size)])
+        read(size)
+        p.expect(52, "flat stack reports its original extent")
+        check("CopyStackList", [probe.ptr(clone), handle])
+        check("RemoveStackListElement", [handle, 2])
+        check("DequeueStackListElement", [handle, probe.ptr(out)])
+        read(out)
+        p.expect(0x10203040, "dequeue removes the first element")
+        check("PopStackListElement", [handle, probe.ptr(out)])
+        read(out)
+        p.expect(0x90A0B0C0, "pop removes the last element")
+        check("CountStackListElements", [handle], 0)
+        check("ReplaceStackListFromFlatBuffer", [handle, probe.ptr(flat), 52])
+        check("CountStackListElements", [handle], 3)
+        check("ClearStackList", [probe.slot(clone)])
+        check("CountStackListElements", [probe.slot(clone)], 0)
+        check("DisposeStackList", [probe.slot(clone)])
+        check("DisposeStackList", [handle])
+        check("NewStackListSys", [4, 1, 0, 0, probe.ptr(stack)])
+        check("DisposeStackList", [handle])
+        check("NewHashTable", [5, 2, 4, 4, 0, probe.ptr(stack)], 0x29C)
+        check("NewHashTable", [5, 0, 4, 3, 0, probe.ptr(stack)], 0x29B)
+        check("NewHashTable", [5, 0, 4, 4, 0, probe.ptr(stack)])
+        check("HashItemKeyCombination", [handle, x, probe.ptr(exchange)])
+        read(exchange + 4)
+        p.expect(0x10203040, "hash insertion copies the key into the caller-owned node")
+        probe.call("DisposeHashTable", [handle], side)
+
+
 def make_probe(destination, original_only, math_only=False, atsui=False, text_only=False):
     if atsui:
         if original_only or math_only:
@@ -21039,6 +21160,8 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
             + fixed_oracles
             + string_oracles
             + navigation_oracles
+            + ([{"name": name, "original_library": "ToolboxUtils"} for name in TOOLBOX_UTILS_CHECKS]
+               if file_entries and not text_only else [])
             + (
                 [
                     {"name": name}
@@ -21346,16 +21469,11 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
         probe.p.imports.append(("UnicodeUtilitiesCoreLib", "UCKeyboardLayoutStringMax", 2))
         probe.p.imports.append(("UnicodeUtilitiesLib.CL", "UCGetTextBreakLocatorBreakTypes", 2))
     if file_entries and not text_only:
-        probe.p.imports.extend(
-            ("ToolboxUtils", name, 2)
-            for name in (
-                "CountStackListElements",
-                "DisposeStackList",
-                "EnqueueStackListElement",
-                "NewStackListSys",
-                "PopStackListElement",
-            )
-        )
+        probe.p.imports[:] = [
+            ("ToolboxUtils" if name in TOOLBOX_UTILS_CHECKS else library, name, kind)
+            for library, name, kind in probe.p.imports
+        ]
+        probe.section("ToolboxUtils stacks and hash tables", lambda: toolbox_utils_operations(probe))
     probe.p.reserve_parameter_words(9 if math_only else 15 if file_entries else 12)
     if file_entries:
         # Textension also reads the fixture when the URL Access checks are filtered out.
@@ -21619,10 +21737,13 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
         expected,
         cleanup_checks=len(probe.oracle_connections),
     )
-    if math_only:
+    if math_only or (file_entries and not text_only):
         coverage = destination / "coverage.json"
         document = json.loads(coverage.read_text())
-        document["math_reference"] = True
+        if math_only:
+            document["math_reference"] = True
+        else:
+            document["entry_libraries"] = {name: "ToolboxUtils" for name in TOOLBOX_UTILS_CHECKS}
         coverage.write_text(json.dumps(document, indent=2) + "\n", newline="\n")
 
 

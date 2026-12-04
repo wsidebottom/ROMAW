@@ -2048,3 +2048,18 @@ classic transforms. Newer icon formats and RGB transforms remain incomplete.
 
 The system allocator binding still depends on the live CoreFoundation runtime
 for object identity.
+
+## ToolboxUtils
+
+The System 9 ToolboxUtils provider has 100 native entry bodies for stack
+lists, hash table construction and iteration, process queries, graphics and
+font state, clipping, resource collections, and heap selection. CarbonLib
+and the saved System libraries share the original records, low-memory
+values, and system initialization. Guest callbacks and live imported Toolbox
+vectors remain available, and other ToolboxUtils layouts use the real PEF.
+
+The grouped Toolbox fixture compares the native and saved entries for
+checksum and exchange operations, system process serial numbers, stack
+growth and contraction, flat buffers, and hash table allocation and
+insertion. It also uses native ToolboxUtils operations on the saved Window
+Manager's activation queues.
