@@ -4081,6 +4081,23 @@ COMPANION_INTERNATIONAL_LIBRARIES = (
         ),
     ),
     ("EventsLib", ("IsFKEYEvent",)),
+    ("FontManager", ("FastFixMul", "X_VisibleLength", "X_HiliteText")),
+    ("MathLib", ("cconj", "cadd", "csquare")),
+    ("NQD", ("NQDSetRect", "NQDInsetRect", "NQDEmptyRect", "NQDAddPt", "NQDEqualPt")),
+    (
+        "ATSSupport",
+        (
+            "ATSSwapLongValue",
+            "ATSSwapWordValue",
+            "MoveBytes",
+            "EqualBytes",
+            "ATSCompareAndSwapAligned",
+            "ATSMultiplyDivide",
+            "ATSMagnitude",
+            "M3x3Flags",
+            "ResetMapping3x3",
+        ),
+    ),
     ("FontObjects", ("FOGetFontSpecs", "FOGetLayoutFlags")),
     ("TextServices", ("__IsProcessTSMAware",)),
     ("ControlsLib", ("__NewControl", "__TrackControl", "__DisposeControl")),
@@ -4139,6 +4156,77 @@ def international_companion_operations(probe, call):
     probe.arguments([layout], 0)
     p.emit(0x80630014)
     p.expect(0x4000, "ATSGlue copies non-identity entries into the line matrix")
+
+    call("FastFixMul", 0x18000, 0x20000)
+    p.expect(0x30000, "FontManager multiplies signed fixed-point values")
+    call("FastFixMul", 0xFFFE8000, 0x20000)
+    p.expect(0xFFFD0000, "FontManager preserves a negative fixed-point product")
+    text = probe.far_raw(b"A\xca \t\r")
+    call("X_VisibleLength", text, 5)
+    p.expect(2, "FontManager retains a nonbreaking space before trailing whitespace")
+    ranges = probe.far_raw(bytes(12))
+    call("X_HiliteText", text, 5, 0xFFFF, 9, ranges)
+    probe.arguments([ranges], 0)
+    p.emit(0x80630000)
+    p.expect(5, "FontManager clips Roman highlighting to the text run")
+
+    call("ATSSwapLongValue", 0x11223344)
+    p.expect(0x33441122, "ATSSupport exchanges the two halfwords of a long value")
+    call("ATSSwapWordValue", 0x11223344)
+    p.expect(0x4433, "ATSSupport exchanges the two bytes of a short value")
+    call("ATSMultiplyDivide", 60000, 70000, 3)
+    p.expect(1400000000, "ATSSupport multiplies at wide precision before dividing")
+    call("ATSMagnitude", 3, 4)
+    p.expect(5, "ATSSupport computes the magnitude of a two-dimensional vector")
+    original = probe.far_raw(b"abcdef")
+    shifted = probe.far_raw(b"aabcde")
+    call("MoveBytes", original, probe.ptr(original[1] + 1), 5)
+    call("EqualBytes", original, shifted, 6)
+    p.expect(1, "ATSSupport copies byte ranges that overlap")
+    lock = probe.far_raw(struct.pack(">I", 0x12345678))
+    call("ATSCompareAndSwapAligned", 0, 1, lock)
+    p.expect(0, "ATSSupport compare-and-swap rejects a different value")
+    call("ATSCompareAndSwapAligned", 0x12345678, 9, lock)
+    p.expect(1, "ATSSupport compare-and-swap replaces the expected value")
+    probe.arguments([probe.slot(lock[1])], 0)
+    p.expect(9, "ATSSupport updates the caller's aligned word")
+    mapping = probe.far_raw(struct.pack(">9I", 0x10000, 0, 0, 0, 0x10000, 0, 0x20000, 0, 0x40000000))
+    call("M3x3Flags", mapping)
+    p.expect(1, "ATSSupport identifies a translation matrix")
+    call("ResetMapping3x3", mapping)
+    call("M3x3Flags", mapping)
+    p.expect(0, "ATSSupport resets the transform to a 3 by 3 identity matrix")
+
+    complex_result = probe.far_raw(bytes(16))
+    call("cconj", complex_result, 0x40080000, 0, 0x40100000, 0)
+    probe.arguments([probe.slot(complex_result[1] + 8)], 0)
+    p.expect(0xC0100000, "MathLib conjugates the imaginary component of a complex value")
+    call("cadd", complex_result, 0x3FF00000, 0, 0x40000000, 0, 0x40080000, 0, 0x40100000, 1)
+    probe.arguments([probe.slot(complex_result[1])], 0)
+    p.expect(0x40100000, "MathLib adds the two complex real components")
+    probe.arguments([probe.slot(complex_result[1] + 8)], 0)
+    p.expect(0x40180000, "MathLib adds the two complex imaginary components")
+    probe.arguments([probe.slot(complex_result[1] + 12)], 0)
+    p.expect(1, "MathLib reads the final complex argument word from the stack")
+    call("csquare", complex_result, 0x40080000, 0, 0x40100000, 0)
+    probe.arguments([probe.slot(complex_result[1])], 0)
+    p.expect(0xC01C0000, "MathLib computes the real part of a complex square")
+    probe.arguments([probe.slot(complex_result[1] + 8)], 0)
+    p.expect(0x40380000, "MathLib computes the imaginary part of a complex square")
+
+    rectangle = probe.far_raw(bytes(8))
+    call("NQDSetRect", rectangle, 1, 2, 9, 10)
+    call("NQDEmptyRect", rectangle)
+    p.expect(0, "NQD recognizes a nonempty rectangle")
+    call("NQDInsetRect", rectangle, 5, 5)
+    call("NQDEmptyRect", rectangle)
+    p.expect(1, "NQD detects a rectangle inverted by an inset")
+    probe.arguments([probe.slot(rectangle[1])], 0)
+    p.expect(0x00070006, "NQD preserves the inverted rectangle coordinates")
+    point = probe.far_raw(struct.pack(">hh", -3, 4))
+    call("NQDAddPt", 0x00050006, point)
+    call("NQDEqualPt", probe.slot(point[1]), 0x0002000A)
+    p.expect(1, "NQD adds signed vertical and horizontal point coordinates")
 
     font_record = bytearray(0x20)
     struct.pack_into(">IHHH", font_record, 0xC, 0x12345678, 2048, 1, 9)
