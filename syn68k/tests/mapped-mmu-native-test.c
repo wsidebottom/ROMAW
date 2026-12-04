@@ -202,9 +202,8 @@ int main(int argc, char** argv)
             compare_mmu(0xf508, 0, 2, 0, dfc);
             compare_mmu(0xf548, 0, 2, 1, dfc);
         }
-        /* PTEST and PFLUSH deliberately share a bounded RAM-cache slot.
-           Their alternating restores also exercise same-process disk hits. */
-        assert(syn68k_aot_hit_count() == (atoi(argv[2]) ? 18U : 14U));
+        /* Repeated PTEST and PFLUSH use their resident native entries. */
+        assert(syn68k_aot_hit_count() == (atoi(argv[2]) ? 4U : 0U));
         assert(syn68k_native_compile_count() == (atoi(argv[2]) ? 0U : 4U));
         uint64 stop_emissions = syn68k_native_compile_count(), stop_hits = syn68k_aot_hit_count();
         const unsigned statuses[] = {0, 0x2000, 0x3000, 0x2700, 0xffff, 0x801f, 0x1000, 1};
