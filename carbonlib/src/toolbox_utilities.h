@@ -15,6 +15,8 @@
 #ifndef ROMAW_CARBON_TOOLBOX_UTILITIES_H
 #define ROMAW_CARBON_TOOLBOX_UTILITIES_H
 
+#include <stdio.h>
+
 /* Use the initialized system fragment's layout and keep its fallback for
    other revisions. The result follows the existing frame-dispatch convention. */
 static int toolbox_utils_reference(const char* name, uint32 offset, ROMlib_carbon_ppc_frame* call,
@@ -3358,4 +3360,79 @@ static int carbon_tbu_LoadNativeTraps(ROMlib_carbon_ppc_frame* call)
     call->words[0] = index;
     return 1;
 }
+
+static bool toolbox_assert_append(Str255 message, uint32 address, bool length_prefixed)
+{
+    if (!address)
+        return false;
+    unsigned length = UINT8_MAX - message[0];
+    if (length_prefixed) {
+        Byte size;
+        if (address == UINT32_MAX || !toolbox_utils_read_byte(address++, &size))
+            return false;
+        length = MIN(length, size);
+    }
+    for (unsigned i = 0; i < length; ++i) {
+        Byte byte;
+        if (address > UINT32_MAX - i || !toolbox_utils_read_byte(address + i, &byte))
+            return false;
+        if (!length_prefixed && !byte)
+            break;
+        ++message[0];
+        message[message[0]] = byte;
+    }
+    return true;
+}
+
+static bool toolbox_assert_number(Str255 message, int32 number)
+{
+    char decimal[12];
+    const int length = snprintf(decimal, sizeof decimal, "%ld", (long)number);
+    return length > 0 && length < sizeof decimal && toolbox_assert_append(message, US_TO_SYN68K(decimal), false);
+}
+
+static int carbon_tbu_ToolboxAssert(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = toolbox_utils_reference("ToolboxAssert", 0x66c, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 toc = US_TO_SYN68K(ref.toc);
+    const uint32 expression = call->words[0], status = call->words[1];
+    const uint32 details = call->words[2], filename = call->words[3];
+    const int32 line = (int32)call->words[4];
+    Str255 message = {0};
+    if (status == UINT32_C(0x80000000) || line == INT32_MIN || !toolbox_assert_append(message, toc + 0x84c, true))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    bool ok;
+    switch (status) {
+    case 0x000ec0da:
+        ok = toolbox_assert_append(message, toc + 0x294, true) && toolbox_assert_append(message, expression, false) &&
+             toolbox_assert_append(message, toc + 0x85a, true);
+        break;
+    case 0x000ec0db:
+    case 0x000ec0de:
+        ok = toolbox_assert_append(message, expression, false);
+        break;
+    default:
+        ok = toolbox_assert_append(message, toc + 0x863, true) && toolbox_assert_number(message, (int32)status);
+        break;
+    }
+    if (ok && status != 0x000ec0db) {
+        Byte first;
+        ok = details && toolbox_utils_read_byte(details, &first);
+        if (ok && first)
+            ok = toolbox_assert_append(message, toc + 0x86a, true) && toolbox_assert_append(message, details, false);
+        ok = ok && toolbox_assert_append(message, toc + 0x870, true) &&
+             toolbox_assert_append(message, filename, false) && toolbox_assert_append(message, toc + 0x879, true) &&
+             toolbox_assert_number(message, line);
+    }
+    if (!ok || !toolbox_assert_append(message, toc + 0x296, true))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+    const uint32 debug = US_TO_SYN68K(message);
+    return cfp_import(&ref, 0x7dc4, "InterfaceLib", "DebugStr", &debug, 1, NULL);
+}
+
 #endif

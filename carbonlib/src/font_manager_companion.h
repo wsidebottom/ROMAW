@@ -2365,4 +2365,382 @@ static int carbon_font_manager_fs_GetAdvanceWidth(ROMlib_carbon_ppc_frame* call)
            font_scaler_result(call, 0);
 }
 
+static int font_manager_adjust_text_bounds(uint32 style, int16 advance, uint16 bounds[4])
+{
+    const Byte* fields = ROMlib_carbon_try_guest_memory(style, 0x71, 0);
+    if (!fields)
+        return 0;
+    const int16 left = (int16)CW(bounds[1]);
+    int16 right = (int16)CW(bounds[3]);
+    int16 bottom = (int16)CW(bounds[2]);
+    if (fields[0x32]) {
+        if (left > 0)
+            bounds[1] = 0;
+        if (right < advance)
+            right = advance + MIN(0, left);
+        bottom = fields[0x36] + 1;
+    }
+    int left_overhang = 0, right_overhang = 0;
+    if (fields[0x70] & 2) {
+        left_overhang = fields[0x2f] * (fields[0x36] - 1) / 16;
+        right_overhang = fields[0x2f] * (fields[0x35] - 1) / 16 - (int8)fields[0x34];
+    }
+    int outline = fields[0x33] & 3;
+    if (outline)
+        ++outline;
+    bounds[1] = CW((int16)CW(bounds[1]) - left_overhang);
+    bounds[2] = CW(bottom + outline);
+    bounds[3] = CW(right + fields[0x2e] + right_overhang + outline);
+    return 1;
+}
+
+static int font_manager_text_bounds_scale(const ROMlib_carbon_reference* reference, uint16 bounds[4], uint32 numerator,
+                                          uint32 denominator)
+{
+    const uint32 unit = 0x01000100;
+    if (numerator == unit && denominator == unit)
+        return 1;
+    _Alignas(16) uint32 from[2] = {0, CL(denominator)};
+    _Alignas(16) uint32 to[2] = {0, CL(numerator)};
+    const uint32 scale[] = {US_TO_SYN68K(bounds), US_TO_SYN68K(from), US_TO_SYN68K(to)};
+    return cfp_import(reference, 0x2b9ac, "InterfaceLib", "MapRect", scale, NELEM(scale), NULL);
+}
+
+static int font_manager_text_bounds_layout(const ROMlib_carbon_reference* reference, uint32 count, uint32 text,
+                                           uint32 widths, uint32 table, uint16 bounds[4], uint32* numerator,
+                                           uint32* denominator, uint32* status)
+{
+    const uint32 toc = US_TO_SYN68K(reference->toc), cache_number = toc + 0x1318;
+    const uint32 style = table + 0x638;
+    uint32 cache, serial, previous_serial, allocator_slot, allocator;
+    Byte length, mode, outline;
+    if (!cfp_get(toc - 0x2c8, &cache) || !cache || !toolbox_utils_read_byte(cache, &length) ||
+        !cfp_get(table + 0x400, &serial) || !cfp_get(cache_number, &previous_serial) ||
+        !cfp_get(toc - 0x2d0, &allocator_slot) || !allocator_slot || !cfp_get(allocator_slot, &allocator) ||
+        !toolbox_utils_read_byte(style + 0x73, &mode) || !toolbox_utils_read_byte(style + 0x33, &outline))
+        return 0;
+
+    _Alignas(16) uint32 layout_record[22] = {0};
+    layout_record[2] = CL(0x20);
+    layout_record[3] = CL(allocator);
+    const uint32 layout = US_TO_SYN68K(layout_record);
+    const Byte* source = ROMlib_carbon_try_guest_memory(text, count, 0);
+    Byte* cached_text = ROMlib_carbon_try_guest_memory(cache + 1, count, 1);
+    if (!source || !cached_text)
+        return 0;
+    if (count == length && serial == previous_serial && memcmp(source, cached_text, count) == 0) {
+        if (!cfp_private(reference, 0x2afec, &layout, 1, NULL))
+            return 0;
+    }
+    else {
+        const uint32 make[] = {widths, count, text, layout};
+        if (!cfp_write(cache_number, serial) || !font_manager_companion_byte(cache, count))
+            return 0;
+        memmove(cached_text, source, count);
+        if (!cfp_private(reference, 0x2b004, make, NELEM(make), status))
+            return 0;
+        if (!layout_record[0])
+            return font_manager_companion_byte(cache, 0);
+        if (!cfp_private(reference, 0x2afd4, &layout, 1, NULL))
+            return 0;
+    }
+
+    _Alignas(16) uint32 metrics[2] = {0};
+    const uint32 measure[] = {widths, layout, mode, US_TO_SYN68K(metrics)};
+    if (!cfp_private(reference, 0x2b034, measure, NELEM(measure), status))
+        return 0;
+    if (*status)
+        return font_manager_companion_byte(cache, 0);
+    const uint32 extent[] = {layout, 0, CL(layout_record[0]), US_TO_SYN68K(bounds), 0};
+    if (!cfp_private(reference, 0x2b01c, extent, NELEM(extent), NULL) || !cfp_get(style + 0x3a, numerator) ||
+        !cfp_get(style + 0x3e, denominator) ||
+        !font_manager_adjust_text_bounds(style, (int32)CL(metrics[0]) >> 16, bounds))
+        return 0;
+    if (outline) {
+        for (unsigned i = 0; i < 4; ++i)
+            bounds[i] = CW((int16)CW(bounds[i]) - 1);
+    }
+    return 2;
+}
+
+static int carbon_font_manager_QDTextBounds(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = font_manager_companion_reference("QDTextBounds", 0x331c, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    /* The guest layout worker expects the Font Manager swap handler to
+       populate its private strike and width records. On ROMAW's ports the
+       installed QuickDraw vector owns text measurement. */
+    if (!ROMlib_carbon_toolbox_vector_matches(0x1204, &reference, 0xe374))
+        return carbon_vector_QDTextBounds(call);
+    const uint32 text = call->words[1], output = call->words[2], toc = US_TO_SYN68K(reference.toc);
+    uint16* result = output ? ROMlib_carbon_try_guest_memory(output, 8, 1) : NULL;
+    int16 length = call->words[0];
+    if (!result || (length > 0 && !ROMlib_carbon_try_guest_memory(text, length, 0)))
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+    memset(result, 0, 8);
+    if (length <= 0)
+        return 1;
+
+    uint32 port, procedures, unity_table, unit;
+    if (!cfp_private(&reference, 0x2b0dc, NULL, 0, &port) || !port || !cfp_get(port + 0x68, &procedures) ||
+        !cfp_get(toc - 0x350, &unity_table) || !unity_table || !cfp_get(unity_table, &unit))
+        return 0;
+    if (length >= 0x100) {
+        uint32 kind;
+        for (length = 0xfc; length < 0x100; ++length) {
+            const uint32 locate[] = {text, (uint32)length};
+            if (!cfp_import(&reference, 0x2b94c, "InterfaceLib", "CharByte", locate, NELEM(locate), &kind))
+                return 0;
+            if (kind == 1 || (length == 0xfc && !kind))
+                break;
+        }
+        if (length == 0x100)
+            return ROMlib_carbon_invoke_frame(reference.function, call);
+    }
+
+    uint32 status, widths, table;
+    const uint32 setup[] = {unit, unit};
+    _Alignas(16) uint16 bounds[4] = {0};
+    if (!cfp_private(&reference, 0x2b31c, setup, NELEM(setup), &status))
+        return 0;
+    if (status)
+        return toolbox_utils_write_half(0xd6e, status);
+    if (!cfp_get(0xb2a, &widths) || !widths || !cfp_get(widths, &table) || !table)
+        return 0;
+    const uint32 style = table + 0x638;
+    Byte bitmap_options, text_options;
+    if (!toolbox_utils_read_byte(table + 0x65e, &bitmap_options) ||
+        !toolbox_utils_read_byte(table + 0x65f, &text_options))
+        return 0;
+
+    bool complete = true, finish = true;
+    uint32 numerator = unit, denominator = unit;
+    if (procedures || (!bitmap_options && !text_options)) {
+        _Alignas(16) uint32 num = CL(unit), den = CL(unit);
+        _Alignas(16) uint16 info[4] = {0};
+        uint32 fp = 0, advance;
+        const uint32 measure[] = {(uint32)length, text, US_TO_SYN68K(&num), US_TO_SYN68K(&den), US_TO_SYN68K(info)};
+        if (procedures && !cfp_get(procedures + 0x28, &fp))
+            return 0;
+        if (fp) {
+            const uint32 invoke[] = {fp, 0xffa0, measure[0], measure[1], measure[2], measure[3], measure[4]};
+            complete =
+                cfp_import(&reference, 0x2b964, "InterfaceLib", "CallUniversalProc", invoke, NELEM(invoke), &advance);
+        }
+        else {
+            complete = cfp_import(&reference, 0x2b97c, "InterfaceLib", "StdTxMeas", measure, NELEM(measure), &advance);
+        }
+        if (complete) {
+            bounds[0] = CW(-(int16)CW(info[0]));
+            bounds[2] = info[1];
+            bounds[3] = CW((int16)advance);
+            numerator = CL(num);
+            denominator = CL(den);
+            complete = font_manager_adjust_text_bounds(style, (int16)advance, bounds);
+        }
+    }
+    else {
+        uint32 format;
+        Byte bitmap_depth;
+        if (!cfp_get(table + 0x68e, &format) || !toolbox_utils_read_byte(table + 0x6e2, &bitmap_depth))
+            return 0;
+        if (format == TICK("NFNT") && bitmap_depth >= 2) {
+            const uint32 bitmap[] = {widths, (uint32)length, text, output};
+            return cfp_private(&reference, 0x30b8, bitmap, NELEM(bitmap), NULL);
+        }
+        const int measured = font_manager_text_bounds_layout(&reference, length, text, widths, table, bounds,
+                                                             &numerator, &denominator, &status);
+        complete = measured != 0;
+        finish = measured == 2;
+    }
+    if (complete && finish)
+        complete = font_manager_text_bounds_scale(&reference, bounds, numerator, denominator) &&
+                   cfp_private(&reference, 0x2b334, &widths, 1, NULL);
+    if (!complete || !toolbox_utils_write_half(0xd6e, status))
+        return 0;
+    memcpy(result, bounds, sizeof(bounds));
+    return 1;
+}
+
+static void font_manager_image_include(int16 bounds[4], int16 x, int16 y)
+{
+    bounds[0] = MIN(bounds[0], (int)y - 1);
+    bounds[1] = MIN(bounds[1], (int)x - 1);
+    bounds[2] = MAX(bounds[2], (int)y + 1);
+    bounds[3] = MAX(bounds[3], (int)x + 1);
+}
+
+static int font_manager_image_adjust(const ROMlib_carbon_reference* reference, uint32 layout, uint32 first_point,
+                                     uint32 last_point, uint32* pen, int16 bounds[4])
+{
+    uint32 rotation, ascent, descent, cosine = 0, sine = 0;
+    if (!cfp_get(layout + 0x28, &rotation) || !cfp_get(layout + 0x48, &ascent) || !cfp_get(layout + 0x4c, &descent))
+        return 0;
+    uint32 dx = 0, dy = 0u - ascent;
+    if (rotation) {
+        const uint32 radians[] = {rotation, 0x478};
+        uint32 angle, fraction;
+        if (!cfp_import(reference, 0x2b70c, "InterfaceLib", "FixMul", radians, NELEM(radians), &angle) ||
+            !cfp_import(reference, 0x2be44, "InterfaceLib", "FracCos", &angle, 1, &fraction) ||
+            !cfp_import(reference, 0x2be5c, "InterfaceLib", "Frac2Fix", &fraction, 1, &cosine) ||
+            !cfp_import(reference, 0x2be74, "InterfaceLib", "FracSin", &angle, 1, &fraction) ||
+            !cfp_import(reference, 0x2be5c, "InterfaceLib", "Frac2Fix", &fraction, 1, &sine))
+            return 0;
+        if ((int32)rotation < 0 || rotation > 0x005a0000u)
+            ascent += descent;
+        const uint32 horizontal[] = {ascent, sine};
+        const uint32 vertical[] = {ascent, cosine};
+        if (!cfp_import(reference, 0x2b70c, "InterfaceLib", "FixMul", horizontal, NELEM(horizontal), &dx) ||
+            !cfp_import(reference, 0x2b70c, "InterfaceLib", "FixMul", vertical, NELEM(vertical), &dy))
+            return 0;
+        dy = 0u - dy;
+    }
+    uint32 x, y;
+    if (!cfp_get(first_point, &x) || !cfp_get(first_point + 4, &y))
+        return 0;
+    int16 h = (int32)(x + dx + 0x8000u) >> 16, v = (int32)(y - dy + 0x8000u) >> 16;
+    font_manager_image_include(bounds, h, v);
+    if (rotation) {
+        const uint32 horizontal[] = {descent, cosine};
+        const uint32 vertical[] = {descent, sine};
+        uint32 extra_x, extra_y;
+        if (!cfp_import(reference, 0x2b70c, "InterfaceLib", "FixMul", horizontal, NELEM(horizontal), &extra_x) ||
+            !cfp_import(reference, 0x2b70c, "InterfaceLib", "FixMul", vertical, NELEM(vertical), &extra_y))
+            return 0;
+        dx -= extra_x;
+        dy -= extra_y;
+    }
+    else {
+        dx -= descent;
+    }
+    if (!cfp_get(last_point, &x) || !cfp_get(last_point + 4, &y))
+        return 0;
+    h = (int32)(x + dx + 0x8000u) >> 16;
+    v = (int32)(y - dy + 0x8000u) >> 16;
+    *pen = ((uint32)(uint16)v << 16) | (uint16)h;
+    font_manager_image_include(bounds, h, v);
+    return 1;
+}
+
+static int carbon_font_manager_QDGetImageBoundingBoxWithWidth(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition =
+        font_manager_companion_reference("QDGetImageBoundingBoxWithWidth", 0x2a518, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 layout = call->words[0], first = call->words[2], last = call->words[3], flags = call->words[4],
+                 output = call->words[5], toc = US_TO_SYN68K(reference.toc);
+    uint32 pen = call->words[1], glyph_count;
+    if (first >= last)
+        return font_scaler_result(call, (uint32)-0x2263);
+    if (!layout || !cfp_get(layout, &glyph_count))
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+    if (last > glyph_count)
+        return font_scaler_result(call, (uint32)-0x2263);
+    if (output && !ROMlib_carbon_try_guest_memory(output, 8, 1))
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+
+    _Alignas(16) Byte working[0x90] = {0};
+    const uint32 scratch = US_TO_SYN68K(working);
+    uint32 buffer, widths, status = 0;
+    if (!cfp_get(toc + 0x1348, &buffer) || !cfp_get(layout + 0x14, &widths))
+        return 0;
+    const Byte* defaults = ROMlib_carbon_try_guest_memory(toc + 0x1c88, 16, 0);
+    if (!defaults)
+        return 0;
+    memcpy(working + 4, defaults, 16);
+    if (!cfp_write(scratch + 0x24, 0x20) || !cfp_write(scratch + 0x28, buffer) || !cfp_write(scratch + 0x30, widths))
+        return 0;
+    int16 bounds[4] = {INT16_MAX, INT16_MAX, -INT16_MAX, -INT16_MAX};
+    if (!(flags & 1)) {
+        const uint32 position[] = {layout, pen, flags | 1, output};
+        if (!cfp_private(&reference, 0x24f48, &layout, 1, &status))
+            return 0;
+        if (status)
+            return font_scaler_result(call, (uint32)-0x2263);
+        if (!cfp_private(&reference, 0x2aefc, position, NELEM(position), &status))
+            return 0;
+        if (status)
+            return font_scaler_result(call, (uint32)-0x2263);
+    }
+
+    for (uint32 start = first; start < last;) {
+        const uint32 slice[] = {layout, start, first, last, scratch + 0x74, scratch + 0x78, scratch, 0};
+        uint32 end, storage;
+        if (!cfp_private(&reference, 0x25430, slice, NELEM(slice), &status) || !cfp_get(scratch + 0x74, &end) ||
+            !cfp_get(scratch + 0x78, &storage))
+            return 0;
+        if (!end || status)
+            break;
+        if (end <= start || !storage)
+            return font_scaler_result(call, (uint32)-0x2263);
+        if (end > last) {
+            end = last;
+            if (!cfp_write(scratch + 0x74, end))
+                return 0;
+        }
+
+        const uint32 count = end - start;
+        uint32 row_bytes, records;
+        if (!cfp_write(scratch + 0x1c, count) || !cfp_get(scratch + 0x28, &buffer) || !buffer ||
+            !cfp_get(layout + 8, &row_bytes) || !cfp_get(layout + 0xc, &records) || !records)
+            return 0;
+        for (uint32 i = 0; i < count; ++i) {
+            uint16 glyph;
+            if (!toolbox_utils_read_half(records + (start + i) * row_bytes, &glyph) ||
+                !toolbox_utils_write_half(buffer + i * 0x20, glyph) ||
+                !toolbox_utils_write_half(buffer + i * 0x20 + 4, 0))
+                return 0;
+        }
+
+        const uint32 acquire[] = {scratch + 0x1c, storage};
+        uint32 vector;
+        if (!cfp_private(&reference, 0x258dc, acquire, NELEM(acquire), &vector))
+            return 0;
+        bool ok = true;
+        if (vector) {
+            uint32 rotation = 0;
+            ok = cfp_get(layout + 0x28, &rotation);
+            const uint32 make_points[] = {layout, start, last, rotation, 0, scratch + 4};
+            const uint32 last_points[] = {layout, start, scratch + 0x1c, scratch + 0x0c};
+            uint32 measure[] = {scratch + 0x1c, 0, count, scratch + 0x14, 1};
+            uint16 rect[4];
+            for (unsigned i = 0; i < 4; ++i)
+                rect[i] = CW(bounds[i]);
+            memcpy(working + 0x14, rect, sizeof(rect));
+            ok = ok && cfp_private(&reference, 0x259ac, make_points, NELEM(make_points), NULL) &&
+                 cfp_write(scratch + 0xc, 0) && cfp_write(scratch + 0x10, 0) &&
+                 cfp_private(&reference, 0x25fa8, last_points, NELEM(last_points), NULL) &&
+                 cfp_get(scratch + 0x1c, &row_bytes);
+            measure[2] = row_bytes;
+            ok = ok && cfp_private(&reference, 0x24bfc, measure, NELEM(measure), NULL);
+            if (ok) {
+                memcpy(rect, working + 0x14, sizeof(rect));
+                for (unsigned i = 0; i < 4; ++i)
+                    bounds[i] = CW(rect[i]);
+                if (working[0] & 4)
+                    ok = font_manager_image_adjust(&reference, layout, scratch + 4, scratch + 0x0c, &pen, bounds);
+            }
+        }
+        if (!cfp_import(&reference, 0x2be8c, "GlyphsCache", "ReleaseGlyphVectorLock", &vector, 1, NULL) || !ok)
+            return 0;
+        start = end;
+    }
+
+    if (bounds[0] == INT16_MAX && bounds[1] == INT16_MAX && bounds[2] == -INT16_MAX && bounds[3] == -INT16_MAX)
+        memset(bounds, 0, sizeof(bounds));
+    else if (working[0] & 1)
+        ++bounds[3];
+    if (output) {
+        for (unsigned i = 0; i < 4; ++i) {
+            if (!toolbox_utils_write_half(output + 2 * i, bounds[i]))
+                return 0;
+        }
+    }
+    return font_scaler_result(call, status);
+}
+
 #endif

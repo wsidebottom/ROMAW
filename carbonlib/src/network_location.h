@@ -1291,6 +1291,518 @@ static int nsl_classic_reference(const char* name, uint32 offset, ROMlib_carbon_
     return ROMlib_carbon_invoke_frame(ref->function, call) ? 2 : 0;
 }
 
+static int carbon_classic_nsl_SetTimeouts(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = nsl_classic_reference("SetTimeouts", 0x5384, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 request = call->words[0];
+    uint32 deadline = 0, interval = 0;
+    if (request &&
+        (request > UINT32_MAX - 0x24 || !cfp_get(request + 0x1c, &deadline) || !cfp_get(request + 0x20, &interval)))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+    uint32 tick;
+    if (!cfp_import(&ref, 0x17c6c, "InterfaceLib", "TickCount", NULL, 0, &tick))
+        return 0;
+    if ((deadline && !cfp_write(request + 0x1c, deadline + tick)) || (interval && !cfp_write(request + 0x18, tick)))
+        return 0;
+    call->words[0] = tick;
+    return 1;
+}
+
+static int carbon_classic_nsl_GetNSLPluginInfoResHandle(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = nsl_classic_reference("GetNSLPluginInfoResHandle", 0x557c, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 spec = call->words[0], output = call->words[2];
+    if (!spec || !ROMlib_carbon_try_guest_memory(spec, sizeof(FSSpec), 0) || !output ||
+        !ROMlib_carbon_try_guest_memory(output, 4, 1))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    uint32 previous, file;
+    const uint32 open[] = {spec, fsRdPerm};
+    if (!cfp_import(&ref, 0x17a8c, "InterfaceLib", "CurResFile", NULL, 0, &previous) ||
+        !cfp_import(&ref, 0x17abc, "InterfaceLib", "FSpOpenResFile", open, NELEM(open), &file))
+        return 0;
+    uint32 status = 0, resource = 0;
+    bool handled = cfp_import(&ref, 0x17aa4, "InterfaceLib", "UseResFile", &file, 1, NULL) &&
+                   cfp_import(&ref, 0x17ad4, "InterfaceLib", "ResError", NULL, 0, &status);
+    if (handled && !(int16)status) {
+        const uint32 lookup[] = {TICK("NSLI"), (uint32)(int32)(int16)call->words[1]};
+        handled = cfp_import(&ref, 0x17aec, "InterfaceLib", "GetResource", lookup, NELEM(lookup), &resource);
+        if (handled && !resource) {
+            handled = cfp_import(&ref, 0x17ad4, "InterfaceLib", "ResError", NULL, 0, &status) && cfp_write(output, 0);
+        }
+    }
+    Handle copy = NULL;
+    if (handled && resource) {
+        uint32 size;
+        handled = cfp_import(&ref, 0x17984, "InterfaceLib", "GetHandleSize", &resource, 1, &size);
+        if (handled && (int32)size >= 0) {
+            OSErr error;
+            copy = C_TempNewHandle(size, &error);
+            handled = cfp_write(output, US_TO_SYN68K_CHECK0(copy));
+            if (handled && copy) {
+                uint32 source, destination;
+                handled = cfp_get(resource, &source) && cfp_get(US_TO_SYN68K(copy), &destination) &&
+                          cfp_move(destination, source, size);
+            }
+            else if (handled) {
+                Byte failure = (Byte)memFullErr;
+                const uint32 report[] = {US_TO_SYN68K(ref.toc) + 0x1273, US_TO_SYN68K(&failure), 0};
+                handled = cfp_private(&ref, 0x171c0, report, NELEM(report), NULL);
+            }
+        }
+        else
+            handled = false;
+    }
+    const bool released = !resource || cfp_import(&ref, 0x17b04, "InterfaceLib", "ReleaseResource", &resource, 1, NULL);
+    const bool closed = cfp_import(&ref, 0x17b1c, "InterfaceLib", "CloseResFile", &file, 1, NULL);
+    const bool restored = cfp_import(&ref, 0x17aa4, "InterfaceLib", "UseResFile", &previous, 1, NULL);
+    if (!handled || !released || !closed || !restored) {
+        if (copy) {
+            DisposHandle(copy);
+            cfp_write(output, 0);
+        }
+        return 0;
+    }
+    return nsl_result(call, (int32)(int16)status);
+}
+
+/* NSLI uses short Pascal strings and two lists with big-endian counts. */
+static bool nsl_plugin_short_string(const Byte* bytes, uint32 size, uint32* position)
+{
+    if (*position >= size)
+        return false;
+    const unsigned length = bytes[*position];
+    if (length > INT8_MAX || length >= size - *position)
+        return false;
+    *position += length + 1;
+    return true;
+}
+
+static bool nsl_plugin_string_list(const Byte* bytes, uint32 size, uint32* position, uint32* start)
+{
+    if (size - *position < 2)
+        return false;
+    const unsigned count = (unsigned)bytes[*position] << 8 | bytes[*position + 1];
+    *position += 2;
+    *start = *position;
+    for (unsigned i = 0; i < count; ++i)
+        if (!nsl_plugin_short_string(bytes, size, position))
+            return false;
+    return true;
+}
+
+static int carbon_classic_nsl_GetNSLPluginInfoFromHandle(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = nsl_classic_reference("GetNSLPluginInfoFromHandle", 0x4d08, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 handle = call->words[0], output = call->words[1];
+    if (!handle)
+        return nsl_result(call, noErr);
+    if (!output || !ROMlib_carbon_try_guest_memory(output, 4, 1))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    uint32 size, address;
+    if (!cfp_import(&ref, 0x17984, "InterfaceLib", "GetHandleSize", &handle, 1, &size))
+        return 0;
+    if (size < 4 || size > UINT16_MAX - 24 || !cfp_get(handle, &address) || !address)
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+    const Byte* bytes = ROMlib_carbon_try_guest_memory(address, size, 0);
+    uint32 position = 4, first, second;
+    if (!bytes || !nsl_plugin_short_string(bytes, size, &position))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+    const unsigned saved = position - 4;
+    if (!nsl_plugin_short_string(bytes, size, &position))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+    const unsigned name = position;
+    if (!nsl_plugin_short_string(bytes, size, &position))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+    const unsigned name_size = position - name;
+    if (!nsl_plugin_string_list(bytes, size, &position, &first))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+    const unsigned first_size = position - first;
+    if (!nsl_plugin_string_list(bytes, size, &position, &second))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+    const unsigned second_size = position - second;
+
+    if (!cfp_import(&ref, 0x178f4, "InterfaceLib", "HLock", &handle, 1, NULL))
+        return 0;
+    const uint32 allocate[] = {size + 24, 1};
+    uint32 record = 0;
+    bool handled = cfp_private(&ref, 0x58d0, allocate, NELEM(allocate), &record);
+    if (handled && record) {
+        Byte* destination = ROMlib_carbon_try_guest_memory(record, size + 24, 1);
+        handled = destination != NULL;
+        if (destination) {
+            const unsigned first_offset = 24 + name_size;
+            const unsigned second_offset = first_offset + (first_size ? first_size : 1);
+            const unsigned saved_offset = second_offset + (second_size ? second_size : 1);
+            destination[12] = bytes[0];
+            destination[13] = bytes[2];
+            nsl_store_word(destination + 14, size + 24);
+            nsl_store_word(destination + 16, 24);
+            nsl_store_word(destination + 18, first_offset);
+            nsl_store_word(destination + 20, second_offset);
+            nsl_store_word(destination + 22, saved_offset);
+            memcpy(destination + 24, bytes + name + 1, name_size - 1);
+            destination[24 + name_size - 1] = 0;
+            if (first_size)
+                memcpy(destination + first_offset, bytes + first, first_size);
+            else
+                destination[first_offset] = 0;
+            if (second_size)
+                memcpy(destination + second_offset, bytes + second, second_size);
+            else
+                destination[second_offset] = 0;
+            memcpy(destination + saved_offset, bytes + 4, saved);
+        }
+    }
+    const bool unlocked = cfp_import(&ref, 0x1790c, "InterfaceLib", "HUnlock", &handle, 1, NULL);
+    if (handled && unlocked && cfp_write(output, record))
+        return nsl_result(call, record ? noErr : memFullErr);
+    if (record) {
+        const uint32 discard[] = {record, 1};
+        cfp_private(&ref, 0x5980, discard, NELEM(discard), NULL);
+    }
+    return 0;
+}
+
+static int nsl_classic_object_method(uint32 list, uint32 method, const uint32* args, unsigned argc, uint32* result)
+{
+    uint32 table, callback;
+    return list && cfp_get(list, &table) && table && cfp_get(table + method, &callback) &&
+           cfp_callback(callback, args, argc, result);
+}
+
+static int nsl_scheduler_find_thread(uint32 list, uint32 thread, bool reverse, uint32* index)
+{
+    uint32 count;
+    if (!nsl_classic_object_method(list, 0x24, &list, 1, &count))
+        return 0;
+    *index = 0;
+    if ((int32)count <= 0)
+        return 1;
+    for (uint32 i = 1; i <= count; ++i) {
+        const uint32 position = reverse ? count - i + 1 : i;
+        const uint32 args[] = {list, position};
+        uint32 item;
+        if (!nsl_classic_object_method(list, 0x14, args, NELEM(args), &item))
+            return 0;
+        if (item == thread) {
+            *index = position;
+            break;
+        }
+    }
+    return 1;
+}
+
+static int carbon_classic_nsl_NSLInstallScheduler(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = nsl_classic_reference("NSLInstallScheduler", 0x2a30, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 toc = US_TO_SYN68K(ref.toc);
+    Byte installed;
+    uint32 list, status, scheduler;
+    if (!toolbox_utils_read_byte(toc + 0x39c, &installed))
+        return 0;
+    if (installed)
+        return nsl_result(call, -0x104b);
+    if (!cfp_get(toc + 0x3ac, &list))
+        return 0;
+    if (!list) {
+        if (!cfp_private(&ref, 0x4cc, NULL, 0, &status))
+            return 0;
+        if ((int16)status)
+            return nsl_result(call, -0x1050);
+        if (!cfp_get(toc + 0x3ac, &list))
+            return 0;
+    }
+    uint32 thread = 0;
+    const uint32 output = US_TO_SYN68K(&thread);
+    if (!cfp_import(&ref, 0x17bac, "ThreadsLib", "GetCurrentThread", &output, 1, &status))
+        return 0;
+    if (!(int16)status) {
+        uint32 index;
+        const uint32 current = CL(thread);
+        if (!nsl_scheduler_find_thread(list, current, false, &index) || !cfp_write(toc + 0x3a0, index ? 0 : current))
+            return 0;
+        if (!index) {
+            const uint32 append[] = {list, output};
+            if (!nsl_classic_object_method(list, 0xc, append, NELEM(append), NULL))
+                return 0;
+        }
+        if (!cfp_write(toc + 0x3a8, current))
+            return 0;
+    }
+
+    const uint32 saved = toc + 0x3a4;
+    if (!cfp_import(&ref, 0x17e7c, "ThreadsLib", "GetThreadScheduler", &saved, 1, &status))
+        return 0;
+    if (!(int16)status) {
+        Byte* flag = ROMlib_carbon_try_guest_memory(toc + 0x39c, 1, 1);
+        if (!flag || !cfp_get(toc + 0x11c, &scheduler))
+            return 0;
+        *flag = 1;
+        if (!cfp_import(&ref, 0x17e64, "ThreadsLib", "SetThreadScheduler", &scheduler, 1, &status))
+            return 0;
+    }
+    return nsl_result(call, (int32)(int16)status);
+}
+
+static int carbon_classic_nsl_NSLRemoveScheduler(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = nsl_classic_reference("NSLRemoveScheduler", 0x2ba0, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 toc = US_TO_SYN68K(ref.toc);
+    Byte* installed = ROMlib_carbon_try_guest_memory(toc + 0x39c, 1, 1);
+    if (!installed)
+        return 0;
+    if (!*installed)
+        return nsl_result(call, -0x104b);
+    uint32 scheduler, status;
+    if (!cfp_get(toc + 0x3a4, &scheduler) ||
+        !cfp_import(&ref, 0x17e64, "ThreadsLib", "SetThreadScheduler", &scheduler, 1, &status))
+        return 0;
+    *installed = 0;
+
+    uint16 users;
+    uint32 process, list;
+    if (!toolbox_utils_read_half(toc + 0x396, &users) || !cfp_get(toc + 0x398, &process) ||
+        !cfp_get(toc + 0x3ac, &list))
+        return 0;
+    if ((int16)users <= 0 || !process) {
+        if (!list)
+            return nsl_result(call, -0x104b);
+        const uint32 dispose[] = {list, 1};
+        if (!nsl_classic_object_method(list, 8, dispose, NELEM(dispose), NULL) || !cfp_write(toc + 0x3ac, 0))
+            return 0;
+    }
+    else {
+        uint32 thread, index;
+        if (!cfp_get(toc + 0x3a0, &thread))
+            return 0;
+        if (list && thread) {
+            if (!nsl_scheduler_find_thread(list, thread, true, &index))
+                return 0;
+            const uint32 remove[] = {list, index};
+            if (index && !nsl_classic_object_method(list, 0x18, remove, NELEM(remove), NULL))
+                return 0;
+        }
+    }
+    return nsl_result(call, (int32)(int16)status);
+}
+
+static int carbon_classic_nsl_SetZoneForPlugins(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = nsl_classic_reference("_NSLSetZoneForPlugins", 0xedf4, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    uint32 manager, list;
+    if (!cfp_get(US_TO_SYN68K(ref.toc) + 0x3ec, &manager))
+        return 0;
+    if (!manager)
+        return 1;
+    if (!cfp_get(manager + 4, &list))
+        return 0;
+    if (!list)
+        return 1;
+
+    uint32 iterator[4] = {0}, plugin = 0;
+    const uint32 cursor = US_TO_SYN68K(iterator);
+    const uint32 init[] = {cursor, list, 0};
+    const uint32 next[] = {cursor, US_TO_SYN68K(&plugin)};
+    const uint32 finish[] = {cursor, UINT32_MAX};
+    if (!cfp_private(&ref, 0x7fac, init, NELEM(init), NULL))
+        return 0;
+    uint32 found;
+    bool ok;
+    while ((ok = cfp_private(&ref, 0x8230, next, NELEM(next), &found)) && (Byte)found) {
+        const uint32 object = CL(plugin);
+        if (object > UINT32_MAX - 0xdc || !cfp_write(object + 0xdc, call->words[0])) {
+            ok = false;
+            break;
+        }
+    }
+    const bool finished = cfp_private(&ref, 0x8048, finish, NELEM(finish), NULL);
+    return ok && finished;
+}
+
+static int carbon_classic_nsl_GetNSLErrorStringsFromResource(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = nsl_classic_reference("GetNSLErrorStringsFromResource", 0x52a8, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+
+    uint32 resource = 0;
+    ROMlib_carbon_ppc_frame open = {.words = {call->words[1], call->words[2], US_TO_SYN68K(&resource)}};
+    if (!carbon_GetNSLErrorStringsResHandle(&open))
+        return 0;
+    OSErr status = (int16)open.words[0];
+    if (status)
+        return nsl_result(call, status);
+    const uint32 address = CL(resource);
+    Handle handle = address ? ROMlib_carbon_try_guest_memory(address, sizeof *handle, 0) : NULL;
+    char description[256] = {0}, solution[256] = {0};
+    status = nsl_error_strings(handle, call->words[0], description, solution, NULL);
+    if (handle)
+        DisposHandle(handle);
+    return nsl_write_error_strings(call, call->words[3], call->words[4], description, solution, status);
+}
+
+static int carbon_classic_nsl_ProcessManagerInitialization(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = nsl_classic_reference("_NSLProcessManagerInitialization", 0xeaa4, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 gestalt[] = {TICK("nsl "), 1};
+    uint32 state;
+    const uint32 allocate[] = {0x28, 1};
+    if (!cfp_import(&ref, 0x17ec4, "InterfaceLib", "NewGestaltValue", gestalt, NELEM(gestalt), NULL) ||
+        !cfp_private(&ref, 0x58d0, allocate, NELEM(allocate), &state))
+        return 0;
+    if (state && !cfp_private(&ref, 0x5c1c, &state, 1, NULL))
+        return 0;
+    return cfp_write(US_TO_SYN68K(ref.toc) + 0x3e0, state);
+}
+
+static int nsl_classic_destroy_object(uint32 object)
+{
+    const uint32 args[] = {object, 1};
+    return !object || nsl_classic_object_method(object, 8, args, NELEM(args), NULL);
+}
+
+static int nsl_classic_destroy_slot(uint32 slot, bool clear_first)
+{
+    uint32 object;
+    if (!cfp_get(slot, &object))
+        return 0;
+    if (!object)
+        return 1;
+    if (clear_first && !cfp_write(slot, 0))
+        return 0;
+    const bool destroyed = nsl_classic_destroy_object(object);
+    const bool cleared = clear_first || cfp_write(slot, 0);
+    return destroyed && cleared;
+}
+
+static int carbon_classic_nsl_ProcessManagerQuitTime(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = nsl_classic_reference("_NSLProcessManagerQuitTime", 0xeb34, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 toc = US_TO_SYN68K(ref.toc), gestalt = TICK("nsl ");
+    Byte* flags = ROMlib_carbon_try_guest_memory(toc + 0x3dc, 2, 1);
+    if (!flags || !cfp_import(&ref, 0x17e4c, "InterfaceLib", "DeleteGestaltValue", &gestalt, 1, NULL))
+        return 0;
+    bool ok = true;
+    if (flags[1]) {
+        flags[1] = 0;
+        flags[0] = 1;
+        const bool collection = nsl_classic_destroy_slot(toc + 0x2704, true);
+        const bool plugins = nsl_classic_destroy_slot(toc + 0x3ec, false);
+        ok = collection && plugins;
+    }
+
+    uint32 state;
+    if (!cfp_get(toc + 0x3e0, &state))
+        return 0;
+    if (state) {
+        uint32 items;
+        if (!cfp_get(state + 8, &items))
+            return 0;
+        const uint32 dispose_items[] = {state, items, 1};
+        const bool removed = nsl_classic_object_method(state, 0x24, dispose_items, NELEM(dispose_items), NULL);
+        const bool destroyed = nsl_classic_destroy_slot(toc + 0x3e0, false);
+        ok = ok && removed && destroyed;
+    }
+    const bool requests = nsl_classic_destroy_slot(toc + 0x3d8, false);
+    static const uint32 singleton_getters[] = {0x8c6c, 0x8ef8};
+    for (unsigned i = 0; i < NELEM(singleton_getters); ++i) {
+        uint32 object;
+        if (!cfp_private(&ref, singleton_getters[i], NULL, 0, &object))
+            return 0;
+        if (object &&
+            (!cfp_private(&ref, singleton_getters[i], NULL, 0, &object) || !nsl_classic_destroy_object(object)))
+            ok = false;
+    }
+    return ok && requests;
+}
+
+static int nsl_classic_service_idle_queue(const ROMlib_carbon_reference* ref, uint32 slot, bool dispose)
+{
+    uint32 list, size;
+    if (!cfp_get(slot, &list))
+        return 0;
+    if (!list)
+        return 1;
+    if (!cfp_get(list + 8, &size))
+        return 0;
+    if (!size)
+        return 1;
+
+    uint32 iterator[4] = {0}, item = 0, found;
+    const uint32 cursor = US_TO_SYN68K(iterator);
+    const uint32 init[] = {cursor, list, 0};
+    const uint32 next[] = {cursor, US_TO_SYN68K(&item)};
+    const uint32 finish[] = {cursor, UINT32_MAX};
+    if (!cfp_private(ref, 0x7fac, init, NELEM(init), NULL))
+        return 0;
+
+    bool ok;
+    while ((ok = cfp_private(ref, 0x8230, next, NELEM(next), &found)) && (Byte)found) {
+        const uint32 object = CL(item);
+        if (object) {
+            uint32 self;
+            ok = cfp_get(object + 0x14, &self);
+            if (ok && self == object)
+                ok = dispose ? nsl_classic_destroy_object(object) : cfp_private(ref, 0xb980, &object, 1, NULL);
+            if (!ok)
+                break;
+        }
+        if (!(ok = cfp_get(slot, &list)))
+            break;
+        const uint32 remove[] = {list, 1, 1};
+        if (!(ok = nsl_classic_object_method(list, 0x24, remove, NELEM(remove), NULL)))
+            break;
+    }
+    const bool finished = cfp_private(ref, 0x8048, finish, NELEM(finish), NULL);
+    return ok && finished;
+}
+
+static int carbon_classic_nsl_SafeIdleTime(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = nsl_classic_reference("_NSLSafeIdleTime", 0xed7c, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+
+    uint32 state;
+    if (!cfp_get(US_TO_SYN68K(ref.toc) + 0x2704, &state))
+        return 0;
+    return !state || (nsl_classic_service_idle_queue(&ref, state + 0xc, false) &&
+                      nsl_classic_service_idle_queue(&ref, state + 0x10, true));
+}
+
 /* Record readers also accept the public NSL records created without a provider. */
 static int nsl_classic_record_reference(const char* name, uint32 offset, ROMlib_carbon_ppc_frame* call,
                                        ROMlib_carbon_reference* ref)

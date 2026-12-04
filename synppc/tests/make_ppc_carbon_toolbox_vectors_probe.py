@@ -20803,6 +20803,24 @@ def appearance_state_operations(probe):
 
 ADDITIONAL_COMPANION_IMPORTS = {
     "Apple;Carbon;Multimedia": ("NewStdPixUPP", "InvokeStdPixUPP", "DisposeStdPixUPP"),
+    "DriverServicesLib": (
+        "CStrCopy",
+        "PStrCopy",
+        "CStrNCopy",
+        "PStrNCopy",
+        "CStrCat",
+        "PStrCat",
+        "CStrNCat",
+        "PStrNCat",
+        "PStrToCStr",
+        "CStrToPStr",
+        "CStrCmp",
+        "PStrCmp",
+        "CStrNCmp",
+        "PStrNCmp",
+        "CStrLen",
+        "PStrLen",
+    ),
     "NSLPPCLib": (
         "GetNumProtocolsFromNeighborhood",
         "GetPointerToNthProtocolInNeighborhood",
@@ -21409,6 +21427,61 @@ def classic_multimedia_and_network_records(probe):
 
     dispatch("NavigationFTP", "__FTPGetURLAccessState", 0, output)
     p.expect(0, "FTP reports no URL access state for a null reference")
+
+
+def driver_services_string_operations(probe):
+    p = probe.p
+
+    def call(name, *arguments):
+        probe.arguments(arguments, 0)
+        p.call(name, library="DriverServicesLib")
+
+    output, offset = fixture_pointer_and_offset(probe, b"\xA5" * 8)
+    left, _ = fixture_pointer_and_offset(probe, b"abc\x00")
+    right, _ = fixture_pointer_and_offset(probe, b"def\x00")
+    pleft, _ = fixture_pointer_and_offset(probe, b"\x03abc")
+    pright, _ = fixture_pointer_and_offset(probe, b"\x03def")
+    phigh, _ = fixture_pointer_and_offset(probe, b"\x03ab\xFF")
+    empty, _ = fixture_pointer_and_offset(probe, b"\x00")
+
+    call("CStrCopy", output, left)
+    call("CStrCat", output, right)
+    call("CStrLen", output)
+    p.expect(6, "Driver Services measures the full C concatenation")
+    call("CStrNCopy", output, left, 6)
+    probe.arguments((probe.slot(offset + 4),), 0)
+    p.expect(0x000000A5, "Driver Services zero-pads exactly the bounded C copy")
+    call("CStrNCat", output, right, 2)
+    probe.arguments((probe.slot(offset),), 0)
+    p.expect(0x61626364, "Driver Services appends the first bounded C character")
+    probe.arguments((probe.slot(offset + 4),), 0)
+    p.expect(0x650000A5, "Driver Services terminates the bounded C concatenation")
+    call("CStrNCmp", output, left, 3)
+    p.expect(0, "Driver Services compares just the requested C prefix")
+    call("CStrCmp", output, left)
+    p.expect(1, "Driver Services compares the complete C strings")
+
+    call("PStrCopy", output, pleft)
+    call("PStrNCopy", output, empty, 0)
+    call("PStrLen", output)
+    p.expect(3, "Driver Services preserves the Pascal destination on a zero-byte bounded copy")
+    call("PStrCat", output, pright)
+    call("PStrLen", output)
+    p.expect(6, "Driver Services updates the Pascal length after concatenation")
+    call("PStrNCopy", output, pleft, 2)
+    call("PStrNCat", output, pright, 1)
+    probe.arguments((probe.slot(offset),), 0)
+    p.expect(0x03616264, "Driver Services records the bounded Pascal copy and concatenation")
+    call("PStrCmp", phigh, pleft)
+    p.expect(-1, "Driver Services compares Pascal payload bytes as signed")
+    call("PStrNCmp", phigh, pleft, 2)
+    p.expect(0, "Driver Services ignores bytes beyond a bounded Pascal comparison")
+    call("PStrToCStr", output, pleft)
+    probe.arguments((probe.slot(offset),), 0)
+    p.expect(0x61626300, "Driver Services converts a Pascal string to an exact C string")
+    call("CStrToPStr", output, right)
+    probe.arguments((probe.slot(offset),), 0)
+    p.expect(0x03646566, "Driver Services converts a C string to an exact Pascal string")
 
 
 def companion_heap_scaler_operations(probe):
@@ -23083,6 +23156,7 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
             probe.section("Classic Translation manager state", lambda: companion_translation_operations(probe))
             probe.section("Classic Navigation panel and URL handling", lambda: companion_navigation_operations(probe))
             probe.section("Classic heap and scaler streaming", lambda: companion_heap_scaler_operations(probe))
+            probe.section("Driver Services strings", lambda: driver_services_string_operations(probe))
             probe.section("QuickTime callbacks and Classic network records", lambda: classic_multimedia_and_network_records(probe))
             probe.section("Classic Textension object state", lambda: classic_textension_state_operations(probe))
     if file_entries:

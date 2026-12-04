@@ -177,8 +177,8 @@ static int carbon_ToggleDate(ROMlib_carbon_ppc_frame* call)
     const uint32_t flags = CL(parameters->togFlags);
     const unsigned field = (uint8_t)call->words[1];
     const int delta = (int8_t)call->words[2];
-    if ((flags & ~carbon_date_small_range) == carbon_date_standard_fields && C_FontScript() == smRoman &&
-        !wide[0] && field >= 1 && field <= 6 && delta) {
+    if ((flags & ~carbon_date_small_range) == carbon_date_standard_fields && C_FontScript() == smRoman && !wide[0] &&
+        field >= 1 && field <= 6 && (delta == -1 || delta == 1)) {
         INTEGER date[7];
         date_to_swapped_fields(CL(wide[1]), &date[1], &date[2], &date[3], &date[4], &date[5], &date[6], NULL,
                                NULL, NULL);

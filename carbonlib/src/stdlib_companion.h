@@ -3620,6 +3620,34 @@ static int carbon_std_fwrite(ROMlib_carbon_ppc_frame* call)
     return stdlib_companion_transfer_stream(&reference, call, true);
 }
 
+static int stdlib_companion_render_stream(const ROMlib_carbon_reference* reference, ROMlib_carbon_ppc_frame* call,
+                                          uint32 stream, unsigned format_word, bool uses_va_list, bool return_formatted)
+{
+    if (!stream || stream > UINT32_MAX - 0x14)
+        return -1;
+    char* text;
+    size_t length;
+    if (!ROMlib_carbon_format_stdclib_stream(call, format_word, uses_va_list, &text, &length))
+        return -1;
+    Ptr bytes = length ? NewPtr(length) : NULL;
+    if (length && !bytes) {
+        free(text);
+        return -1;
+    }
+    if (bytes)
+        memcpy(bytes, text, length);
+    free(text);
+    ROMlib_carbon_ppc_frame write = {.words = {US_TO_SYN68K_CHECK0(bytes), 1, length, stream}};
+    const bool handled = stdlib_companion_transfer_stream(reference, &write, true);
+    if (bytes)
+        DisposPtr(bytes);
+    uint16 flags;
+    if (!handled || !toolbox_utils_read_half(stream + 0x12, &flags))
+        return 0;
+    call->words[0] = (flags & 0x20) || (!return_formatted && write.words[0] != length) ? UINT32_MAX : length;
+    return 1;
+}
+
 static int stdlib_companion_format_stream(ROMlib_carbon_ppc_frame* call, const char* name, uint32 entry,
                                           bool standard_output, bool uses_va_list)
 {
@@ -3634,30 +3662,26 @@ static int stdlib_companion_format_stream(ROMlib_carbon_ppc_frame* call, const c
             return 0;
         stream = streams + 0x18;
     }
-    if (!stream || stream > UINT32_MAX - 0x14)
+    const int rendered =
+        stdlib_companion_render_stream(&reference, call, stream, standard_output ? 0 : 1, uses_va_list, false);
+    return rendered < 0 ? ROMlib_carbon_invoke_frame(reference.function, call) : rendered;
+}
+
+static int carbon_std_doprnt(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("_doprnt", 0x7520, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 stream = call->words[2];
+    uint16 descriptor;
+    if (!stream || stream > UINT32_MAX - 0x14 || !toolbox_utils_read_half(stream + 0x14, &descriptor) ||
+        descriptor == 0x28)
         return ROMlib_carbon_invoke_frame(reference.function, call);
 
-    char* text;
-    size_t length;
-    if (!ROMlib_carbon_format_stdclib_stream(call, standard_output ? 0 : 1, uses_va_list, &text, &length))
-        return ROMlib_carbon_invoke_frame(reference.function, call);
-    Ptr bytes = length ? NewPtr(length) : NULL;
-    if (length && !bytes) {
-        free(text);
-        return ROMlib_carbon_invoke_frame(reference.function, call);
-    }
-    if (bytes)
-        memcpy(bytes, text, length);
-    free(text);
-    ROMlib_carbon_ppc_frame write = {.words = {US_TO_SYN68K_CHECK0(bytes), 1, length, stream}};
-    const bool handled = stdlib_companion_transfer_stream(&reference, &write, true);
-    if (bytes)
-        DisposPtr(bytes);
-    uint16 flags;
-    if (!handled || !toolbox_utils_read_half(stream + 0x12, &flags))
-        return 0;
-    call->words[0] = (flags & 0x20) || write.words[0] != length ? UINT32_MAX : write.words[0];
-    return 1;
+    const int rendered = stdlib_companion_render_stream(&reference, call, stream, 0, true, true);
+    return rendered < 0 ? ROMlib_carbon_invoke_frame(reference.function, call) : rendered;
 }
 
 static int carbon_std_fprintf(ROMlib_carbon_ppc_frame* call)
@@ -3673,6 +3697,50 @@ static int carbon_std_vfprintf(ROMlib_carbon_ppc_frame* call)
 static int carbon_std_vprintf(ROMlib_carbon_ppc_frame* call)
 {
     return stdlib_companion_format_stream(call, "vprintf", 0x72e4, true, true);
+}
+
+static int stdlib_companion_format_buffer(ROMlib_carbon_ppc_frame* call, const char* name, uint32 offset,
+                                          bool uses_va_list)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference(name, offset, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 output = call->words[0];
+    if (!output || !ROMlib_carbon_try_guest_memory(output, 1, 1))
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+
+    char* formatted;
+    size_t length;
+    if (!ROMlib_carbon_format_stdclib_stream(call, 1, uses_va_list, &formatted, &length))
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+    char* target = length <= INT_MAX && length < UINT32_MAX - output
+                       ? ROMlib_carbon_try_guest_memory(output, length + 1, 1)
+                       : NULL;
+    if (!target) {
+        free(formatted);
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+    }
+    memcpy(target, formatted, length);
+    target[length] = 0;
+    free(formatted);
+    call->words[0] = length;
+    return 1;
+}
+
+static int carbon_std_sprintf(ROMlib_carbon_ppc_frame* call)
+{
+    return stdlib_companion_format_buffer(call, "sprintf", 0x7400, false);
+}
+
+static int carbon_std_vsprintf(ROMlib_carbon_ppc_frame* call)
+{
+    return stdlib_companion_format_buffer(call, "vsprintf", 0x7484, true);
+}
+
+static int carbon_std_printf(ROMlib_carbon_ppc_frame* call)
+{
+    return stdlib_companion_format_stream(call, "printf", 0x726c, true, false);
 }
 
 static int carbon_std_perror(ROMlib_carbon_ppc_frame* call)
@@ -5266,24 +5334,35 @@ static int carbon_std_MakeResolvedPath_Long(ROMlib_carbon_ppc_frame* call)
     return stdlib_make_resolved_path(call, "MakeResolvedPath_Long", 0xf22c, true);
 }
 
-static int stdlib_resolve_path(ROMlib_carbon_ppc_frame* call, const char* name, uint32 entry, bool long_path)
+static int stdlib_resolve_path(ROMlib_carbon_ppc_frame* call, const char* name, uint32 entry, bool long_path,
+                               bool length_prefixed)
 {
     ROMlib_carbon_reference ref;
     const int disposition = stdlib_companion_reference(name, entry, call, &ref);
     if (disposition != 1)
         return disposition == 2;
-    const uint32 input = call->words[0], output = call->words[1], flag = call->words[3];
+    const uint32 input = call->words[0], output = call->words[1];
     const uint32 capacity = long_path ? call->words[4] : 256;
-    Byte* traversed = flag ? ROMlib_carbon_try_guest_memory(flag, 1, 1) : NULL;
+    Byte* folder = ROMlib_carbon_try_guest_memory(call->words[2], 1, 1);
+    Byte* traversed = ROMlib_carbon_try_guest_memory(call->words[3], 1, 1);
     const Byte* text;
     uint32 length;
-    if (!input || !output || !traversed || !stdlib_companion_bytes(input, long_path ? 32768 : 256, &text, &length))
-        return 0;
-    if (length == (long_path ? 32768U : 256U))
+    if (!input || !output || !call->words[2] || !call->words[3] || !folder || !traversed)
         return ROMlib_carbon_invoke_frame(ref.function, call);
+    if (length_prefixed) {
+        Byte size;
+        if (!toolbox_utils_read_byte(input, &size) || !ROMlib_carbon_try_guest_memory(input, size + 1, 0))
+            return ROMlib_carbon_invoke_frame(ref.function, call);
+        length = size;
+    }
+    else {
+        const uint32 limit = long_path ? 32768 : 256;
+        if (!stdlib_companion_bytes(input, limit, &text, &length) || length == limit)
+            return ROMlib_carbon_invoke_frame(ref.function, call);
+    }
     Str255 short_path;
     uint32 path = input;
-    if (!long_path) {
+    if (!long_path && !length_prefixed) {
         short_path[0] = length;
         memcpy(short_path + 1, text, length);
         path = US_TO_SYN68K(short_path);
@@ -5292,18 +5371,18 @@ static int stdlib_resolve_path(ROMlib_carbon_ppc_frame* call, const char* name, 
     uint16 volume = 0;
     uint32 directory = 0, status;
     const uint32 current[] = {0, US_TO_SYN68K(&volume), US_TO_SYN68K(&directory)};
-    if (!cfp_private(&ref, 0x14d0c, current, NELEM(current), NULL))
+    if (!cfp_import(&ref, 0x14d0c, "InterfaceLib", "HGetVol", current, NELEM(current), NULL))
         return 0;
     FSSpec spec = {0};
-    Byte folder = 0, used = 0, alias = 0;
-    if (!stdlib_resolve_path_spec(&ref, (int32)(int16)CW(volume), CL(directory), path, long_path,
-                                  call->words[2], &spec, &folder, &used, &alias, &status))
+    Byte used = 0, alias = 0;
+    if (!stdlib_resolve_path_spec(&ref, (int32)(int16)CW(volume), CL(directory), path, long_path, 1, &spec, folder,
+                                  &used, &alias, &status))
         return 0;
     *traversed = used;
     if (!(int16)status || (int16)status == fnfErr) {
         if (used) {
             uint32 path_status;
-            if (!stdlib_write_spec_path(spec, output, capacity, true, &path_status))
+            if (!stdlib_write_spec_path(spec, output, capacity, !length_prefixed, &path_status))
                 return 0;
             if ((int16)path_status)
                 status = path_status;
@@ -5317,14 +5396,519 @@ static int stdlib_resolve_path(ROMlib_carbon_ppc_frame* call, const char* name, 
     return 1;
 }
 
+static int carbon_std_IEResolvePath(ROMlib_carbon_ppc_frame* call)
+{
+    return stdlib_resolve_path(call, "IEResolvePath", 0xea14, false, true);
+}
+
 static int carbon_std_ResolvePath(ROMlib_carbon_ppc_frame* call)
 {
-    return stdlib_resolve_path(call, "ResolvePath", 0xeb2c, false);
+    return stdlib_resolve_path(call, "ResolvePath", 0xeb2c, false, false);
 }
 
 static int carbon_std_ResolvePath_Long(ROMlib_carbon_ppc_frame* call)
 {
-    return stdlib_resolve_path(call, "ResolvePath_Long", 0xf470, true);
+    return stdlib_resolve_path(call, "ResolvePath_Long", 0xf470, true, false);
+}
+
+static uint32 stdlib_companion_posix_file_error(uint32 status)
+{
+    return status ? 0x40000000u | (uint16)status : 0;
+}
+
+static int carbon_std__fsFAccess(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("_fsFAccess", 0xfd9c, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 encoded_file = call->words[0], action = call->words[1], details = call->words[2];
+    uint32 tag = 0;
+    Byte first;
+    if (encoded_file && (!toolbox_utils_read_byte(encoded_file, &first) || (!first && !cfp_get(encoded_file, &tag))))
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+    if (!encoded_file || (!first && tag != 0x00187f1bu) || action < 0x6400 || action > 0x6402) {
+        call->words[0] = 0x40000016u;
+        return 1;
+    }
+    if (action == 0x6400) {
+        const uint32 open_file[] = {details, encoded_file};
+        return cfp_private(&reference, 0xf734, open_file, NELEM(open_file), &call->words[0]);
+    }
+
+    _Alignas(16) FSSpec file = {0};
+    const uint32 spec = US_TO_SYN68K(&file);
+    uint32 status;
+    if (tag == 0x00187f1bu) {
+        const FSSpec* input = ROMlib_carbon_try_guest_memory(encoded_file + 4, sizeof(file), 0);
+        if (!input)
+            return ROMlib_carbon_invoke_frame(reference.function, call);
+        memcpy(&file, input, sizeof(file));
+    }
+    else {
+        _Alignas(16) Byte path[256] = {0};
+        const uint32 resolve[] = {encoded_file, US_TO_SYN68K(path), 0, 0, spec};
+        if (!cfp_private(&reference, 0x14a54, resolve, NELEM(resolve), &status))
+            return 0;
+        if (status) {
+            call->words[0] = stdlib_companion_posix_file_error(status);
+            return 1;
+        }
+    }
+
+    if (action == 0x6401) {
+        if (!cfp_import(&reference, 0x15294, "InterfaceLib", "FSpDelete", &spec, 1, &status))
+            return 0;
+    }
+    else {
+        _Alignas(16) Byte name[256] = {0};
+        const uint32 new_name = US_TO_SYN68K(name);
+        const uint32 encode[] = {new_name, details};
+        const uint32 rename_file[] = {spec, new_name};
+        if (!cfp_private(&reference, 0x14acc, encode, NELEM(encode), NULL) ||
+            !cfp_import(&reference, 0x152ac, "InterfaceLib", "FSpRename", rename_file, NELEM(rename_file), &status))
+            return 0;
+    }
+    call->words[0] = stdlib_companion_posix_file_error(status);
+    return 1;
+}
+
+static int stdlib_companion_time_text(const ROMlib_carbon_reference* reference, uint32 date, int conversion,
+                                      uint32 locale, const int32 fields[9], char bytes[96], size_t* length)
+{
+    uint32 source = 0;
+    size_t maximum = 0;
+    unsigned digits = 2;
+    int32 value = 0;
+    switch (conversion) {
+    case 'a':
+    case 'A':
+    case 'b':
+    case 'B': {
+        const bool day = conversion == 'a' || conversion == 'A';
+        const bool shortened = conversion == 'a' || conversion == 'b';
+        if (!locale || (day ? fields[6] < 0 || fields[6] >= 7 : fields[4] < 0 || fields[4] >= 12))
+            return 0;
+        source = locale + (day ? 0 : 0x70) + 16 * (day ? fields[6] : fields[4]);
+        maximum = 16;
+        if (shortened) {
+            Byte width;
+            if (!toolbox_utils_read_byte(locale + 0x13c, &width) || width > maximum)
+                return 0;
+            maximum = width;
+        }
+        break;
+    }
+    case 'c':
+    case 'x':
+    case 'X': {
+        const uint32 toc = US_TO_SYN68K(reference->toc);
+        uint32 global, output, cursor;
+        if (!cfp_get(toc - 0x134, &global) || !global || !cfp_get(global, &cursor) || !cursor ||
+            !cfp_get(toc - 0x128, &output) || !output || !cfp_write(toc + 0x11d8, cursor))
+            return 0;
+        if (conversion != 'x' && !cfp_private(reference, 0x3234, &date, 1, NULL))
+            return 0;
+        if (conversion == 'c') {
+            if (!cfp_get(toc + 0x11d8, &cursor) || !cursor)
+                return 0;
+            Byte* space = ROMlib_carbon_try_guest_memory(cursor, 1, 1);
+            if (!space)
+                return 0;
+            *space = ' ';
+            if (!cfp_write(toc + 0x11d8, cursor + 1))
+                return 0;
+        }
+        if (conversion != 'X' && !cfp_private(reference, 0x3454, &date, 1, NULL))
+            return 0;
+        source = output;
+        maximum = sizeof(char[96]) - 1;
+        break;
+    }
+    case 'p': {
+        Byte mode;
+        if (!locale || !toolbox_utils_read_byte(locale + 0x131, &mode))
+            return 0;
+        if (mode == 1 || mode == UINT8_MAX) {
+            source = locale + (fields[2] <= 11 ? 0x132 : 0x136);
+            maximum = 5;
+        }
+        else if (!mode) {
+            source = locale + 0x152;
+            maximum = 9;
+        }
+        else {
+            return 0;
+        }
+        break;
+    }
+    case 'd':
+        value = fields[3];
+        break;
+    case 'H':
+        value = fields[2];
+        break;
+    case 'I':
+        value = fields[2] == 0 ? 12 : fields[2] > 12 ? fields[2] - 12 : fields[2];
+        break;
+    case 'j':
+        value = fields[7] + 1;
+        digits = 3;
+        break;
+    case 'm':
+        value = fields[4] + 1;
+        break;
+    case 'M':
+        value = fields[1];
+        break;
+    case 'S':
+        value = fields[0];
+        break;
+    case 'U':
+    case 'W': {
+        const uint32 toc = US_TO_SYN68K(reference->toc);
+        uint32 calendar_template;
+        if (!cfp_get(toc - 0x130, &calendar_template) || !calendar_template)
+            return 0;
+        _Alignas(16) uint32 january[9];
+        const void* initial = ROMlib_carbon_try_guest_memory(calendar_template, sizeof(january), 0);
+        if (!initial)
+            return 0;
+        memcpy(january, initial, sizeof(january));
+        january[3] = CL(conversion == 'U' ? 7 : 6);
+        january[4] = 0;
+        january[5] = CL(fields[5]);
+        const uint32 working = US_TO_SYN68K(january);
+        if (!cfp_private(reference, 0x1488c, &working, 1, NULL))
+            return 0;
+        value = (fields[7] + (int32)CL(january[6]) + 1) / 7;
+        break;
+    }
+    case 'w':
+        value = fields[6];
+        digits = 1;
+        break;
+    case 'y':
+        value = fields[5] < 100 ? fields[5] : fields[5] - 100;
+        break;
+    case 'Y':
+        value = fields[5] + 1900;
+        digits = 4;
+        break;
+    case 'Z':
+        *length = 0;
+        return 1;
+    case '%':
+        bytes[0] = '%';
+        *length = 1;
+        return 1;
+    default:
+        bytes[0] = '%';
+        bytes[1] = conversion;
+        *length = 2;
+        return 2;
+    }
+    if (source) {
+        const size_t wanted = maximum;
+        *length = 0;
+        while (*length < wanted) {
+            Byte next;
+            if (!toolbox_utils_read_byte(source + *length, &next))
+                return 0;
+            if (!next)
+                break;
+            bytes[(*length)++] = next;
+        }
+        if (conversion == 'a' || conversion == 'b')
+            *length = wanted;
+        return 1;
+    }
+    const int written = snprintf(bytes, 96, "%.*d", (int)digits, (int)value);
+    if (written != (int)digits)
+        return 0;
+    *length = digits;
+    return 1;
+}
+
+static int carbon_std_strftime(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("strftime", 0x36f0, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 output = call->words[0], capacity = call->words[1], format = call->words[2], date = call->words[3];
+    const uint32 toc = US_TO_SYN68K(reference.toc);
+    if (!capacity) {
+        call->words[0] = 0;
+        return 1;
+    }
+    char* destination = output ? ROMlib_carbon_try_guest_memory(output, capacity, 1) : NULL;
+    if (!destination || !format || !date || !ROMlib_carbon_try_guest_memory(date, 36, 0))
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+    uint32 locale;
+    int32 fields[9];
+    if (!cfp_get(toc + 0xc9c, &locale))
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+    for (unsigned i = 0; i < NELEM(fields); ++i) {
+        uint32 field;
+        if (!cfp_get(date + 4 * i, &field))
+            return 0;
+        fields[i] = field;
+    }
+
+    uint32 used = 0;
+    for (uint32 cursor = format;; ++cursor) {
+        Byte literal;
+        if (!toolbox_utils_read_byte(cursor, &literal))
+            return ROMlib_carbon_invoke_frame(reference.function, call);
+        if (!literal)
+            break;
+        if (literal != '%') {
+            if (used == capacity) {
+                call->words[0] = 0;
+                return 1;
+            }
+            destination[used++] = literal;
+            continue;
+        }
+        Byte conversion;
+        if (!toolbox_utils_read_byte(++cursor, &conversion) || !conversion)
+            return ROMlib_carbon_invoke_frame(reference.function, call);
+        char piece[96] = {0};
+        size_t bytes;
+        const int handled = stdlib_companion_time_text(&reference, date, conversion, locale, fields, piece, &bytes);
+        if (!handled)
+            return ROMlib_carbon_invoke_frame(reference.function, call);
+        if (bytes >= capacity - used) {
+            if (handled == 2)
+                continue;
+            call->words[0] = 0;
+            return 1;
+        }
+        memcpy(destination + used, piece, bytes);
+        used += bytes;
+    }
+    if (used < capacity)
+        destination[used] = 0;
+    call->words[0] = used < capacity ? used : 0;
+    return 1;
+}
+
+static int carbon_std__RestoreInitialCFragWorld(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("__RestoreInitialCFragWorld", 0x13318, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 output = call->words[0], toc = US_TO_SYN68K(reference.toc);
+    uint32 initial, initial_zone, old_zone, old_a5;
+    if (!output || !ROMlib_carbon_try_guest_memory(output, 12, 1) || !cfp_get(toc - 0x10, &initial) || !initial ||
+        !cfp_get(initial, &initial_zone))
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+    const uint32 a5_slot = 13;
+    if (!cfp_import(&reference, 0x14cdc, "InterfaceLib", "GetZone", NULL, 0, &old_zone) ||
+        !cfp_import(&reference, 0x14cf4, "PrivateInterfaceLib", "GetEmulatorRegister", &a5_slot, 1, &old_a5))
+        return 0;
+
+    if (!initial_zone) {
+        uint32 initial_a5;
+        if (!cfp_import(&reference, 0x14cdc, "InterfaceLib", "GetZone", NULL, 0, &initial_zone) ||
+            !cfp_write(initial, initial_zone) ||
+            !cfp_import(&reference, 0x14cf4, "PrivateInterfaceLib", "GetEmulatorRegister", &a5_slot, 1, &initial_a5) ||
+            !cfp_write(initial + 4, initial_a5) || !cfp_write(initial + 8, 0))
+            return 0;
+    }
+    if (initial_zone != old_zone) {
+        uint32 initial_a5;
+        if (!cfp_import(&reference, 0x14ea4, "InterfaceLib", "SetZone", &initial_zone, 1, NULL) ||
+            !cfp_get(initial + 4, &initial_a5))
+            return 0;
+        const uint32 restore_a5[] = {a5_slot, initial_a5};
+        if (!cfp_import(&reference, 0x14ebc, "PrivateInterfaceLib", "SetEmulatorRegister", restore_a5,
+                        NELEM(restore_a5), NULL))
+            return 0;
+    }
+    return cfp_write(output, old_zone) && cfp_write(output + 4, old_a5) && cfp_write(output + 8, 0);
+}
+
+static int carbon_std__RevertCFragWorld(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("__RevertCFragWorld", 0x133c4, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 world = call->words[0], a5_slot = 13;
+    uint32 saved_zone, saved_a5, current_zone;
+    if (!world || !cfp_get(world, &saved_zone) || !cfp_get(world + 4, &saved_a5))
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+    if (!cfp_import(&reference, 0x14cdc, "InterfaceLib", "GetZone", NULL, 0, &current_zone) ||
+        !cfp_import(&reference, 0x14cf4, "PrivateInterfaceLib", "GetEmulatorRegister", &a5_slot, 1, NULL))
+        return 0;
+    if (saved_zone == current_zone)
+        return 1;
+    const uint32 restore_a5[] = {a5_slot, saved_a5};
+    return cfp_import(&reference, 0x14ebc, "PrivateInterfaceLib", "SetEmulatorRegister", restore_a5, NELEM(restore_a5),
+                      NULL) &&
+           cfp_import(&reference, 0x14ea4, "InterfaceLib", "SetZone", &saved_zone, 1, NULL);
+}
+
+static int carbon_std_getIDstring(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("getIDstring", 0x6acc, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 output = call->words[0], toc = US_TO_SYN68K(reference.toc);
+    uint32 timer_slot, node_slot, tick_digits, node_digits;
+    if (!output || !cfp_get(toc - 0x110, &timer_slot) || !timer_slot || !cfp_get(toc - 0x114, &node_slot) ||
+        !node_slot || !cfp_get(toc - 0x11c, &tick_digits) || !cfp_get(toc - 0x120, &node_digits) || !tick_digits ||
+        !node_digits)
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+    const uint32 network_slot = toc + 0x1c7c;
+    const Byte* tick_table = ROMlib_carbon_try_guest_memory(tick_digits, 41, 0);
+    const Byte* node_table = ROMlib_carbon_try_guest_memory(node_digits, 41, 0);
+    if (!tick_table || !node_table)
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+
+    uint32 length = 0;
+    for (;; ++length) {
+        Byte byte;
+        if (length > UINT32_MAX - output || !toolbox_utils_read_byte(output + length, &byte))
+            return ROMlib_carbon_invoke_frame(reference.function, call);
+        if (!byte)
+            break;
+    }
+    Byte* bytes = ROMlib_carbon_try_guest_memory(output, (size_t)length + 1, 1);
+    uint32 ticks;
+    if (!bytes || !cfp_get(timer_slot, &ticks))
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+    if (!ticks) {
+        uint32 status;
+        if (!cfp_import(&reference, 0x1509c, "InterfaceLib", "TickCount", NULL, 0, &ticks))
+            return 0;
+        if (!ticks)
+            ticks = 1;
+        const uint32 address[] = {node_slot, network_slot};
+        if (!cfp_write(timer_slot, ticks) ||
+            !cfp_import(&reference, 0x14e74, "InterfaceLib", "GetNodeAddress", address, NELEM(address), &status))
+            return 0;
+        if ((int32)status == -0xc1e &&
+            (!toolbox_utils_write_half(network_slot, 0) || !toolbox_utils_write_half(node_slot, 0)))
+            return 0;
+        if (!cfp_get(timer_slot, &ticks))
+            return 0;
+    }
+
+    uint32 remaining = length;
+    const unsigned tick_length = length >= 8 ? 3 : 2;
+    uint32 division = 0;
+    for (unsigned i = 0; remaining && i < tick_length; ++i) {
+        division = (ticks / 41) * 41;
+        bytes[--remaining] = tick_table[ticks - division];
+        ticks /= 41;
+    }
+    if (remaining) {
+        uint16 node, network;
+        if (!toolbox_utils_read_half(node_slot, &node) || !toolbox_utils_read_half(network_slot, &network))
+            return 0;
+        const uint32 high = length < 7 ? (uint32)(int32)(int16)network % 257 : network;
+        uint32 identity = (high << 8) | (uint32)(int32)(int16)node;
+        while (remaining) {
+            division = (identity / 41) * 41;
+            bytes[--remaining] = node_table[identity - division];
+            identity /= 41;
+        }
+    }
+    call->words[0] = division;
+    return 1;
+}
+
+static int carbon_std_system(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("system", 0x2a08, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    uint32 procedure;
+    if (!cfp_get(US_TO_SYN68K(reference.toc) + 0x1790, &procedure))
+        return 0;
+    const uint32 command = call->words[0];
+    if (!command || !procedure) {
+        call->words[0] = command != 0 || procedure != 0;
+        return 1;
+    }
+    const uint32 args[] = {procedure, 0xf1, command};
+    return cfp_import(&reference, 0x14dcc, "InterfaceLib", "CallUniversalProc", args, NELEM(args), &call->words[0]);
+}
+
+static int stdlib_companion_runtime_exit(const ROMlib_carbon_reference* reference, ROMlib_carbon_ppc_frame* call)
+{
+    const uint32 toc = US_TO_SYN68K(reference->toc);
+    uint32 direct, owner;
+    if (!cfp_get(toc + 0x1de8, &direct) || !direct || !cfp_get(toc - 0x50, &owner) || !owner)
+        return ROMlib_carbon_invoke_frame(reference->function, call);
+    const uint32 cleanup[] = {44, 5, owner};
+    uint32 result;
+    if (!cfp_private(reference, 0x1434c, cleanup, NELEM(cleanup), &result))
+        return 0;
+    return cfp_import(reference, 0x14e14, "InterfaceLib", "ExitToShell", &result, 1, NULL);
+}
+
+static int carbon_std__RTExit(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("_RTExit", 0x12e6c, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return stdlib_companion_runtime_exit(&reference, call);
+}
+
+static int carbon_std_exit(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("exit", 0x10e14, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return stdlib_companion_runtime_exit(&reference, call);
+}
+
+static int stdlib_companion_abort(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_ppc_frame state = *call;
+    state.words[0] = 1;
+    if (!carbon_std_raise(&state))
+        return 0;
+    state.words[0] = 2;
+    return carbon_std__exit(&state);
+}
+
+static int carbon_std_abort(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("abort", 0xde40, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return stdlib_companion_abort(call);
+}
+
+static int carbon_std__assertprint(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("__assertprint", 0x2ab8, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 toc = US_TO_SYN68K(reference.toc);
+    uint32 streams;
+    if (!cfp_get(toc - 0x1e0, &streams) || !streams)
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+    ROMlib_carbon_ppc_frame print = *call;
+    print.words[0] = streams + 0x30;
+    print.words[1] = toc + 0x11a0;
+    memcpy(print.words + 2, call->words, 3 * sizeof(print.words[0]));
+    return carbon_std_fprintf(&print) && stdlib_companion_abort(call);
 }
 
 #endif
