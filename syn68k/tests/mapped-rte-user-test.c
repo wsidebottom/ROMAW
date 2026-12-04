@@ -161,7 +161,8 @@ static unsigned header_faults(void)
         for (unsigned page = 0; page < 2; ++page)
             for (unsigned master = 0; master < 2; ++master)
                 for (unsigned field = 0; field < sizeof fields / sizeof *fields; ++field)
-                    for (fault_source = RTE_PAGE; fault_source < (fields[field].internal ? RTE_FAULT_COUNT : 2u);
+                    for (fault_source = RTE_PAGE;
+                         fault_source < (fields[field].internal ? RTE_FAULT_COUNT : RTE_DESCRIPTOR_BUS + 1u);
                          ++fault_source)
                         for (unsigned ccr = 0; ccr < 32; ++ccr) {
                             memory.native = NULL;
@@ -172,6 +173,7 @@ static unsigned header_faults(void)
                             memory.write = operand_write;
                             syn68k_fpu_reset();
                             int bus = fault_source == RTE_OPERAND_BUS;
+                            int descriptor_abort = fault_source == RTE_DESCRIPTOR_BUS;
                             int push = fault_source >= RTE_PUSH_FIRST;
                             if (push) {
                                 memset(&rte_cache, 0, sizeof rte_cache);
@@ -186,7 +188,8 @@ static unsigned header_faults(void)
                             supervisor = 0;
                             put32(pte(0x10000), 0xc001);
                             put32(pte(0x20000), 0x10019 | (push ? 0x40u : 0));
-                            put32(pte(boundary), bus || fields[field].internal ? 0x14019 | (push ? 0x40u : 0) : 0);
+                            put32(pte(boundary),
+                                  bus || descriptor_abort || fields[field].internal ? 0x14019 | (push ? 0x40u : 0) : 0);
                             unsigned fault_pte = pte(boundary), watch = physical(next);
                             code_word(next, (ccr + 1) & 31);
                             put32(physical(next + 2), 0x10080);
@@ -200,6 +203,10 @@ static unsigned header_faults(void)
                                 memory.read = invalidate_after_ssw;
                                 if (fault_source == RTE_DESCRIPTOR_BUS)
                                     memory.tables.read32 = abort_internal_descriptor;
+                            }
+                            if (descriptor_abort && !fields[field].internal) {
+                                invalidate_pte = fault_pte;
+                                memory.tables.read32 = abort_internal_descriptor;
                             }
                             unsigned char original[14];
                             for (unsigned i = 0; i < 14; ++i)
@@ -265,6 +272,12 @@ static unsigned header_faults(void)
                             assert(run.step.access.size == fields[field].size && run.step.access.fc == 1 &&
                                    !run.step.access.writing && !run.step.access.rmw &&
                                    run.step.access.bus_error == bus);
+                            if (descriptor_abort) {
+                                assert(run.step.access.translation.fault == MMU040_PHYSICAL_ABORT &&
+                                       run.step.access.translation.descriptor_address == fault_pte &&
+                                       run.step.access.cache_exception && !run.step.rte_internal_fault);
+                                memory.tables.read32 = table_read;
+                            }
                             assert(!memcmp(&fpu, &cpu_state.fpu, sizeof fpu));
                             fail_physical = UINT32_MAX;
                             assert(syn68k_mapped_exception_enter(&cpu, &run.step, 0, &delivery));
