@@ -49,7 +49,7 @@ static void retained_opcode(unsigned mode)
 }
 
 static Syn68kMMU040Native original_native;
-static unsigned partial_fetches;
+static unsigned partial_fetches, opcode_fetch_fault;
 
 static Syn68kMMU040Access partial_fetch(Syn68kMMU040Memory* bus, uint32_t addr, unsigned fc, unsigned size, int rmw,
                                         uint32_t* value)
@@ -58,6 +58,8 @@ static Syn68kMMU040Access partial_fetch(Syn68kMMU040Memory* bus, uint32_t addr, 
     original.native = original_native.read ? &original_native : NULL;
     if (fc == 6 && addr == 0x8010 && size == 4) {
         ++partial_fetches;
+        if (opcode_fetch_fault)
+            return (Syn68kMMU040Access){.request = addr, .logical = addr, .size = size, .fc = fc, .bus_error = 1};
         uint32_t prefix;
         Syn68kMMU040Access access = syn68k_mmu040_read(&original, addr, fc, 2, rmw, &prefix);
         assert(access.completed == 2);
@@ -110,7 +112,7 @@ static void partial_prefetch_restart(unsigned mode)
     assert(run.completed == 1 && cpu.pc == 0x8014 && EM_D0 == 1 && EM_D1 == 2);
 }
 
-static void pending_snan_before_extension_fault(unsigned mode)
+static void pending_snan_fetch_priority(unsigned mode, unsigned opcode_fault)
 {
     Syn68kMappedCPU cpu = setup(mode);
     cpu.pc = 0x800c;
@@ -126,15 +128,32 @@ static void pending_snan_before_extension_fault(unsigned mode)
     cpu_state.fpu.regs[0] = (Syn68kFP80){0x7fff, UINT64_C(0x8123456789abcdef)};
     cpu_state.fpu.fpcr = 0x4000;
     EM_D0 = 0x12345678;
+    put(8, 4, 0x9000);
+    put(0x9000, 2, 0x4e73); /* Access-error handler RTE. */
     put(0x800c, 2, 0xf200);
     put(0x800e, 2, 0x6400); /* FMOVE.S FP0,D0 posts SNAN. */
     put(0x8010, 2, 0xf280); /* FNOP opcode survives the speculative fault. */
     put(0x8012, 2, 0);
 
     Syn68kMappedRun run;
+    opcode_fetch_fault = opcode_fault;
     assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+    opcode_fetch_fault = 0;
     assert(run.completed == 1 && cpu.pc == 0x8010 && EM_D0 == 0x12345678 && partial_fetches == 1);
     assert(cpu_state.fpu.pending_vector == 54 && cpu.prefetch_valid == 2 && cpu.prefetch_access[1].bus_error);
+    if (opcode_fault) {
+        assert(cpu.prefetch_access[0].bus_error);
+        assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+        assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.completed == 0 && run.step.vector == 2 &&
+               run.step.format == 7 && run.step.exception_pc == 0x8010 && run.step.fault_address == 0x8010);
+        Syn68kMappedDelivery delivery;
+        assert(syn68k_mapped_exception_enter(&cpu, &run.step, 0, &delivery));
+        assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == 0x9000);
+        assert(get(EM_A7 + 2, 4) == 0x8010 && get(EM_A7 + 20, 4) == 0x8010);
+        assert(!(get(EM_A7 + 12, 2) & 0xf000)); /* SNAN remains pending in the FPU. */
+        assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+        assert(run.completed == 1 && cpu.pc == 0x8010 && EM_A7 == 0xa000 && cpu_state.fpu.pending_vector == 54);
+    }
     assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
     assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.completed == 0 && run.step.vector == 54 &&
            run.step.format == 0 && run.step.exception_pc == 0x8010 && partial_fetches == 1);
@@ -333,7 +352,8 @@ int main(int argc, char** argv)
     for (unsigned mode = 0; mode < 3; ++mode)
         partial_prefetch_restart(mode);
     for (unsigned mode = 0; mode < 3; ++mode)
-        pending_snan_before_extension_fault(mode);
+        for (unsigned opcode_fault = 0; opcode_fault < 2; ++opcode_fault)
+            pending_snan_fetch_priority(mode, opcode_fault);
     for (unsigned mode = 0; mode < 3; ++mode)
         for (int fault = 0; fault < 2; ++fault)
             byte_immediate(mode, fault);
@@ -342,6 +362,6 @@ int main(int argc, char** argv)
         status_discards_fault(mode);
     }
     printf(
-        "46 guest FPU, retained opcode, split branch, partial fetch and SR refill cases passed; emitted=%llu hits=%llu\n",
+        "49 guest FPU, retained opcode, split branch, partial fetch and SR refill cases passed; emitted=%llu hits=%llu\n",
         (unsigned long long)syn68k_native_compile_count(), (unsigned long long)syn68k_aot_hit_count());
 }
