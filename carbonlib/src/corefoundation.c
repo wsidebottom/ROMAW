@@ -33,6 +33,7 @@
    their allocator, class registration, ownership or storage. Layout reference:
    CFArrayGetCount 0x1bd6c, CFData accessors 0x1e590-0x1e5e8 and
    CFGetTypeID 0x53394. */
+#include "cf_batch.h"
 #include "internal.h"
 #include "OSUtil.h"
 
@@ -694,8 +695,12 @@ void ROMlib_carbon_cf_release(void* object)
         return;
     }
     uint32 finalize = cf_word(klass, 16);
-    if (finalize && !ROMlib_carbon_invoke_callback(SYN68K_TO_US_CHECK0(finalize), &argument, 1, NULL))
-        return;
+    if (finalize) {
+        const int finalized = ROMlib_cfarray_try_finalize(&reference, finalize, argument);
+        if (finalized < 0 ||
+            (!finalized && !ROMlib_carbon_invoke_callback(SYN68K_TO_US_CHECK0(finalize), &argument, 1, NULL)))
+            return;
+    }
     if (cf_word(object, 4) & 0x80)
         cf_deallocate(cf_pointer(reference.toc, 0x3164), object);
     else {
@@ -955,6 +960,76 @@ static int cf_string_decode_bytes(const ROMlib_carbon_reference* reference, cons
         uint16 encoded = CW(value);
         memcpy(output + (size_t)i * 2, &encoded, sizeof encoded);
     }
+    return 1;
+}
+
+int ROMlib_carbon_cf_try_string_read(const ROMlib_carbon_reference* reference, const uint32* args,
+                                    unsigned count, uint32* result)
+{
+    const uint32 entry = reference->code_offset;
+    const int get_length = count == 1 && result && entry == 0x38858;
+    const int get_pointer = count == 1 && result && entry == 0x39228;
+    const int get_character = count == 2 && result && entry == 0x3891c;
+    const int get_characters = count == 4 && entry == 0x38a0c;
+    if ((!get_length && !get_pointer && !get_character && !get_characters) ||
+        !cf_reference_is_14(reference, entry) || !args[0] || args[0] > UINT32_MAX - 16)
+        return 0;
+
+    const Byte* object = ROMlib_carbon_try_guest_memory(args[0], 16, 0);
+    if (!object)
+        return 0;
+    const uint32 info = cf_word(object, 4);
+    /* The saved range readers expect a real CFString, including the shared
+       constant-string layout. Foreign objects retain their provider. */
+    if (((info >> 8) & 255) != cf_word(reference->toc, 0x990))
+        return 0;
+    const int length_prefixed = (info & 5) == 4, external = (info & 0x60) != 0, unicode = (info & 0x10) != 0;
+    const uint32 contents = external ? cf_word(object, 8) : args[0] + (length_prefixed ? 8 : 12);
+    if (get_pointer) {
+        *result = unicode ? contents : 0;
+        return 1;
+    }
+
+    uint32 total;
+    if (length_prefixed) {
+        const Byte* byte = contents ? ROMlib_carbon_try_guest_memory(contents, 1, 0) : NULL;
+        if (!byte)
+            return 0;
+        total = *byte;
+    }
+    else {
+        total = cf_word(object, external ? 12 : 8);
+        if (external && total == 0x00ffffff)
+            return 0;
+    }
+    if (get_length) {
+        *result = total;
+        return 1;
+    }
+
+    const uint32 location = args[1], length = get_character ? 1 : args[2];
+    if (!length && location <= total)
+        return 1;
+    if (!contents || total > INT32_MAX || location >= total || length > total - location ||
+        length > INT32_MAX / 2)
+        return 0;
+    const uint32 width = unicode ? 2 : 1;
+    const uint64 address = (uint64)contents + (uint64)location * width + (!unicode && (info & 4) != 0);
+    if (address > UINT32_MAX || length * width - 1 > UINT32_MAX - address)
+        return 0;
+    const Byte* input = ROMlib_carbon_try_guest_memory((uint32)address, length * width, 0);
+    uint16 character;
+    Byte* output = get_character ? (Byte*)&character : NULL;
+    if (get_characters && args[3])
+        output = ROMlib_carbon_try_guest_memory(args[3], length * 2, 1);
+    if (!input || !output)
+        return 0;
+    if (unicode)
+        memmove(output, input, length * 2);
+    else if (!cf_string_decode_bytes(reference, input, output, length))
+        return -1;
+    if (get_character)
+        *result = CW(character);
     return 1;
 }
 

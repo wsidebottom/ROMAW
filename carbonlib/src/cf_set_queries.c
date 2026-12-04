@@ -1,8 +1,7 @@
 /*+===================================================================
   File:      cf_set_queries.c
 
-  Summary:   Set query control flow. The shared open-addressed hash lookup worker remains an explicit real dependency
-             until its generic bucket engine is migrated.
+  Summary:   CoreFoundation set queries and value enumeration using the shared native hash lookup.
 
   Classes:   None.
 
@@ -15,29 +14,7 @@
   Copyright and Legal notices: File-specific notices, where present, are retained below. License reference: COPYING.
 ===================================================================+*/
 
-/* Set query control flow. The shared open-addressed hash lookup worker remains
-   an explicit real dependency until its generic bucket engine is migrated. */
 #include "cf_batch.h"
-
-static int set_lookup(const ROMlib_carbon_reference* reference, uint32 set, uint32 value, uint32* bucket)
-{
-    *bucket = 0;
-    if (!cfp_read(set + 12))
-        return 1;
-    uint32 hash = value, procedure = cfp_read(set + 44);
-    if (procedure) {
-        uint32 arguments[] = {value, cfp_read(set + 8)};
-        if (!cfp_callback(procedure, arguments, 2, &hash))
-            return 0;
-    }
-    _Alignas(16) uint32 found = 0;
-    uint32 arguments[] = {cfp_read(set + 48), cfp_read(set + 40),  8, cfp_read(set + 20), cfp_read(set + 8), value,
-                          hash & 0x3fffffff,  US_TO_SYN68K(&found)};
-    if (!cfp_private(reference, 0x2299c, arguments, 8, NULL))
-        return 0;
-    *bucket = CL(found);
-    return 1;
-}
 
 uint32 ROMlib_cfset_count(uint32 set)
 {
@@ -53,7 +30,7 @@ uint32 ROMlib_cfset_count_value(uint32 set, uint32 value)
     ROMlib_carbon_reference reference;
     uint32 arguments[] = {set, value}, result = 0, bucket;
     if (cfp_reference("CFSetGetCountOfValue", 0x1f130, arguments, 2, &reference, &result))
-        result = set_lookup(&reference, set, value, &bucket) && bucket != 0;
+        result = ROMlib_cfc_set_lookup(set, value, &bucket) && bucket != 0;
     return result;
 }
 
@@ -62,7 +39,7 @@ uint32 ROMlib_cfset_contains(uint32 set, uint32 value)
     ROMlib_carbon_reference reference;
     uint32 arguments[] = {set, value}, result = 0, bucket;
     if (cfp_reference("CFSetContainsValue", 0x1f1d8, arguments, 2, &reference, &result))
-        result = set_lookup(&reference, set, value, &bucket) && bucket != 0;
+        result = ROMlib_cfc_set_lookup(set, value, &bucket) && bucket != 0;
     return result;
 }
 
@@ -71,7 +48,7 @@ uint32 ROMlib_cfset_value(uint32 set, uint32 value)
     ROMlib_carbon_reference reference;
     uint32 arguments[] = {set, value}, result = 0, bucket;
     if (cfp_reference("CFSetGetValue", 0x1f210, arguments, 2, &reference, &result)) {
-        if (!set_lookup(&reference, set, value, &bucket))
+        if (!ROMlib_cfc_set_lookup(set, value, &bucket))
             return 0;
         result = bucket ? cfp_read(bucket + 4) : 0;
     }

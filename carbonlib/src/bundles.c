@@ -18,6 +18,7 @@
 ===================================================================+*/
 
 /* CarbonLib 1.4 bundle state, metadata and executable-load orchestration. */
+#include "cf_batch.h"
 #include "internal.h"
 
 static uint32 bundle_word(const void* memory, unsigned offset)
@@ -47,13 +48,6 @@ static int bundle_reference(const char* name, uint32 offset, const uint32* argum
     return 0;
 }
 
-static int bundle_call(const char* name, const uint32* arguments, unsigned count, uint32* result)
-{
-    ROMlib_carbon_reference reference;
-    return ROMlib_carbon_reference_function("CoreFoundationLib", name, &reference) &&
-           ROMlib_carbon_invoke_callback(reference.function, arguments, count, result);
-}
-
 /* Only used after validating the containing image. The original dependency
    executes through an aligned transition vector, with its real live TOC. */
 static int bundle_private(const ROMlib_carbon_reference* reference, uint32 offset, const uint32* arguments,
@@ -68,7 +62,7 @@ static int bundle_private(const ROMlib_carbon_reference* reference, uint32 offse
 static int bundle_copy_url(void* bundle, uint32* result)
 {
     uint32 url = bundle_word(bundle, 8);
-    if (url && !bundle_call("CFRetain", &url, 1, &url))
+    if (url && !cfp_call("CFRetain", &url, 1, &url))
         return 0;
     /* The original reloads after the retain, which can invoke guest code. */
     *result = bundle_word(bundle, 8);
@@ -80,7 +74,7 @@ static int bundle_info(const ROMlib_carbon_reference* reference, void* bundle, u
     *result = bundle_word(bundle, 20);
     if (!*result) {
         uint32 object = US_TO_SYN68K(bundle), allocator;
-        if (!bundle_call("CFGetAllocator", &object, 1, &allocator))
+        if (!cfp_call("CFGetAllocator", &object, 1, &allocator))
             return 0;
         uint32 arguments[] = {allocator, bundle_word(bundle, 8), ((const Byte*)bundle)[16]};
         if (!bundle_private(reference, 0x13adc, arguments, 3, result))
@@ -128,11 +122,11 @@ void* ROMlib_carbon_cf_bundle_info_value(void* bundle, const void* key)
         return SYN68K_TO_US_CHECK0(result);
     if (!bundle || !key)
         return NULL;
-    if (!bundle_call("CFBundleGetLocalInfoDictionary", arguments, 1, &result))
+    if (!cfp_call("CFBundleGetLocalInfoDictionary", arguments, 1, &result))
         return NULL;
     if (result) {
         arguments[0] = result;
-        if (!bundle_call("CFDictionaryGetValue", arguments, 2, &result))
+        if (!cfp_call("CFDictionaryGetValue", arguments, 2, &result))
             return NULL;
     }
     if (!result) {
@@ -140,7 +134,7 @@ void* ROMlib_carbon_cf_bundle_info_value(void* bundle, const void* key)
             return NULL;
         if (result) {
             arguments[0] = result;
-            if (!bundle_call("CFDictionaryGetValue", arguments, 2, &result))
+            if (!cfp_call("CFDictionaryGetValue", arguments, 2, &result))
                 return NULL;
         }
     }
@@ -157,7 +151,7 @@ void* ROMlib_carbon_cf_bundle_identifier(void* bundle)
         return NULL;
     if (result) {
         uint32 arguments[] = {result, bundle_word(reference.toc, 0x227c)};
-        if (!bundle_call("CFDictionaryGetValue", arguments, 2, &result))
+        if (!cfp_call("CFDictionaryGetValue", arguments, 2, &result))
             return NULL;
     }
     return SYN68K_TO_US_CHECK0(result);
@@ -194,7 +188,7 @@ static int bundle_load_cfm(const ROMlib_carbon_reference* reference, void* bundl
         return 0;
     bundle_store(bundle, 40, 0);
     if (url) {
-        if (!bundle_call("CFGetAllocator", &object, 1, &allocator))
+        if (!cfp_call("CFGetAllocator", &object, 1, &allocator))
             return 0;
         arguments[0] = allocator;
         arguments[1] = url;
@@ -202,14 +196,14 @@ static int bundle_load_cfm(const ROMlib_carbon_reference* reference, void* bundl
         if (!bundle_private(reference, 0xfd2c, arguments, 4, result))
             return 0;
         bundle_store(bundle, 40, *result);
-        if (!bundle_call("CFRelease", &url, 1, NULL))
+        if (!cfp_call("CFRelease", &url, 1, NULL))
             return 0;
     }
     if (!bundle_word(bundle, 40)) {
-        if (!bundle_call("CFBundleCopyExecutableURL", &object, 1, &url))
+        if (!cfp_call("CFBundleCopyExecutableURL", &object, 1, &url))
             return 0;
         if (url) {
-            if (!bundle_call("CFGetAllocator", &object, 1, &allocator))
+            if (!cfp_call("CFGetAllocator", &object, 1, &allocator))
                 return 0;
             arguments[0] = allocator;
             arguments[1] = url;
@@ -218,7 +212,7 @@ static int bundle_load_cfm(const ROMlib_carbon_reference* reference, void* bundl
             if (!bundle_private(reference, 0xfd2c, arguments, 4, result))
                 return 0;
             bundle_store(bundle, 40, *result);
-            if (!bundle_call("CFRelease", &url, 1, NULL))
+            if (!cfp_call("CFRelease", &url, 1, NULL))
                 return 0;
         }
     }
@@ -239,18 +233,18 @@ uint32 ROMlib_carbon_cf_bundle_load(void* bundle)
     if (!bundle)
         return 0;
     uint32 messages = bundle_word(reference.toc, 0x408);
-    if (!bundle_call("CFBundleCopyExecutableURL", &object, 1, &url))
+    if (!cfp_call("CFBundleCopyExecutableURL", &object, 1, &url))
         return 0;
     if (!url)
         bundle_store(bundle, 32, 7);
-    else if (!bundle_call("CFRelease", &url, 1, NULL))
+    else if (!cfp_call("CFRelease", &url, 1, NULL))
         return 0;
     if (((Byte*)bundle)[36]) {
         uint32 lock = US_TO_SYN68K((const Byte*)reference.toc + 0x830);
         if (!bundle_private(&reference, 0x1a98c, &lock, 1, NULL))
             return 0;
         uint32 arguments[] = {bundle_word(reference.toc, 0x824), object};
-        if (arguments[0] && !bundle_call("CFSetRemoveValue", arguments, 2, NULL))
+        if (arguments[0] && !cfp_call("CFSetRemoveValue", arguments, 2, NULL))
             return 0;
         if (!bundle_private(&reference, 0x1a990, &lock, 1, NULL))
             return 0;
@@ -262,10 +256,10 @@ uint32 ROMlib_carbon_cf_bundle_load(void* bundle)
     if (kind == 1)
         return bundle_load_cfm(&reference, bundle, &result) ? result & 255 : 0;
     uint32 text = messages + (kind == 7 ? 0x3fe : 0x41c);
-    if (!bundle_call("__CFStringMakeConstantString", &text, 1, &result))
+    if (!cfp_call("__CFStringMakeConstantString", &text, 1, &result))
         return 0;
     uint32 arguments[] = {0x15, result, object};
-    bundle_call("CFLog", arguments, 3, NULL);
+    cfp_call("CFLog", arguments, 3, NULL);
     return 0;
 }
 
@@ -285,13 +279,13 @@ void* ROMlib_carbon_cf_bundle_create(uint32 allocator, const void* url)
         return NULL;
     arguments[0] = bundle_word(reference.toc, 0x82c);
     arguments[1] = US_TO_SYN68K(url);
-    if (arguments[0] && !bundle_call("CFDictionaryGetValue", arguments, 2, &result))
+    if (arguments[0] && !cfp_call("CFDictionaryGetValue", arguments, 2, &result))
         return NULL;
     if (!bundle_private(&reference, 0x1a990, &lock, 1, NULL))
         return NULL;
     if (result) {
         uint32 cached = result;
-        if (!bundle_call("CFRetain", &cached, 1, &result))
+        if (!cfp_call("CFRetain", &cached, 1, &result))
             return NULL;
         return SYN68K_TO_US_CHECK0(cached);
     }
@@ -301,7 +295,7 @@ void* ROMlib_carbon_cf_bundle_create(uint32 allocator, const void* url)
     arguments[1] = 1;
     arguments[2] = US_TO_SYN68K(path);
     arguments[3] = sizeof path;
-    if (!bundle_call("CFURLGetFileSystemRepresentation", arguments, 4, &result) || !(result & 255))
+    if (!cfp_call("CFURLGetFileSystemRepresentation", arguments, 4, &result) || !(result & 255))
         return NULL;
     const Byte* end = memchr(path, 0, sizeof path);
     if (!end)
@@ -310,12 +304,12 @@ void* ROMlib_carbon_cf_bundle_create(uint32 allocator, const void* url)
     arguments[1] = US_TO_SYN68K(path);
     arguments[2] = end - path;
     arguments[3] = 1;
-    if (!bundle_call("CFURLCreateFromFileSystemRepresentation", arguments, 4, &result))
+    if (!cfp_call("CFURLCreateFromFileSystemRepresentation", arguments, 4, &result))
         return NULL;
     uint32 canonical = result;
     if (!canonical) {
         uint32 original = US_TO_SYN68K(url);
-        if (!bundle_call("CFRetain", &original, 1, &canonical))
+        if (!cfp_call("CFRetain", &original, 1, &canonical))
             return NULL;
     }
     Byte kind = 0, directory = 0;
@@ -328,23 +322,23 @@ void* ROMlib_carbon_cf_bundle_create(uint32 allocator, const void* url)
         kind = 3;
         uint32 file_arguments[] = {
             allocator, canonical, US_TO_SYN68K(&directory), US_TO_SYN68K(&flags), 0, US_TO_SYN68K(&properties), 0, 0};
-        if (!bundle_call("_CFGetFileProperties", file_arguments, 8, &result))
+        if (!cfp_call("_CFGetFileProperties", file_arguments, 8, &result))
             return NULL;
         if ((int32)result || !directory || (CL(flags) & 0xf000) != 0x4000) {
             if (!(int32)result && properties) {
                 uint32 property = CL(properties);
-                if (!bundle_call("CFRelease", &property, 1, NULL))
+                if (!cfp_call("CFRelease", &property, 1, NULL))
                     return NULL;
             }
-            bundle_call("CFRelease", &canonical, 1, NULL);
+            cfp_call("CFRelease", &canonical, 1, NULL);
             return NULL;
         }
     }
     uint32 create_arguments[] = {allocator, bundle_word(reference.toc, 0x834), 80, 0};
-    if (!bundle_call("_CFRuntimeCreateInstance", create_arguments, 4, &result))
+    if (!cfp_call("_CFRuntimeCreateInstance", create_arguments, 4, &result))
         return NULL;
     if (!result) {
-        bundle_call("CFRelease", &canonical, 1, NULL);
+        cfp_call("CFRelease", &canonical, 1, NULL);
         return NULL;
     }
     void* bundle = SYN68K_TO_US(result);
@@ -374,34 +368,34 @@ void* ROMlib_carbon_cf_bundle_local_info(void* bundle)
         return NULL;
     if (!bundle_word(bundle, 24)) {
         uint32 base = bundle_word(reference.toc, 0x408), suffix = base + 0x343, name = base + 0x339;
-        if (!bundle_call("__CFStringMakeConstantString", &suffix, 1, &suffix) ||
-            !bundle_call("__CFStringMakeConstantString", &name, 1, &name))
+        if (!cfp_call("__CFStringMakeConstantString", &suffix, 1, &suffix) ||
+            !cfp_call("__CFStringMakeConstantString", &name, 1, &name))
             return NULL;
         uint32 arguments[] = {object, name, suffix, 0}, url;
-        if (!bundle_call("CFBundleCopyResourceURL", arguments, 4, &url))
+        if (!cfp_call("CFBundleCopyResourceURL", arguments, 4, &url))
             return NULL;
         if (url) {
             uint32 allocator, data = 0, error = 0, read_error = 0;
-            if (!bundle_call("CFGetAllocator", &object, 1, &allocator))
+            if (!cfp_call("CFGetAllocator", &object, 1, &allocator))
                 return NULL;
             uint32 read_arguments[] = {allocator, url, US_TO_SYN68K(&data), 0, 0, US_TO_SYN68K(&read_error)};
-            if (!bundle_call("CFURLCreateDataAndPropertiesFromResource", read_arguments, 6, &result))
+            if (!cfp_call("CFURLCreateDataAndPropertiesFromResource", read_arguments, 6, &result))
                 return NULL;
             if (result) {
-                if (!bundle_call("CFGetAllocator", &object, 1, &allocator))
+                if (!cfp_call("CFGetAllocator", &object, 1, &allocator))
                     return NULL;
                 uint32 parse_arguments[] = {allocator, CL(data), 0, US_TO_SYN68K(&error)};
-                if (!bundle_call("CFPropertyListCreateFromXMLData", parse_arguments, 4, &result))
+                if (!cfp_call("CFPropertyListCreateFromXMLData", parse_arguments, 4, &result))
                     return NULL;
                 bundle_store(bundle, 24, result);
                 uint32 value = CL(error);
-                if (value && !bundle_call("CFRelease", &value, 1, NULL))
+                if (value && !cfp_call("CFRelease", &value, 1, NULL))
                     return NULL;
                 value = CL(data);
-                if (!bundle_call("CFRelease", &value, 1, NULL))
+                if (!cfp_call("CFRelease", &value, 1, NULL))
                     return NULL;
             }
-            if (!bundle_call("CFRelease", &url, 1, NULL))
+            if (!cfp_call("CFRelease", &url, 1, NULL))
                 return NULL;
         }
     }
@@ -496,53 +490,53 @@ uint32 ROMlib_carbon_cf_bundle_version(void* bundle)
         return 0;
     uint32 dictionary = result, key = bundle_word(reference.toc, 0x2304);
     uint32 arguments[] = {dictionary, key, 0}, value;
-    if (!bundle_call("CFDictionaryGetValue", arguments, 2, &value))
+    if (!cfp_call("CFDictionaryGetValue", arguments, 2, &value))
         return 0;
     if (!value) {
         arguments[1] = bundle_word(reference.toc, 0x2280);
-        if (!bundle_call("CFDictionaryGetValue", arguments, 2, &value))
+        if (!cfp_call("CFDictionaryGetValue", arguments, 2, &value))
             return 0;
     }
     uint32 number = 0, string_type, type;
     if (!value)
         return 0;
-    if (!bundle_call("CFStringGetTypeID", NULL, 0, &string_type) || !bundle_call("CFGetTypeID", &value, 1, &type))
+    if (!cfp_call("CFStringGetTypeID", NULL, 0, &string_type) || !cfp_call("CFGetTypeID", &value, 1, &type))
         return 0;
     if (type == string_type) {
         uint32 length;
-        if (!bundle_call("CFStringGetLength", &value, 1, &length))
+        if (!cfp_call("CFStringGetLength", &value, 1, &length))
             return 0;
         if (length && length <= 10) {
             _Alignas(32) uint16 text[10];
             uint32 text_arguments[] = {value, 0, length, US_TO_SYN68K(text)};
-            if (!bundle_call("CFStringGetCharacters", text_arguments, 4, NULL))
+            if (!cfp_call("CFStringGetCharacters", text_arguments, 4, NULL))
                 return 0;
             number = bundle_version_text(text, length);
         }
         uint32 allocator;
-        if (!bundle_call("CFGetAllocator", &object, 1, &allocator))
+        if (!cfp_call("CFGetAllocator", &object, 1, &allocator))
             return 0;
         uint32 encoded = CL(number), create_arguments[] = {allocator, 3, US_TO_SYN68K(&encoded)};
-        if (!bundle_call("CFNumberCreate", create_arguments, 3, &value))
+        if (!cfp_call("CFNumberCreate", create_arguments, 3, &value))
             return 0;
         arguments[1] = bundle_word(reference.toc, 0x2304);
         arguments[2] = value;
-        if (!bundle_call("CFDictionarySetValue", arguments, 3, NULL) || !bundle_call("CFRelease", &value, 1, NULL))
+        if (!cfp_call("CFDictionarySetValue", arguments, 3, NULL) || !cfp_call("CFRelease", &value, 1, NULL))
             return 0;
     }
     else {
         uint32 number_type;
-        if (!bundle_call("CFNumberGetTypeID", NULL, 0, &number_type) || !bundle_call("CFGetTypeID", &value, 1, &type))
+        if (!cfp_call("CFNumberGetTypeID", NULL, 0, &number_type) || !cfp_call("CFGetTypeID", &value, 1, &type))
             return 0;
         if (type == number_type) {
             uint32 encoded = 0, get_arguments[] = {value, 3, US_TO_SYN68K(&encoded)};
-            if (!bundle_call("CFNumberGetValue", get_arguments, 3, &result))
+            if (!cfp_call("CFNumberGetValue", get_arguments, 3, &result))
                 return 0;
             number = CL(encoded);
         }
         else {
             arguments[1] = bundle_word(reference.toc, 0x2304);
-            if (!bundle_call("CFDictionaryRemoveValue", arguments, 2, NULL))
+            if (!cfp_call("CFDictionaryRemoveValue", arguments, 2, NULL))
                 return 0;
         }
     }
@@ -560,18 +554,18 @@ void* ROMlib_carbon_cf_bundle_development(void* bundle)
     uint32 dictionary = result, key = bundle_word(reference.toc, 0x2284), region = 0;
     if (dictionary) {
         uint32 arguments[] = {dictionary, key, 0}, type, string_type, length;
-        if (!bundle_call("CFDictionaryGetValue", arguments, 2, &region))
+        if (!cfp_call("CFDictionaryGetValue", arguments, 2, &region))
             return NULL;
         if (region) {
-            if (!bundle_call("CFStringGetTypeID", NULL, 0, &string_type) ||
-                !bundle_call("CFGetTypeID", &region, 1, &type))
+            if (!cfp_call("CFStringGetTypeID", NULL, 0, &string_type) ||
+                !cfp_call("CFGetTypeID", &region, 1, &type))
                 return NULL;
             length = 0;
-            if (type == string_type && !bundle_call("CFStringGetLength", &region, 1, &length))
+            if (type == string_type && !cfp_call("CFStringGetLength", &region, 1, &length))
                 return NULL;
             if (type != string_type || !length) {
                 region = 0;
-                if (!bundle_call("CFDictionaryRemoveValue", arguments, 2, NULL))
+                if (!cfp_call("CFDictionaryRemoveValue", arguments, 2, NULL))
                     return NULL;
             }
         }
@@ -580,16 +574,16 @@ void* ROMlib_carbon_cf_bundle_development(void* bundle)
                 return NULL;
             if (region) {
                 arguments[2] = region;
-                if (!bundle_call("CFDictionarySetValue", arguments, 3, NULL) ||
-                    !bundle_call("CFRelease", &region, 1, NULL))
+                if (!cfp_call("CFDictionarySetValue", arguments, 3, NULL) ||
+                    !cfp_call("CFRelease", &region, 1, NULL))
                     return NULL;
             }
             else {
                 uint32 text = bundle_word(reference.toc, 0x408) + 0x381;
-                if (!bundle_call("__CFStringMakeConstantString", &text, 1, &region))
+                if (!cfp_call("__CFStringMakeConstantString", &text, 1, &region))
                     return NULL;
                 arguments[2] = region;
-                if (!bundle_call("CFDictionarySetValue", arguments, 3, NULL))
+                if (!cfp_call("CFDictionarySetValue", arguments, 3, NULL))
                     return NULL;
             }
         }
@@ -611,7 +605,7 @@ void ROMlib_carbon_cf_bundle_unload(void* bundle)
     if (!((const Byte*)reference.toc)[0x820] && !bundle_private(&reference, 0x1a98c, &lock, 1, NULL))
         return;
     uint32 arguments[] = {bundle_word(reference.toc, 0x824), object, 0};
-    if (arguments[0] && !bundle_call("CFSetRemoveValue", arguments, 2, NULL))
+    if (arguments[0] && !cfp_call("CFSetRemoveValue", arguments, 2, NULL))
         return;
     if (!((const Byte*)reference.toc)[0x820] && !bundle_private(&reference, 0x1a990, &lock, 1, NULL))
         return;
@@ -627,15 +621,15 @@ void ROMlib_carbon_cf_bundle_unload(void* bundle)
     }
     if (!((Byte*)bundle)[36] && bundle_word(bundle, 64)) {
         uint32 allocator;
-        if (!bundle_call("CFGetAllocator", &object, 1, &allocator))
+        if (!cfp_call("CFGetAllocator", &object, 1, &allocator))
             return;
         arguments[0] = bundle_word(bundle, 64);
         arguments[1] = bundle_word(reference.toc, 0x404);
         arguments[2] = allocator;
-        if (!bundle_call("CFDictionaryApplyFunction", arguments, 3, NULL))
+        if (!cfp_call("CFDictionaryApplyFunction", arguments, 3, NULL))
             return;
         uint32 cache = bundle_word(bundle, 64);
-        if (!bundle_call("CFRelease", &cache, 1, NULL))
+        if (!cfp_call("CFRelease", &cache, 1, NULL))
             return;
         bundle_store(bundle, 64, 0);
     }
@@ -648,11 +642,11 @@ static void bundle_pointers(void* bundle, const void* names, void* output, const
     if (!bundle_reference(name, offset, arguments, 3, &reference, &result) || !output)
         return;
     uint32 array = US_TO_SYN68K(names), count;
-    if (!bundle_call("CFArrayGetCount", &array, 1, &count))
+    if (!cfp_call("CFArrayGetCount", &array, 1, &count))
         return;
     for (int32 i = 0; i < (int32)count; ++i) {
         uint32 get_arguments[] = {array, i};
-        if (!bundle_call("CFArrayGetValueAtIndex", get_arguments, 2, &result))
+        if (!cfp_call("CFArrayGetValueAtIndex", get_arguments, 2, &result))
             return;
         const void* symbol_name = SYN68K_TO_US_CHECK0(result);
         void* address = data ? ROMlib_carbon_cf_bundle_data(bundle, symbol_name)

@@ -74,6 +74,11 @@ int cfp_call(const char* name, const uint32* arguments, unsigned count, uint32* 
     ROMlib_carbon_reference reference;
     if (!ROMlib_carbon_reference_function("CoreFoundationLib", name, &reference))
         return 0;
+    if (arguments) {
+        const int read = ROMlib_carbon_cf_try_string_read(&reference, arguments, count, result);
+        if (read)
+            return read > 0;
+    }
     if (count == 1 && arguments) {
         if (result && cfp_try_scalar_query(&reference, arguments[0], result))
             return 1;
@@ -86,6 +91,9 @@ int cfp_call(const char* name, const uint32* arguments, unsigned count, uint32* 
         }
     }
     else if (arguments) {
+        const int read = ROMlib_cfc_try_hash_read(&reference, arguments, count, result);
+        if (read)
+            return read > 0;
         const int allocated = ROMlib_carbon_cf_try_system_allocation(&reference, arguments, count, result);
         if (allocated)
             return allocated > 0;

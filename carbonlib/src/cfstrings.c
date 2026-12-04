@@ -16,6 +16,7 @@
 ===================================================================+*/
 
 /* CarbonLib 1.4 string comparison, interning, copying and query control flow. */
+#include "cf_batch.h"
 #include "internal.h"
 
 static uint32 string_word(const void* p, unsigned offset)
@@ -45,13 +46,6 @@ static int string_reference(const char* name, uint32 offset, const uint32* words
     return 0;
 }
 
-static int string_call(const char* name, const uint32* words, unsigned count, uint32* result)
-{
-    ROMlib_carbon_reference reference;
-    return ROMlib_carbon_reference_function("CoreFoundationLib", name, &reference) &&
-           ROMlib_carbon_invoke_callback(reference.function, words, count, result);
-}
-
 static int string_private(const ROMlib_carbon_reference* reference, uint32 offset, const uint32* words, unsigned count,
                           uint32* result)
 {
@@ -78,7 +72,7 @@ static int string_stream_fill(string_stream* stream)
     if (stream->count > NELEM(stream->data))
         stream->count = NELEM(stream->data);
     uint32 words[] = {stream->object, stream->offset, stream->count, US_TO_SYN68K(stream->data)};
-    if (!string_call("CFStringGetCharacters", words, 4, NULL))
+    if (!cfp_call("CFStringGetCharacters", words, 4, NULL))
         return 0;
     stream->index = 1;
     stream->current = CW(stream->data[0]);
@@ -123,7 +117,7 @@ static int string_decomposable(uint32 character, uint32* result)
     if ((character & 65535) <= 127)
         return 1;
     uint32 words[] = {character, 9};
-    if (!string_call("CFUniCharIsMemberOf", words, 2, result))
+    if (!cfp_call("CFUniCharIsMemberOf", words, 2, result))
         return 0;
     *result = (*result & 255) != 0;
     return 1;
@@ -139,7 +133,7 @@ static int string_compare(const ROMlib_carbon_reference* reference, uint32 first
     string_stream a, b;
     uint32 second_length;
     if (!string_stream_init(&a, first, location, length) ||
-        !string_call("CFStringGetLength", &second, 1, &second_length) ||
+        !cfp_call("CFStringGetLength", &second, 1, &second_length) ||
         !string_stream_init(&b, second, 0, second_length))
         return 0;
     while (a.current != 0xffff && b.current != 0xffff) {
@@ -202,7 +196,7 @@ uint32 ROMlib_carbon_cf_string_compare(const void* first, const void* second, ui
     ROMlib_carbon_reference reference;
     uint32 words[] = {US_TO_SYN68K(first), US_TO_SYN68K(second), options}, result = 0, length;
     if (string_reference("CFStringCompare", 0x3a880, words, 3, &reference, &result) &&
-        string_call("CFStringGetLength", words, 1, &length))
+        cfp_call("CFStringGetLength", words, 1, &length))
         string_compare(&reference, words[0], words[1], 0, length, options, &result);
     return result;
 }
@@ -212,10 +206,10 @@ static uint32 string_has(const char* name, uint32 offset, const void* string, co
     ROMlib_carbon_reference reference;
     uint32 words[] = {US_TO_SYN68K(string), US_TO_SYN68K(pattern)}, result = 0, length;
     if (string_reference(name, offset, words, 2, &reference, &result)) {
-        if (!string_call("CFStringGetLength", words, 1, &length))
+        if (!cfp_call("CFStringGetLength", words, 1, &length))
             return 0;
         uint32 find[] = {words[0], words[1], 0, length, options, 0};
-        if (!string_call("CFStringFindWithOptions", find, 6, &result))
+        if (!cfp_call("CFStringFindWithOptions", find, 6, &result))
             return 0;
     }
     return result & 255;
@@ -238,11 +232,11 @@ void ROMlib_carbon_cf_string_find(void* range, const void* string, const void* p
     uint32 words[] = {US_TO_SYN68K(range), US_TO_SYN68K(string), US_TO_SYN68K(pattern), options}, result = 0, length;
     if (!string_reference("CFStringFind", 0x3b4e0, words, 4, &reference, &result) || !range)
         return;
-    if (!string_call("CFStringGetLength", words + 1, 1, &length))
+    if (!cfp_call("CFStringGetLength", words + 1, 1, &length))
         return;
     _Alignas(8) uint32 found[2];
     uint32 find[] = {words[1], words[2], 0, length, options, US_TO_SYN68K(found)};
-    if (!string_call("CFStringFindWithOptions", find, 6, &result))
+    if (!cfp_call("CFStringFindWithOptions", find, 6, &result))
         return;
     if (result & 255)
         memcpy(range, found, 8);
@@ -263,7 +257,7 @@ uint32 ROMlib_carbon_cf_string_int(const void* string)
     uint32 object = US_TO_SYN68K(string), result = 0, length;
     if (!string_reference("CFStringGetIntValue", 0x3cfe0, &object, 1, &reference, &result))
         return result;
-    if (!string_call("CFStringGetLength", &object, 1, &length))
+    if (!cfp_call("CFStringGetLength", &object, 1, &length))
         return 0;
     string_stream stream;
     if (!string_stream_init(&stream, object, 0, length))
@@ -320,11 +314,11 @@ void* ROMlib_carbon_cf_string_copy(uint32 allocator, const void* string)
     uint32 object = words[1], flags = string_word(string, 4);
     if (!(flags & 1)) {
         uint32 effective = allocator, owner;
-        if ((!effective && !string_call("CFAllocatorGetDefault", NULL, 0, &effective)) ||
-            !string_call("CFGetAllocator", &object, 1, &owner))
+        if ((!effective && !cfp_call("CFAllocatorGetDefault", NULL, 0, &effective)) ||
+            !cfp_call("CFGetAllocator", &object, 1, &owner))
             return NULL;
         if (owner == effective) {
-            if (!string_call("CFRetain", &object, 1, NULL))
+            if (!cfp_call("CFRetain", &object, 1, NULL))
                 return NULL;
             return (void*)string;
         }
@@ -335,14 +329,14 @@ void* ROMlib_carbon_cf_string_copy(uint32 allocator, const void* string)
         encoding = 0x100;
     else {
         encoding = string_word(reference.toc, 0x3a70);
-        if (encoding == UINT32_MAX && !string_call("__CFStringComputeEightBitStringEncoding", NULL, 0, NULL))
+        if (encoding == UINT32_MAX && !cfp_call("__CFStringComputeEightBitStringEncoding", NULL, 0, NULL))
             return NULL;
         encoding = string_word(reference.toc, 0x3a70);
         if (flags & 4)
             ++data;
     }
     uint32 create[] = {allocator, data, unicode ? length * 2 : length, encoding, 0, unicode, 0, 0, 0, UINT32_MAX};
-    if (!string_call("__CFStringCreateImmutableFunnel2", create, 10, &result))
+    if (!cfp_call("__CFStringCreateImmutableFunnel2", create, 10, &result))
         return NULL;
     return SYN68K_TO_US_CHECK0(result);
 }
@@ -366,7 +360,7 @@ static int string_constant(const ROMlib_carbon_reference* reference, const Byte*
         _Alignas(32) Byte keys[24];
         memcpy(keys, (const Byte*)toc + 0x3a98, sizeof keys);
         uint32 create[] = {0, 0, US_TO_SYN68K(keys), US_TO_SYN68K(toc) + 0x33f0};
-        if (!string_call("CFDictionaryCreateMutable", create, 4, &dictionary))
+        if (!cfp_call("CFDictionaryCreateMutable", create, 4, &dictionary))
             return 0;
         string_store(toc, 0x98c, dictionary);
         if (!dictionary)
@@ -374,7 +368,7 @@ static int string_constant(const ROMlib_carbon_reference* reference, const Byte*
     }
     /* The original lock/unlock entries at 0x1a98c/0x1a990 are both blr. */
     uint32 lookup[] = {dictionary, US_TO_SYN68K(literal)};
-    if (!string_call("CFDictionaryGetValue", lookup, 2, result))
+    if (!cfp_call("CFDictionaryGetValue", lookup, 2, result))
         return 0;
     if (*result)
         return 1;
@@ -387,7 +381,7 @@ static int string_constant(const ROMlib_carbon_reference* reference, const Byte*
         }
     if (!ascii) {
         uint32 create[] = {0, 0}, escaped;
-        if (!string_call("CFStringCreateMutable", create, 2, &escaped))
+        if (!cfp_call("CFStringCreateMutable", create, 2, &escaped))
             return 0;
         if (!escaped)
             return 1;
@@ -396,30 +390,30 @@ static int string_constant(const ROMlib_carbon_reference* reference, const Byte*
             if (!string_constant_format(reference, literal[i] > 127 ? 0x5d : 0x62, &format))
                 return 0;
             uint32 append[] = {escaped, 0, format, literal[i]};
-            if (!string_call("CFStringAppendFormat", append, 4, NULL))
+            if (!cfp_call("CFStringAppendFormat", append, 4, NULL))
                 return 0;
         }
         uint32 format;
         if (!string_constant_format(reference, 0x66, &format))
             return 0;
         uint32 log[] = {0, format, escaped};
-        if (!string_call("CFLog", log, 3, NULL) || !string_call("CFRelease", &escaped, 1, NULL))
+        if (!cfp_call("CFLog", log, 3, NULL) || !cfp_call("CFRelease", &escaped, 1, NULL))
             return 0;
     }
     uint32 create[] = {0, US_TO_SYN68K(literal), 0}, object;
-    if (!string_call("CFStringCreateWithCString", create, 3, &object))
+    if (!cfp_call("CFStringCreateWithCString", create, 3, &object))
         return 0;
     if (!object)
         return 1;
     uint32 flags = string_word(SYN68K_TO_US(object), 4), key;
     if (flags & 0x10) {
         if (length >= UINT32_MAX)
-            return string_call("CFRelease", &object, 1, NULL);
+            return cfp_call("CFRelease", &object, 1, NULL);
         uint32 allocate[] = {0, length + 1, 0};
-        if (!string_call("CFAllocatorAllocate", allocate, 3, &key))
+        if (!cfp_call("CFAllocatorAllocate", allocate, 3, &key))
             return 0;
         if (!key)
-            return string_call("CFRelease", &object, 1, NULL);
+            return cfp_call("CFRelease", &object, 1, NULL);
         memcpy(SYN68K_TO_US(key), literal, length + 1);
     }
     else
@@ -427,15 +421,15 @@ static int string_constant(const ROMlib_carbon_reference* reference, const Byte*
     lookup[0] = string_word(toc, 0x98c);
     lookup[1] = key;
     uint32 existing;
-    if (!string_call("CFDictionaryGetValue", lookup, 2, &existing))
+    if (!cfp_call("CFDictionaryGetValue", lookup, 2, &existing))
         return 0;
     if (!existing) {
         uint32 insert[] = {lookup[0], key, object};
-        if (!string_call("CFDictionarySetValue", insert, 3, NULL))
+        if (!cfp_call("CFDictionarySetValue", insert, 3, NULL))
             return 0;
         existing = object;
     }
-    if (!string_call("CFRelease", &object, 1, NULL))
+    if (!cfp_call("CFRelease", &object, 1, NULL))
         return 0;
     *result = existing;
     return 1;

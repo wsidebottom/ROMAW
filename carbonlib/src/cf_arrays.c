@@ -9,7 +9,7 @@
              ROMlib_cfarray_create_copy, ROMlib_cfarray_create_mutable, ROMlib_cfarray_create_mutable_copy,
              ROMlib_cfarray_exchange, ROMlib_cfarray_first, ROMlib_cfarray_insert, ROMlib_cfarray_last,
              ROMlib_cfarray_remove, ROMlib_cfarray_remove_all, ROMlib_cfarray_replace, ROMlib_cfarray_set,
-             ROMlib_cfarray_sort
+             ROMlib_cfarray_sort, ROMlib_cfarray_try_finalize
 
   Origin:    Existing repository source in packages/carbonlib/src; original attribution and provenance comments are
              preserved below.
@@ -83,7 +83,7 @@ static int array_range(uint32 array, uint32 location, uint32 length, uint32* cou
     return 1;
 }
 
-static int array_slot(const ROMlib_carbon_reference* reference, uint32 array, uint32 index, uint32* slot)
+static int array_slot(uint32 array, uint32 index, uint32* slot)
 {
     uint32 flags = cfp_read(array + 4), mode = flags & 3;
     if (mode < 2) {
@@ -98,14 +98,14 @@ static int array_slot(const ROMlib_carbon_reference* reference, uint32 array, ui
         *slot = storage + 4 + ((uint32)*first + index) * 4;
         return 1;
     }
-    *slot = ROMlib_cfc_storage_index(reference, storage, index, 0, NULL);
+    *slot = ROMlib_cfc_storage_index(storage, index, 0, NULL);
     return *slot != 0;
 }
 
-static int array_value(const ROMlib_carbon_reference* reference, uint32 array, uint32 index, uint32* value)
+static int array_value(uint32 array, uint32 index, uint32* value)
 {
     uint32 slot;
-    return array_slot(reference, array, index, &slot) && cfp_get(slot, value);
+    return array_slot(array, index, &slot) && cfp_get(slot, value);
 }
 
 static int array_builtin_callback(const ROMlib_carbon_reference* reference, uint32 callbacks, uint32 procedure,
@@ -161,7 +161,7 @@ static int array_matches(const ROMlib_carbon_reference* reference, uint32 array,
                          uint32 sought, uint32* matches)
 {
     uint32 value;
-    if (!array_value(reference, array, index, &value))
+    if (!array_value(array, index, &value))
         return 0;
     *matches = value == sought;
     if (!*matches) {
@@ -200,11 +200,11 @@ static int array_release_range(const ROMlib_carbon_reference* reference, uint32 
         return 0;
     if (release_values) {
         uint32 start;
-        if (mode != 3 && !array_slot(reference, array, location, &start))
+        if (mode != 3 && !array_slot(array, location, &start))
             return 0;
         for (uint32 offset = 0; offset < length; ++offset) {
             uint32 value;
-            const int read = mode == 3 ? array_value(reference, array, location + offset, &value)
+            const int read = mode == 3 ? array_value(array, location + offset, &value)
                                       : cfp_get(start + offset * 4, &value);
             if (!read || !array_release_value(reference, callbacks, allocator, value))
                 return 0;
@@ -220,6 +220,20 @@ static int array_release_range(const ROMlib_carbon_reference* reference, uint32 
         return array_publish_storage(array, 0, 2);
     }
     return 1;
+}
+
+int ROMlib_cfarray_try_finalize(const ROMlib_carbon_reference* reference, uint32 finalize, uint32 array)
+{
+    const uint32 toc = US_TO_SYN68K(reference->toc);
+    if (finalize != toc + 0x1474)
+        return 0;
+    const uint32 entry = cfp_read(US_TO_SYN68K(reference->function));
+    if (cfp_read(finalize) != entry - reference->code_offset + 0x1b54c || cfp_read(finalize + 4) != toc)
+        return 0;
+    uint32 count;
+    if (!cfp_get(array + 8, &count))
+        return -1;
+    return array_release_range(reference, array, 0, count, 1) ? 1 : -1;
 }
 
 static int array_storage_resize(const ROMlib_carbon_reference* reference, uint32 storage, uint32 location,
@@ -262,20 +276,19 @@ static int array_create_tree(const ROMlib_carbon_reference* reference, uint32 ar
     if (!storage)
         return cfp_failure("Native Carbon CFArray storage allocation failed");
     if (!ROMlib_cfc_storage_insert(reference, storage, 0, count) ||
-        (values && !ROMlib_cfc_storage_transfer(reference, storage, 0, count, values, 1))) {
+        (values && !ROMlib_cfc_storage_transfer(storage, 0, count, values, 1))) {
         cfp_call("CFRelease", &storage, 1, NULL);
         return 0;
     }
     return array_publish_storage(array, storage, 3);
 }
 
-static int array_downgrade_storage(const ROMlib_carbon_reference* reference, uint32 array, uint32 allocator,
-                                   uint32 storage, uint32 count)
+static int array_downgrade_storage(uint32 array, uint32 allocator, uint32 storage, uint32 count)
 {
     uint32 deque, values;
     if (!array_create_deque(allocator, count, &deque, &values))
         return 0;
-    if (!ROMlib_cfc_storage_transfer(reference, storage, 0, count, values, 0)) {
+    if (!ROMlib_cfc_storage_transfer(storage, 0, count, values, 0)) {
         const uint32 release[] = {allocator, deque};
         cfp_call("CFAllocatorDeallocate", release, NELEM(release), NULL);
         return 0;
@@ -389,7 +402,7 @@ static int array_replace(const ROMlib_carbon_reference* reference, uint32 array,
         uint32 storage = cfp_read(array + 12);
         if (mode == 3) {
             if (!array_storage_resize(reference, storage, location, removed, inserted) ||
-                (required <= 127 && !array_downgrade_storage(reference, array, allocator, storage, (uint32)required)))
+                (required <= 127 && !array_downgrade_storage(array, allocator, storage, (uint32)required)))
                 return 0;
         }
         else if (!storage) {
@@ -407,7 +420,7 @@ static int array_replace(const ROMlib_carbon_reference* reference, uint32 array,
         else if (required >= 254) {
             uint32 base;
             const uint32 release[] = {allocator, storage};
-            if (!array_slot(reference, array, 0, &base) || !array_create_tree(reference, array, allocator, count, base) ||
+            if (!array_slot(array, 0, &base) || !array_create_tree(reference, array, allocator, count, base) ||
                 !cfp_call("CFAllocatorDeallocate", release, NELEM(release), NULL) ||
                 !array_storage_resize(reference, cfp_read(array + 12), location, removed, inserted))
                 return 0;
@@ -417,12 +430,12 @@ static int array_replace(const ROMlib_carbon_reference* reference, uint32 array,
             return 0;
         if (inserted) {
             if ((cfp_read(array + 4) & 3) == 3) {
-                if (!ROMlib_cfc_storage_transfer(reference, cfp_read(array + 12), location, inserted, temporary, 1))
+                if (!ROMlib_cfc_storage_transfer(cfp_read(array + 12), location, inserted, temporary, 1))
                     return 0;
             }
             else {
                 uint32 slot;
-                if (!array_slot(reference, array, location, &slot) || !cfp_move(slot, temporary, inserted * 4))
+                if (!array_slot(array, location, &slot) || !cfp_move(slot, temporary, inserted * 4))
                     return 0;
             }
         }
@@ -458,7 +471,7 @@ uint32 ROMlib_cfarray_create_copy(uint32 allocator, uint32 source)
     uint32 destination = result + array_header(cfp_read(result + 4));
     for (uint32 i = 0; i < count; ++i) {
         uint32 value;
-        if (!array_value(&reference, source, i, &value))
+        if (!array_value(source, i, &value))
             return 0;
         if (!array_retain_value(&reference, callbacks, allocator, &value))
             return 0;
@@ -483,7 +496,7 @@ uint32 ROMlib_cfarray_create_mutable_copy(uint32 allocator, uint32 capacity, uin
         return 0;
     for (uint32 i = 0; i < count; ++i) {
         uint32 value;
-        if (!array_value(&reference, source, i, &value))
+        if (!array_value(source, i, &value))
             return 0;
         _Alignas(16) uint32 retained = CL(value);
         if (!array_replace(&reference, result, cfp_read(result + 8), 0, US_TO_SYN68K(&retained), 1))
@@ -600,7 +613,7 @@ void ROMlib_cfarray_set(uint32 array, uint32 index, uint32 value)
     if (!array_retain_value(&reference, callbacks, allocator, &value))
         return;
     uint32 slot, old;
-    if (!array_slot(&reference, array, index, &slot) || !cfp_get(slot, &old) || !cfp_write(slot, value))
+    if (!array_slot(array, index, &slot) || !cfp_get(slot, &old) || !cfp_write(slot, value))
         return;
     array_release_value(&reference, callbacks, allocator, old);
 }
@@ -613,9 +626,9 @@ void ROMlib_cfarray_exchange(uint32 array, uint32 first, uint32 second)
         !array_range(array, first, 1, &count) || !array_range(array, second, 1, &count))
         return;
     uint32 value, first_slot, second_slot, other;
-    if (!array_value(&reference, array, first, &value) || !array_slot(&reference, array, first, &first_slot) ||
-        !array_value(&reference, array, second, &other) || !cfp_write(first_slot, other) ||
-        !array_slot(&reference, array, second, &second_slot))
+    if (!array_value(array, first, &value) || !array_slot(array, first, &first_slot) ||
+        !array_value(array, second, &other) || !cfp_write(first_slot, other) ||
+        !array_slot(array, second, &second_slot))
         return;
     cfp_write(second_slot, value);
 }
@@ -646,7 +659,7 @@ void ROMlib_cfarray_append_array(uint32 array, uint32 source, uint32 location, u
         return;
     for (uint32 i = 0; i < length; ++i) {
         uint32 value;
-        if (!array_value(&reference, source, location + i, &value))
+        if (!array_value(source, location + i, &value))
             return;
         _Alignas(16) uint32 word = CL(value);
         if (!array_replace(&reference, array, cfp_read(array + 8), 0, US_TO_SYN68K(&word), 1))
@@ -738,11 +751,11 @@ void ROMlib_cfarray_sort(uint32 array, uint32 location, uint32 length, uint32 co
             }
         }
     }
-    else if (!array_slot(&reference, array, location, &values))
+    else if (!array_slot(array, location, &values))
         return;
-    if (mode != 3 || ROMlib_cfc_storage_transfer(&reference, storage, location, length, values, 0))
+    if (mode != 3 || ROMlib_cfc_storage_transfer(storage, location, length, values, 0))
         if (array_sort_range(values, length, comparator, context) && mode == 3)
-            ROMlib_cfc_storage_transfer(&reference, storage, location, length, values, 1);
+            ROMlib_cfc_storage_transfer(storage, location, length, values, 1);
     if (allocated) {
         uint32 release[] = {allocator, values};
         cfp_call("CFAllocatorDeallocate", release, 2, NULL);

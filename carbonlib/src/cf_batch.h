@@ -37,15 +37,20 @@ int cfp_native_frame(ROMlib_carbon_frame_entry entry, const uint32_t* args, unsi
 int cfp_import(const ROMlib_carbon_reference* ref, uint32 offset, const char* library,
                const char* name, const uint32* arguments, unsigned count, uint32* result);
 int cfp_encode_pascal(const ROMlib_carbon_reference* ref, uint32_t string, Byte text[256], uint32_t* encoding);
+int ROMlib_carbon_cf_try_string_read(const ROMlib_carbon_reference* reference, const uint32* args,
+                                    unsigned count, uint32* result);
+int ROMlib_cfarray_try_finalize(const ROMlib_carbon_reference* reference, uint32 finalize, uint32 array);
+int ROMlib_cfc_set_lookup(uint32 set, uint32 key, uint32* found);
+int ROMlib_cfc_try_hash_read(const ROMlib_carbon_reference* reference, const uint32* args, unsigned count,
+                            uint32* result);
+
 uint32 ROMlib_cfc_storage_create(const ROMlib_carbon_reference* reference, uint32 allocator, uint32 size);
 int ROMlib_cfc_storage_insert(const ROMlib_carbon_reference* reference, uint32 object, uint32 location,
                               uint32 length);
 int ROMlib_cfc_storage_delete(const ROMlib_carbon_reference* reference, uint32 object, uint32 location,
                               uint32 length);
-uint32 ROMlib_cfc_storage_index(const ROMlib_carbon_reference* reference, uint32 object, uint32 index,
-                                uint32 output, uint32* native_range);
-int ROMlib_cfc_storage_transfer(const ROMlib_carbon_reference* reference, uint32 object, uint32 location,
-                                uint32 length, uint32 buffer, int replace);
+uint32 ROMlib_cfc_storage_index(uint32 object, uint32 index, uint32 output, uint32* native_range);
+int ROMlib_cfc_storage_transfer(uint32 object, uint32 location, uint32 length, uint32 buffer, int replace);
 int cfp_collection(const ROMlib_carbon_reference* reference, uint32 offset,
                    enum carbon_collection_operation operation, const uint32* arguments, unsigned count,
                    uint32* result);

@@ -626,12 +626,11 @@ line bounds, padding/trimming and case conversion. Constructors and mutations
 share live original classes, allocator ownership, singletons and caches.
 Character-set mutations use the compatible Unicode BMP bitmap representation.
 
-Runtime allocation, generic hash lookup, CFStorage/deque operations, sorting,
-immutable string allocation/decoding, mutable string resizing/replacement,
-number conversion and Unicode/encoding tables remain explicit real dependencies.
-Unregistered APIs and foreign reference profiles keep real-library fallback.
-Native entry counts measure migration progress rather than complete independent
-API implementations; retained workers remain dependencies.
+This cohort initially shared saved workers for runtime allocation, hash lookup,
+CFStorage/deque operations, sorting, string layout and decoding, number
+conversion, and Unicode and encoding tables. Unregistered APIs and foreign
+reference profiles keep real-library fallback. Entry counts measure migration
+progress and include functions that use saved workers.
 
 The optional `Values` real-library group checks all 102 native entries against
 un-intercepted original PPC descriptors in both namespaces and engines. It
@@ -1611,9 +1610,20 @@ records, including ownership and copying a mutable string.
 
 Constructors for the CoreFoundation 1.4 layout use the original table
 identities for standard callbacks so native and saved collections compare
-equal. Inline arrays and small deques release ranges in C. Large
-CFStorage-backed arrays use the original release traversal. Custom callbacks
-run through Mixed Mode.
+equal. CFSet, CFBag and CFDictionary use the live CoreFoundation class IDs and
+capacity table for native construction and growth. Bucket lookup uses the
+saved fragment's probe sequence and calls the live hash and equality descriptors.
+Native CFArray operations handle inline arrays, deque resizing, CFStorage
+transitions and range release. CFStorage allocates leaf buffers in C and uses the
+original balanced-node update workers. CFArray finalization uses the native
+release traversal when the registered descriptor matches the reference class.
+Custom callbacks run through Mixed Mode.
+
+Shared CoreFoundation calls use native string readers for the verified string
+layouts, including inline, external, Pascal and UTF-16 storage. The shared
+readers use the live decoder and fall back for other profiles and external
+strings whose length still needs to be cached. Collection, bundle and URL
+workers share these readers.
 
 The verified CoreFoundation 1.4 system allocator uses native storage workers
 for allocation, reallocation, deallocation and preferred size. CarbonLib

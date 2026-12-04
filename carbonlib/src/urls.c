@@ -27,6 +27,7 @@
 ===================================================================+*/
 
 /* CarbonLib 1.4 URL record access, components and path append control flow. */
+#include "cf_batch.h"
 #include "internal.h"
 #include "fs_refs.h"
 
@@ -49,13 +50,6 @@ static int url_reference(const char* name, uint32 offset, const uint32* argument
     if (ROMlib_carbon_invoke_callback(reference->function, arguments, count, &answer))
         *result = answer;
     return 0;
-}
-
-static int url_call(const char* name, const uint32* arguments, unsigned count, uint32* result)
-{
-    ROMlib_carbon_reference reference;
-    return ROMlib_carbon_reference_function("CoreFoundationLib", name, &reference) &&
-           ROMlib_carbon_invoke_callback(reference.function, arguments, count, result);
 }
 
 static int url_private(const ROMlib_carbon_reference* reference, uint32 offset, const uint32* arguments, unsigned count,
@@ -97,10 +91,10 @@ static void url_range(const void* url, uint32 mask, uint32* location, uint32* le
 static int url_substring(void* url, uint32 location, uint32 length, uint32* result)
 {
     uint32 object = US_TO_SYN68K(url), allocator;
-    if (!url_call("CFGetAllocator", &object, 1, &allocator))
+    if (!cfp_call("CFGetAllocator", &object, 1, &allocator))
         return 0;
     uint32 arguments[] = {allocator, url_word(url, 12), location, length};
-    return url_call("CFStringCreateWithSubstring", arguments, 4, result);
+    return cfp_call("CFStringCreateWithSubstring", arguments, 4, result);
 }
 
 static int url_component(const ROMlib_carbon_reference* reference, void* url, uint32 mask, uint32* result)
@@ -116,13 +110,13 @@ static int url_component(const ROMlib_carbon_reference* reference, void* url, ui
 static int url_constant(const ROMlib_carbon_reference* reference, unsigned offset, uint32* result)
 {
     uint32 text = url_word(reference->toc, 0x3f8) + offset;
-    return url_call("__CFStringMakeConstantString", &text, 1, result);
+    return cfp_call("__CFStringMakeConstantString", &text, 1, result);
 }
 
 static int url_retain_global(const ROMlib_carbon_reference* reference, unsigned offset, uint32* result)
 {
     uint32 object = url_word(reference->toc, offset);
-    if (!url_call("CFRetain", &object, 1, NULL))
+    if (!cfp_call("CFRetain", &object, 1, NULL))
         return 0;
     *result = url_word(reference->toc, offset);
     return 1;
@@ -250,7 +244,7 @@ static int url_copy_path(const ROMlib_carbon_reference* reference, void* url, ui
     uint32 style = url_style(url), object = US_TO_SYN68K(url);
     if (!style && (url_word(url, 8) & 0x100000)) {
         uint32 text = url_word(url, 12);
-        if (!url_call("CFRetain", &text, 1, NULL))
+        if (!cfp_call("CFRetain", &text, 1, NULL))
             return 0;
         *result = url_word(url, 12);
         return 1;
@@ -279,17 +273,17 @@ void* ROMlib_carbon_cf_url_strict_path(void* url, Byte* absolute)
     uint32 path = 0, length = 0;
     if (!url || !url_copy_path(&reference, url, &path))
         return NULL;
-    if (path && !url_call("CFStringGetLength", &path, 1, &length))
+    if (path && !cfp_call("CFStringGetLength", &path, 1, &length))
         return NULL;
     if (!path || !length) {
-        if (path && !url_call("CFRelease", &path, 1, NULL))
+        if (path && !cfp_call("CFRelease", &path, 1, NULL))
             return NULL;
         if (absolute)
             *absolute = 0;
         return NULL;
     }
     uint32 character_arguments[] = {path, 0};
-    if (!url_call("CFStringGetCharacterAtIndex", character_arguments, 2, &result))
+    if (!cfp_call("CFStringGetCharacterAtIndex", character_arguments, 2, &result))
         return NULL;
     if ((result & 65535) != '/') {
         if (absolute)
@@ -299,10 +293,10 @@ void* ROMlib_carbon_cf_url_strict_path(void* url, Byte* absolute)
     if (absolute)
         *absolute = 1;
     uint32 allocator;
-    if (!url_call("CFStringGetLength", &path, 1, &length) || !url_call("CFGetAllocator", &path, 1, &allocator))
+    if (!cfp_call("CFStringGetLength", &path, 1, &length) || !cfp_call("CFGetAllocator", &path, 1, &allocator))
         return NULL;
     uint32 substring[] = {allocator, path, 1, length - 1};
-    if (!url_call("CFStringCreateWithSubstring", substring, 4, &result) || !url_call("CFRelease", &path, 1, NULL))
+    if (!cfp_call("CFStringCreateWithSubstring", substring, 4, &result) || !cfp_call("CFRelease", &path, 1, NULL))
         return NULL;
     return SYN68K_TO_US_CHECK0(result);
 }
@@ -331,7 +325,7 @@ void* ROMlib_carbon_cf_url_resource(void* url)
         --location;
     }
     uint32 text = url_word(url, 12);
-    if (!url_call("CFStringGetLength", &text, 1, &length))
+    if (!cfp_call("CFStringGetLength", &text, 1, &length))
         return NULL;
     return url_substring(url, location, length - location, &result) ? SYN68K_TO_US_CHECK0(result) : NULL;
 }
@@ -359,14 +353,14 @@ static int url_last_range(const ROMlib_carbon_reference* reference, void* url, u
     }
     else {
         *location = 0;
-        if (!url_call("CFStringGetLength", &text, 1, length))
+        if (!cfp_call("CFStringGetLength", &text, 1, length))
             return 0;
     }
     if (*location == UINT32_MAX || !*length)
         return 1;
     text = url_word(url, 12);
     uint32 get[] = {text, *location + *length - 1}, character;
-    if (!url_call("CFStringGetCharacterAtIndex", get, 2, &character))
+    if (!cfp_call("CFStringGetCharacterAtIndex", get, 2, &character))
         return 0;
     if ((character & 65535) == url_separator(style)) {
         --*length;
@@ -380,7 +374,7 @@ static int url_last_range(const ROMlib_carbon_reference* reference, void* url, u
         return 0;
     _Alignas(8) uint32 match[2];
     uint32 find[] = {url_word(url, 12), separator, *location, *length, 4, US_TO_SYN68K(match)}, found;
-    if (!url_call("CFStringFindWithOptions", find, 6, &found))
+    if (!cfp_call("CFStringFindWithOptions", find, 6, &found))
         return 0;
     if (found & 255) {
         uint32 next = CL(match[0]) + 1;
@@ -402,16 +396,16 @@ void* ROMlib_carbon_cf_url_last_component(void* url)
     if (!url_last_range(&reference, url, &location, &length))
         return NULL;
     if (location == UINT32_MAX || !length) {
-        if (!url_constant(&reference, 0x19f, &result) || !url_call("CFRetain", &result, 1, &result))
+        if (!url_constant(&reference, 0x19f, &result) || !cfp_call("CFRetain", &result, 1, &result))
             return NULL;
         return SYN68K_TO_US_CHECK0(result);
     }
     if (length == 1) {
         uint32 get[] = {url_word(url, 12), location}, character;
-        if (!url_call("CFStringGetCharacterAtIndex", get, 2, &character))
+        if (!cfp_call("CFStringGetCharacterAtIndex", get, 2, &character))
             return NULL;
         if ((character & 65535) == url_separator(url_style(url))) {
-            if (!url_constant(&reference, 0x1aa, &result) || !url_call("CFRetain", &result, 1, &result))
+            if (!url_constant(&reference, 0x1aa, &result) || !cfp_call("CFRetain", &result, 1, &result))
                 return NULL;
             return SYN68K_TO_US_CHECK0(result);
         }
@@ -420,11 +414,11 @@ void* ROMlib_carbon_cf_url_last_component(void* url)
         return NULL;
     if (url_style(url) == 15 && !(url_word(url, 8) & 0x100000)) {
         uint32 substring = result, allocator, empty;
-        if (!url_constant(&reference, 0x19f, &empty) || !url_call("CFGetAllocator", &object, 1, &allocator))
+        if (!url_constant(&reference, 0x19f, &empty) || !cfp_call("CFGetAllocator", &object, 1, &allocator))
             return NULL;
         uint32 decode[] = {allocator, substring, empty};
-        if (!url_call("CFURLCreateStringByReplacingPercentEscapes", decode, 3, &result) ||
-            !url_call("CFRelease", &substring, 1, NULL))
+        if (!cfp_call("CFURLCreateStringByReplacingPercentEscapes", decode, 3, &result) ||
+            !cfp_call("CFRelease", &substring, 1, NULL))
             return NULL;
     }
     return SYN68K_TO_US_CHECK0(result);
@@ -441,11 +435,11 @@ void* ROMlib_carbon_cf_url_append(uint32 allocator, void* url, const void* compo
     unsigned style = url_style(url);
     if (style != 15) {
         uint32 text = US_TO_SYN68K(component), length, separator;
-        if (!url_call("CFStringGetLength", &text, 1, &length) ||
+        if (!cfp_call("CFStringGetLength", &text, 1, &length) ||
             !url_constant(&reference, url_separator_constant(style), &separator))
             return NULL;
         uint32 find[] = {text, separator, 0, length, 0, 0};
-        if (!url_call("CFStringFindWithOptions", find, 6, &result))
+        if (!cfp_call("CFStringFindWithOptions", find, 6, &result))
             return NULL;
         if (result & 255) {
             uint32 object = US_TO_SYN68K(url);
@@ -459,16 +453,16 @@ void* ROMlib_carbon_cf_url_append(uint32 allocator, void* url, const void* compo
         if (!url_parsed(&reference, url) || !(url_word(url, 8) & 32))
             return NULL;
         uint32 copy[] = {allocator, 0, url_word(url, 12)};
-        if (!url_call("CFStringCreateMutableCopy", copy, 3, &path) || !path)
+        if (!cfp_call("CFStringCreateMutableCopy", copy, 3, &path) || !path)
             return NULL;
         uint32 force;
         if (!url_constant(&reference, 0x1a6, &force))
             return NULL;
         uint32 escape[] = {allocator, US_TO_SYN68K(component), 0, force, 0x08000100}, escaped;
-        if (!url_call("CFURLCreateStringByAddingPercentEscapes", escape, 5, &escaped))
+        if (!cfp_call("CFURLCreateStringByAddingPercentEscapes", escape, 5, &escaped))
             return NULL;
         if (!escaped) {
-            url_call("CFRelease", &path, 1, NULL);
+            cfp_call("CFRelease", &path, 1, NULL);
             return NULL;
         }
         uint32 location, length;
@@ -476,42 +470,42 @@ void* ROMlib_carbon_cf_url_append(uint32 allocator, void* url, const void* compo
         uint32 slash;
         if (length) {
             uint32 get[] = {url_word(url, 12), location + length - 1};
-            if (!url_call("CFStringGetCharacterAtIndex", get, 2, &result))
+            if (!cfp_call("CFStringGetCharacterAtIndex", get, 2, &result))
                 return NULL;
         }
         if (!length || (result & 65535) != '/') {
             if (!url_constant(&reference, 0x1aa, &slash))
                 return NULL;
             uint32 insert[] = {path, location + length, slash};
-            if (!url_call("CFStringInsert", insert, 3, NULL))
+            if (!cfp_call("CFStringInsert", insert, 3, NULL))
                 return NULL;
             ++length;
         }
         uint32 insert[] = {path, location + length, escaped};
-        if (!url_call("CFStringInsert", insert, 3, NULL))
+        if (!cfp_call("CFStringInsert", insert, 3, NULL))
             return NULL;
         if (directory & 255) {
             uint32 escaped_length;
             if (!url_constant(&reference, 0x1aa, &slash) ||
-                !url_call("CFStringGetLength", &escaped, 1, &escaped_length))
+                !cfp_call("CFStringGetLength", &escaped, 1, &escaped_length))
                 return NULL;
             insert[1] = location + length + escaped_length;
             insert[2] = slash;
-            if (!url_call("CFStringInsert", insert, 3, NULL))
+            if (!cfp_call("CFStringInsert", insert, 3, NULL))
                 return NULL;
         }
-        if (!url_call("CFRelease", &escaped, 1, NULL))
+        if (!cfp_call("CFRelease", &escaped, 1, NULL))
             return NULL;
         uint32 create[] = {allocator, path, url_word(url, 16)};
-        if (!url_call("CFURLCreateWithString", create, 3, &result) || !url_call("CFRelease", &path, 1, NULL))
+        if (!cfp_call("CFURLCreateWithString", create, 3, &result) || !cfp_call("CFRelease", &path, 1, NULL))
             return NULL;
     }
     else {
         uint32 text = url_word(url, 12), length;
-        if (!url_call("CFStringGetLength", &text, 1, &length))
+        if (!cfp_call("CFStringGetLength", &text, 1, &length))
             return NULL;
         uint32 get[] = {url_word(url, 12), length - 1};
-        if (!url_call("CFStringGetCharacterAtIndex", get, 2, &result))
+        if (!cfp_call("CFStringGetCharacterAtIndex", get, 2, &result))
             return NULL;
         uint32 separator = url_separator(style), format;
         int trailing = (result & 65535) == separator, folder = (directory & 255) != 0;
@@ -525,11 +519,11 @@ void* ROMlib_carbon_cf_url_append(uint32 allocator, void* url, const void* compo
         words[n++] = US_TO_SYN68K(component);
         if (folder)
             words[n++] = separator;
-        if (!url_call("CFStringCreateWithFormat", words, n, &path) || !path)
+        if (!cfp_call("CFStringCreateWithFormat", words, n, &path) || !path)
             return NULL;
         uint32 create[] = {allocator, path, style, directory, url_word(url, 16)};
-        if (!url_call("CFURLCreateWithFileSystemPathRelativeToBase", create, 5, &result) ||
-            !url_call("CFRelease", &path, 1, NULL))
+        if (!cfp_call("CFURLCreateWithFileSystemPathRelativeToBase", create, 5, &result) ||
+            !cfp_call("CFRelease", &path, 1, NULL))
             return NULL;
     }
     return SYN68K_TO_US_CHECK0(result);
@@ -539,11 +533,11 @@ void* ROMlib_carbon_cf_url_append(uint32 allocator, void* url, const void* compo
 static int url_decode(void* url, uint32 text, uint32 leave_escaped, uint32* result)
 {
     uint32 object = US_TO_SYN68K(url), allocator;
-    if (!url_call("CFGetAllocator", &object, 1, &allocator))
+    if (!cfp_call("CFGetAllocator", &object, 1, &allocator))
         return 0;
     uint32 arguments[] = {allocator, text, leave_escaped};
-    return url_call("CFURLCreateStringByReplacingPercentEscapes", arguments, 3, result) &&
-           url_call("CFRelease", &text, 1, NULL);
+    return cfp_call("CFURLCreateStringByReplacingPercentEscapes", arguments, 3, result) &&
+           cfp_call("CFRelease", &text, 1, NULL);
 }
 
 static void* url_authority(const char* name, uint32 offset, void* url, uint32 mask)
@@ -634,12 +628,12 @@ static int url_number_space(uint32 character)
 static int url_port_number(uint32 text, uint32* result)
 {
     uint32 length, character = 0, position = 0, magnitude = 0;
-    if (!url_call("CFStringGetLength", &text, 1, &length))
+    if (!cfp_call("CFStringGetLength", &text, 1, &length))
         return 0;
     unsigned negative = 0, digits = 0, stage = 0;
     while (position < length) {
         uint32 arguments[] = {text, position};
-        if (!url_call("CFStringGetCharacterAtIndex", arguments, 2, &character))
+        if (!cfp_call("CFStringGetCharacterAtIndex", arguments, 2, &character))
             return 0;
         character &= 65535;
         if (stage < 2 && url_number_space(character)) {
@@ -675,7 +669,7 @@ uint32 ROMlib_carbon_cf_url_port(void* url)
         if (!url_component(&reference, url, 16, &text))
             return UINT32_MAX;
         if (text) {
-            if (!url_port_number(text, &result) || !url_call("CFRelease", &text, 1, NULL))
+            if (!url_port_number(text, &result) || !cfp_call("CFRelease", &text, 1, NULL))
                 return UINT32_MAX;
             return result;
         }
@@ -715,28 +709,28 @@ void* ROMlib_carbon_cf_url_extension(void* url)
     if (!component)
         return NULL;
     uint32 dot, length;
-    if (!url_constant(&reference, 0x1cf, &dot) || !url_call("CFStringGetLength", &component, 1, &length))
+    if (!url_constant(&reference, 0x1cf, &dot) || !cfp_call("CFStringGetLength", &component, 1, &length))
         return NULL;
     _Alignas(8) uint32 match[2];
     uint32 find[] = {component, dot, 0, length, 4, US_TO_SYN68K(match)};
-    if (!url_call("CFStringFindWithOptions", find, 6, &result))
+    if (!cfp_call("CFStringFindWithOptions", find, 6, &result))
         return NULL;
     if (result & 255) {
         uint32 location = CL(match[0]) + 1;
         if ((int32)(length - location) > 0) {
             uint32 allocator;
-            if (!url_call("CFGetAllocator", &object, 1, &allocator))
+            if (!cfp_call("CFGetAllocator", &object, 1, &allocator))
                 return NULL;
             uint32 substring[] = {allocator, component, location, length - location};
-            if (!url_call("CFStringCreateWithSubstring", substring, 4, &result))
+            if (!cfp_call("CFStringCreateWithSubstring", substring, 4, &result))
                 return NULL;
         }
-        else if (!url_constant(&reference, 0x19f, &result) || !url_call("CFRetain", &result, 1, &result))
+        else if (!url_constant(&reference, 0x19f, &result) || !cfp_call("CFRetain", &result, 1, &result))
             return NULL;
     }
     else
         result = 0;
-    if (!url_call("CFRelease", &component, 1, NULL))
+    if (!cfp_call("CFRelease", &component, 1, NULL))
         return NULL;
     return SYN68K_TO_US_CHECK0(result);
 }
@@ -749,15 +743,15 @@ static void* url_from_bytes(const char* name, uint32 offset, uint32 allocator, c
     if (!url_reference(name, offset, arguments, relative ? 5 : 4, &reference, &result))
         return SYN68K_TO_US_CHECK0(result);
     uint32 encoding;
-    if (!url_call("CFStringGetSystemEncoding", NULL, 0, &encoding))
+    if (!cfp_call("CFStringGetSystemEncoding", NULL, 0, &encoding))
         return NULL;
     uint32 string_arguments[] = {allocator, arguments[1], length, encoding, 0}, text;
-    if (!url_call("CFStringCreateWithBytes", string_arguments, 5, &text) || !text)
+    if (!cfp_call("CFStringCreateWithBytes", string_arguments, 5, &text) || !text)
         return NULL;
     uint32 create[] = {allocator, text, 1, directory, arguments[4]};
-    int ok = url_call(relative ? "CFURLCreateWithFileSystemPathRelativeToBase" : "CFURLCreateWithFileSystemPath",
+    int ok = cfp_call(relative ? "CFURLCreateWithFileSystemPathRelativeToBase" : "CFURLCreateWithFileSystemPath",
                       create, relative ? 5 : 4, &result) &&
-             url_call("CFRelease", &text, 1, NULL);
+             cfp_call("CFRelease", &text, 1, NULL);
     return ok ? SYN68K_TO_US_CHECK0(result) : NULL;
 }
 
@@ -793,7 +787,7 @@ void* ROMlib_carbon_cf_url_from_fsref(uint32 allocator, const void* fsref)
     if (!url_private(&reference, 0x1832c, text_arguments, 2, &text) || !text)
         return NULL;
     uint32 create[] = {allocator, text, 1, CW(flags) & 16};
-    int ok = url_call("CFURLCreateWithFileSystemPath", create, 4, &result) && url_call("CFRelease", &text, 1, NULL);
+    int ok = cfp_call("CFURLCreateWithFileSystemPath", create, 4, &result) && cfp_call("CFRelease", &text, 1, NULL);
     return ok ? SYN68K_TO_US_CHECK0(result) : NULL;
 }
 
@@ -807,17 +801,17 @@ uint32 ROMlib_carbon_cf_url_get_fsref(void* url, void* fsref)
     if (!url_private(&reference, 0x4af8, NULL, 0, &supported) || !(supported & 255))
         return 0;
     uint32 allocator;
-    if (!url_call("CFGetAllocator", arguments, 1, &allocator) ||
+    if (!cfp_call("CFGetAllocator", arguments, 1, &allocator) ||
         !url_private(&reference, 0x4af8, NULL, 0, &supported) || !(supported & 255))
         return 0;
     uint32 absolute;
-    if (!url_call("CFURLCopyAbsoluteURL", arguments, 1, &absolute))
+    if (!cfp_call("CFURLCopyAbsoluteURL", arguments, 1, &absolute))
         return 0;
     uint32 path = 0;
     if (absolute) {
         /* 1.4 calls CopyFileSystemPath on the original URL, not the absolute copy. */
         uint32 copy[] = {arguments[0], 1};
-        if (!url_call("CFURLCopyFileSystemPath", copy, 2, &path))
+        if (!cfp_call("CFURLCopyFileSystemPath", copy, 2, &path))
             return 0;
     }
     result = 0;
@@ -826,9 +820,9 @@ uint32 ROMlib_carbon_cf_url_get_fsref(void* url, void* fsref)
         if (!url_private(&reference, 0xc178, make, 3, &result))
             return 0;
     }
-    if (absolute && !url_call("CFRelease", &absolute, 1, NULL))
+    if (absolute && !cfp_call("CFRelease", &absolute, 1, NULL))
         return 0;
-    if (path && !url_call("CFRelease", &path, 1, NULL))
+    if (path && !cfp_call("CFRelease", &path, 1, NULL))
         return 0;
     return result & 255;
 }
@@ -842,7 +836,7 @@ static void url_store(void* object, unsigned offset, uint32 value)
 static int url_character(uint32 text, uint32 index, uint32* character)
 {
     uint32 arguments[] = {text, index};
-    if (!url_call("CFStringGetCharacterAtIndex", arguments, 2, character))
+    if (!cfp_call("CFStringGetCharacterAtIndex", arguments, 2, character))
         return 0;
     *character &= 65535;
     return 1;
@@ -853,7 +847,7 @@ static int url_find(uint32 text, uint32 pattern, uint32 location, uint32 length,
 {
     _Alignas(8) uint32 range[2];
     uint32 arguments[] = {text, pattern, location, length, options, US_TO_SYN68K(range)};
-    if (!url_call("CFStringFindWithOptions", arguments, 6, found))
+    if (!cfp_call("CFStringFindWithOptions", arguments, 6, found))
         return 0;
     *found &= 255;
     if (*found && position)
@@ -864,7 +858,7 @@ static int url_find(uint32 text, uint32 pattern, uint32 location, uint32 length,
 static int url_allocate(const ROMlib_carbon_reference* reference, uint32 allocator, uint32* result)
 {
     uint32 arguments[] = {allocator, url_word(reference->toc, 0x810), 20, 0};
-    if (!url_call("_CFRuntimeCreateInstance", arguments, 4, result))
+    if (!cfp_call("_CFRuntimeCreateInstance", arguments, 4, result))
         return 0;
     if (*result)
         memset((Byte*)SYN68K_TO_US(*result) + 8, 0, 20);
@@ -886,14 +880,14 @@ void* ROMlib_carbon_cf_url_alloc(uint32 allocator)
 static int url_initialize_file(void* url, uint32 text, uint32 style, uint32 base)
 {
     uint32 object = US_TO_SYN68K(url), allocator, copy;
-    if (!url_call("CFGetAllocator", &object, 1, &allocator))
+    if (!cfp_call("CFGetAllocator", &object, 1, &allocator))
         return 0;
     uint32 arguments[] = {allocator, text};
-    if (!url_call("CFStringCreateCopy", arguments, 2, &copy))
+    if (!cfp_call("CFStringCreateCopy", arguments, 2, &copy))
         return 0;
     url_store(url, 12, copy);
     url_store(url, 8, url_word(url, 8) | (style << 16));
-    if (base && !url_call("CFURLCopyAbsoluteURL", &base, 1, &base))
+    if (base && !cfp_call("CFURLCopyAbsoluteURL", &base, 1, &base))
         return 0;
     url_store(url, 16, base);
     return 1;
@@ -902,7 +896,7 @@ static int url_initialize_file(void* url, uint32 text, uint32 style, uint32 base
 static int url_initialize_string(const ROMlib_carbon_reference* reference, void* url, uint32 text, uint32 base)
 {
     uint32 colon, hash, length, found, colon_position, hash_position;
-    if (!url_constant(reference, 0x188, &colon) || !url_call("CFStringGetLength", &text, 1, &length) ||
+    if (!url_constant(reference, 0x188, &colon) || !cfp_call("CFStringGetLength", &text, 1, &length) ||
         !url_find(text, colon, 0, length, 0, &found, &colon_position))
         return 0;
     unsigned absolute = 0;
@@ -935,7 +929,7 @@ static int url_validate_string(uint32 text, uint32* valid)
     *valid = 0;
     if (!text)
         return 1;
-    if (!url_call("CFStringGetLength", &text, 1, &length))
+    if (!cfp_call("CFStringGetLength", &text, 1, &length))
         return 0;
     unsigned fragment = 0;
     for (uint32 index = 0; index < length;) {
@@ -988,7 +982,7 @@ static int url_create_string(const ROMlib_carbon_reference* reference, uint32 al
     *result = 0;
     if (!text)
         return 1;
-    if (!url_call("CFStringGetLength", &text, 1, &length))
+    if (!cfp_call("CFStringGetLength", &text, 1, &length))
         return 0;
     return !length || url_create_validated(reference, allocator, text, base, result);
 }
@@ -1010,25 +1004,25 @@ void* ROMlib_carbon_cf_url_create_bytes(uint32 allocator, const Byte* bytes, uin
     if (!url_reference("CFURLCreateWithBytes", 0x78bc, arguments, 5, &reference, &result))
         return SYN68K_TO_US_CHECK0(result);
     uint32 string_arguments[] = {allocator, arguments[1], length, encoding, 0}, text, size;
-    if (!url_call("CFStringCreateWithBytes", string_arguments, 5, &text))
+    if (!cfp_call("CFStringCreateWithBytes", string_arguments, 5, &text))
         return NULL;
-    if (text && !url_call("CFStringGetLength", &text, 1, &size))
+    if (text && !cfp_call("CFStringGetLength", &text, 1, &size))
         return NULL;
     if (!text || !size) {
         if (text)
-            url_call("CFRelease", &text, 1, NULL);
+            cfp_call("CFRelease", &text, 1, NULL);
         return NULL;
     }
     if (encoding != 0x08000100) {
         uint32 convert[] = {text, encoding, 0x08000100, 0, 0, 0, 0}, converted;
-        if (!url_private(&reference, 0x755c, convert, 7, &converted) || !url_call("CFRelease", &text, 1, NULL))
+        if (!url_private(&reference, 0x755c, convert, 7, &converted) || !cfp_call("CFRelease", &text, 1, NULL))
             return NULL;
         text = converted;
         if (!text)
             return NULL;
     }
     if (!url_create_validated(&reference, allocator, text, arguments[4], &result) ||
-        !url_call("CFRelease", &text, 1, NULL))
+        !cfp_call("CFRelease", &text, 1, NULL))
         return NULL;
     return SYN68K_TO_US_CHECK0(result);
 }
@@ -1043,7 +1037,7 @@ void* ROMlib_carbon_cf_url_create_data(uint32 allocator, void* url, uint32 encod
     if (!text)
         return NULL;
     if (encoding == 0x08000100) {
-        if (!url_call("CFRetain", &text, 1, NULL))
+        if (!cfp_call("CFRetain", &text, 1, NULL))
             return NULL;
     }
     else {
@@ -1054,7 +1048,7 @@ void* ROMlib_carbon_cf_url_create_data(uint32 allocator, void* url, uint32 encod
             return NULL;
     }
     uint32 create[] = {allocator, text, encoding, 0};
-    if (!url_call("CFStringCreateExternalRepresentation", create, 4, &result) || !url_call("CFRelease", &text, 1, NULL))
+    if (!cfp_call("CFStringCreateExternalRepresentation", create, 4, &result) || !cfp_call("CFRelease", &text, 1, NULL))
         return NULL;
     return SYN68K_TO_US_CHECK0(result);
 }
@@ -1103,7 +1097,7 @@ static int url_create_file(const ROMlib_carbon_reference* reference, uint32 allo
     uint32 length, character, modified = 0;
     unsigned absolute;
     *result = 0;
-    if (!url_call("CFStringGetLength", &text, 1, &length) || !url_path_absolute(text, length, style, &absolute))
+    if (!cfp_call("CFStringGetLength", &text, 1, &length) || !url_path_absolute(text, length, style, &absolute))
         return 0;
     if (absolute)
         base = 0;
@@ -1116,7 +1110,7 @@ static int url_create_file(const ROMlib_carbon_reference* reference, uint32 allo
             if (!url_constant(reference, 0x1ca, &format))
                 return 0;
             uint32 words[] = {allocator, 0, format, text, separator};
-            if (!url_call("CFStringCreateWithFormat", words, 5, &text))
+            if (!cfp_call("CFStringCreateWithFormat", words, 5, &text))
                 return 0;
             modified = 1;
         }
@@ -1130,35 +1124,35 @@ static int url_create_file(const ROMlib_carbon_reference* reference, uint32 allo
                     directory = 1;
                 else {
                     uint32 substring[] = {allocator, text, 0, length - 1};
-                    if (!url_call("CFStringCreateWithSubstring", substring, 4, &text))
+                    if (!cfp_call("CFStringCreateWithSubstring", substring, 4, &text))
                         return 0;
                     modified = 1;
                 }
             }
         }
     }
-    if (text && !url_call("CFStringGetLength", &text, 1, &length))
+    if (text && !cfp_call("CFStringGetLength", &text, 1, &length))
         return 0;
     if (!text || !length) {
-        if (modified && text && !url_call("CFRelease", &text, 1, NULL))
+        if (modified && text && !cfp_call("CFRelease", &text, 1, NULL))
             return 0;
         return 1;
     }
     if (!url_allocate(reference, allocator, result))
         return 0;
     if (!*result) {
-        if (modified && !url_call("CFRelease", &text, 1, NULL))
+        if (modified && !cfp_call("CFRelease", &text, 1, NULL))
             return 0;
         return 1;
     }
     void* url = SYN68K_TO_US(*result);
-    if (!url_initialize_file(url, text, style, base) || (modified && !url_call("CFRelease", &text, 1, NULL)))
+    if (!url_initialize_file(url, text, style, base) || (modified && !cfp_call("CFRelease", &text, 1, NULL)))
         return 0;
     if (directory & 255)
         url_store(url, 8, url_word(url, 8) | 0x1000);
     if (!style) {
         text = url_word(url, 12);
-        if (!url_call("CFStringGetLength", &text, 1, &length))
+        if (!cfp_call("CFStringGetLength", &text, 1, &length))
             return 0;
         uint32 index;
         for (index = 0; index < length; ++index) {
@@ -1189,12 +1183,12 @@ static int url_create_file_current(const ROMlib_carbon_reference* reference, uin
 {
     uint32 length, base = 0;
     unsigned absolute;
-    if (!url_call("CFStringGetLength", &text, 1, &length) || !url_path_absolute(text, length, style, &absolute))
+    if (!cfp_call("CFStringGetLength", &text, 1, &length) || !url_path_absolute(text, length, style, &absolute))
         return 0;
     if (!absolute && !url_private(reference, 0x9d84, &allocator, 1, &base))
         return 0;
     return url_create_file(reference, allocator, text, style, directory, base, result) &&
-           (!base || url_call("CFRelease", &base, 1, NULL));
+           (!base || cfp_call("CFRelease", &base, 1, NULL));
 }
 
 void* ROMlib_carbon_cf_url_create_file(uint32 allocator, const void* text, uint32 style, uint32 directory)
@@ -1210,7 +1204,7 @@ void* ROMlib_carbon_cf_url_create_file(uint32 allocator, const void* text, uint3
 static int url_mutable_copy(uint32 allocator, void* url, uint32* text)
 {
     uint32 arguments[] = {allocator, 0, url_word(url, 12)};
-    return url_call("CFStringCreateMutableCopy", arguments, 3, text);
+    return cfp_call("CFStringCreateMutableCopy", arguments, 3, text);
 }
 
 static int url_mutation_result(const ROMlib_carbon_reference* reference, uint32 allocator, void* url, uint32 text,
@@ -1218,19 +1212,19 @@ static int url_mutation_result(const ROMlib_carbon_reference* reference, uint32 
 {
     int ok = style == 15 ? url_create_string(reference, allocator, text, url_word(url, 16), result)
                          : url_create_file(reference, allocator, text, style, directory, url_word(url, 16), result);
-    return ok && url_call("CFRelease", &text, 1, NULL);
+    return ok && cfp_call("CFRelease", &text, 1, NULL);
 }
 
 static int url_insert(uint32 text, uint32 position, uint32 addition)
 {
     uint32 arguments[] = {text, position, addition};
-    return url_call("CFStringInsert", arguments, 3, NULL);
+    return cfp_call("CFStringInsert", arguments, 3, NULL);
 }
 
 static int url_delete(uint32 text, uint32 location, uint32 length)
 {
     uint32 arguments[] = {text, location, length};
-    return url_call("CFStringDelete", arguments, 3, NULL);
+    return cfp_call("CFStringDelete", arguments, 3, NULL);
 }
 
 void* ROMlib_carbon_cf_url_append_extension(uint32 allocator, void* url, const void* extension)
@@ -1245,7 +1239,7 @@ void* ROMlib_carbon_cf_url_append_extension(uint32 allocator, void* url, const v
     unsigned style = url_style(url);
     if (style != 15) {
         uint32 size, separator, found;
-        if (!url_call("CFStringGetLength", &arguments[2], 1, &size) ||
+        if (!cfp_call("CFStringGetLength", &arguments[2], 1, &size) ||
             !url_constant(&reference, url_separator_constant(style), &separator) ||
             !url_find(arguments[2], separator, 0, size, 0, &found, NULL))
             return NULL;
@@ -1267,11 +1261,11 @@ void* ROMlib_carbon_cf_url_append_extension(uint32 allocator, void* url, const v
         if (!url_constant(&reference, 0x1a6, &force))
             return NULL;
         uint32 escape[] = {allocator, addition, 0, force, 0x08000100};
-        if (!url_call("CFURLCreateStringByAddingPercentEscapes", escape, 5, &addition))
+        if (!cfp_call("CFURLCreateStringByAddingPercentEscapes", escape, 5, &addition))
             return NULL;
     }
     if (!url_insert(text, location + length + 1, addition) ||
-        (style == 15 && !url_call("CFRelease", &addition, 1, NULL)) ||
+        (style == 15 && !cfp_call("CFRelease", &addition, 1, NULL)) ||
         !url_mutation_result(&reference, allocator, url, text, style, (url_word(url, 8) & 0x1000) != 0, &result))
         return NULL;
     return SYN68K_TO_US_CHECK0(result);
@@ -1291,7 +1285,7 @@ void* ROMlib_carbon_cf_url_delete_extension(uint32 allocator, void* url)
                    !url_find(url_word(url, 12), dot, location, length, 4, &found, &position)))
         return NULL;
     if (!found) {
-        if (!url_call("CFRetain", &arguments[1], 1, &result))
+        if (!cfp_call("CFRetain", &arguments[1], 1, &result))
             return NULL;
     }
     else {
@@ -1320,7 +1314,7 @@ void* ROMlib_carbon_cf_url_delete_last(uint32 allocator, void* url)
     }
     else {
         uint32 text = url_word(url, 12);
-        if (!url_call("CFStringGetLength", &text, 1, &length))
+        if (!cfp_call("CFStringGetLength", &text, 1, &length))
             return NULL;
     }
     if (!url_last_range(&reference, url, &last, &last_length))
@@ -1385,7 +1379,7 @@ void* ROMlib_carbon_cf_url_delete_last(uint32 allocator, void* url)
         if (!url_constant(&reference, 0x1cf, &dot))
             return NULL;
         uint32 replace[] = {text, location, length, dot};
-        if (!url_call("CFStringReplace", replace, 4, NULL) ||
+        if (!cfp_call("CFStringReplace", replace, 4, NULL) ||
             !url_constant(&reference, url_separator_constant(style), &dot) || !url_insert(text, 1, dot))
             return NULL;
     }
@@ -1399,7 +1393,7 @@ void* ROMlib_carbon_cf_url_delete_last(uint32 allocator, void* url)
 static int url_append_text(uint32 destination, uint32 text)
 {
     uint32 arguments[] = {destination, text};
-    return url_call("CFStringAppend", arguments, 2, NULL);
+    return cfp_call("CFStringAppend", arguments, 2, NULL);
 }
 
 static int url_append_formatted(const ROMlib_carbon_reference* reference, uint32 destination, unsigned offset,
@@ -1409,26 +1403,26 @@ static int url_append_formatted(const ROMlib_carbon_reference* reference, uint32
     if (!url_constant(reference, offset, &format))
         return 0;
     uint32 arguments[] = {destination, 0, format, text};
-    return url_call("CFStringAppendFormat", arguments, 4, NULL);
+    return cfp_call("CFStringAppendFormat", arguments, 4, NULL);
 }
 
 static int url_append_owned(uint32 destination, uint32 component)
 {
-    return !component || (url_append_text(destination, component) && url_call("CFRelease", &component, 1, NULL));
+    return !component || (url_append_text(destination, component) && cfp_call("CFRelease", &component, 1, NULL));
 }
 
 static int url_append_owned_formatted(const ROMlib_carbon_reference* reference, uint32 destination, unsigned offset,
                                       uint32 component)
 {
     return !component || (url_append_formatted(reference, destination, offset, component) &&
-                          url_call("CFRelease", &component, 1, NULL));
+                          cfp_call("CFRelease", &component, 1, NULL));
 }
 
 static int url_append_required_formatted(const ROMlib_carbon_reference* reference, uint32 destination, unsigned offset,
                                          uint32 component)
 {
     return url_append_formatted(reference, destination, offset, component) &&
-           url_call("CFRelease", &component, 1, NULL);
+           cfp_call("CFRelease", &component, 1, NULL);
 }
 
 enum { html_fsref_size = 80 };
@@ -1483,7 +1477,7 @@ static bool html_c_string(uint32 address, uint32* string)
             return false;
         if (!*byte) {
             const uint32 arguments[] = {0, address, length, 0, 0};
-            return url_call("CFStringCreateWithBytes", arguments, NELEM(arguments), string) && *string;
+            return cfp_call("CFStringCreateWithBytes", arguments, NELEM(arguments), string) && *string;
         }
     }
     return false;
@@ -1509,7 +1503,7 @@ static OSErr html_write_url_handle(void* url, Handle output)
         return paramErr;
     const uint32 object = US_TO_SYN68K(string);
     uint32 length;
-    if (!url_call("CFStringGetLength", &object, 1, &length) || length >= INT32_MAX)
+    if (!cfp_call("CFStringGetLength", &object, 1, &length) || length >= INT32_MAX)
         return paramErr;
     Ptr text = NewPtr(length + 1);
     if (!text)
@@ -1517,7 +1511,7 @@ static OSErr html_write_url_handle(void* url, Handle output)
     const uint32 arguments[] = {object, US_TO_SYN68K(text), length + 1, 0};
     uint32 converted = 0;
     OSErr error = paramErr;
-    if (url_call("CFStringGetCString", arguments, NELEM(arguments), &converted) && (uint8)converted) {
+    if (cfp_call("CFStringGetCString", arguments, NELEM(arguments), &converted) && (uint8)converted) {
         const Size size = strlen(text) + 1;
         SetHandleSize(output, size);
         if (MemError() == noErr && STARH(output)) {
@@ -1635,21 +1629,21 @@ void* ROMlib_carbon_cf_url_absolute(void* url)
     if (!url)
         return NULL;
     uint32 allocator;
-    if (!url_call("CFGetAllocator", &object, 1, &allocator))
+    if (!cfp_call("CFGetAllocator", &object, 1, &allocator))
         return NULL;
     void* base = SYN68K_TO_US_CHECK0(url_word(url, 16));
     if (!base)
-        return url_call("CFRetain", &object, 1, &result) ? SYN68K_TO_US_CHECK0(result) : NULL;
+        return cfp_call("CFRetain", &object, 1, &result) ? SYN68K_TO_US_CHECK0(result) : NULL;
     unsigned style = url_style(url);
     if (style != 15 && style == url_style(base)) {
         /* Native 0x9b20: the helper performs its own allocator lookup. */
-        if (!url_call("CFGetAllocator", &object, 1, &allocator))
+        if (!cfp_call("CFGetAllocator", &object, 1, &allocator))
             return NULL;
         uint32 merge[] = {url_word(url, 12), url_word(base, 12), (url_word(base, 8) & 0x1000) != 0, style, allocator},
                path;
         if (!url_private(&reference, 0x9be8, merge, 5, &path) ||
             !url_create_file_current(&reference, allocator, path, style, (url_word(url, 8) & 0x1000) != 0, &result) ||
-            !url_call("CFRelease", &path, 1, NULL))
+            !cfp_call("CFRelease", &path, 1, NULL))
             return NULL;
         return SYN68K_TO_US_CHECK0(result);
     }
@@ -1665,12 +1659,12 @@ void* ROMlib_carbon_cf_url_absolute(void* url)
         uint32 merge[] = {path, url_word(base, 12), ROMlib_carbon_cf_url_directory(base), 0, allocator};
         if (!url_private(&reference, 0x9be8, merge, 5, &merged) ||
             !url_create_file_current(&reference, allocator, merged, 0, ROMlib_carbon_cf_url_directory(url), &result) ||
-            !url_call("CFRelease", &path, 1, NULL) || !url_call("CFRelease", &merged, 1, NULL))
+            !cfp_call("CFRelease", &path, 1, NULL) || !cfp_call("CFRelease", &merged, 1, NULL))
             return NULL;
         return SYN68K_TO_US_CHECK0(result);
     }
     uint32 create[] = {allocator, 0}, text;
-    if (!url_call("CFStringCreateMutable", create, 2, &text) || !text ||
+    if (!cfp_call("CFStringCreateMutable", create, 2, &text) || !text ||
         !url_append_owned_formatted(&reference, text, 0x18c, US_TO_SYN68K(ROMlib_carbon_cf_url_scheme(base))))
         return NULL;
     if (url_word(url, 8) & 0x1e) {
@@ -1687,7 +1681,7 @@ void* ROMlib_carbon_cf_url_absolute(void* url)
             if (!url_private(&reference, 0x7d68, &object, 1, &resolved))
                 return NULL;
             if (!resolved) {
-                url_call("CFRelease", &text, 1, NULL);
+                cfp_call("CFRelease", &text, 1, NULL);
                 return NULL;
             }
             if (!url_append_owned(text, resolved) ||
@@ -1706,7 +1700,7 @@ void* ROMlib_carbon_cf_url_absolute(void* url)
             else if (flags & 64) {
                 uint32 resource = US_TO_SYN68K(ROMlib_carbon_cf_url_resource(url));
                 if (!resource) {
-                    url_call("CFRelease", &text, 1, NULL);
+                    cfp_call("CFRelease", &text, 1, NULL);
                     return NULL;
                 }
                 if (!url_append_owned(text, resource))
@@ -1731,7 +1725,7 @@ void* ROMlib_carbon_cf_url_absolute(void* url)
             }
         }
     }
-    if (!url_create_string(&reference, allocator, text, 0, &result) || !url_call("CFRelease", &text, 1, NULL))
+    if (!url_create_string(&reference, allocator, text, 0, &result) || !cfp_call("CFRelease", &text, 1, NULL))
         return NULL;
     return SYN68K_TO_US_CHECK0(result);
 }
@@ -1743,19 +1737,19 @@ static int url_posix_path(const ROMlib_carbon_reference* reference, uint32 alloc
     if (!url_constant(reference, 0x19f, &empty))
         return 0;
     uint32 decode[] = {allocator, path, empty};
-    if (!url_call("CFURLCreateStringByReplacingPercentEscapes", decode, 3, result))
+    if (!cfp_call("CFURLCreateStringByReplacingPercentEscapes", decode, 3, result))
         return 0;
     uint32 length, character;
     if (!*result)
         return 1;
-    if (!url_call("CFStringGetLength", result, 1, &length))
+    if (!cfp_call("CFStringGetLength", result, 1, &length))
         return 0;
     if ((int32)length > 1) {
         if (!url_character(*result, length - 1, &character))
             return 0;
         if (character == '/') {
             uint32 old = *result, substring[] = {allocator, old, 0, length - 1};
-            if (!url_call("CFStringCreateWithSubstring", substring, 4, result) || !url_call("CFRelease", &old, 1, NULL))
+            if (!cfp_call("CFStringCreateWithSubstring", substring, 4, result) || !cfp_call("CFRelease", &old, 1, NULL))
                 return 0;
         }
     }
@@ -1772,7 +1766,7 @@ static int url_filesystem_path(const ROMlib_carbon_reference* reference, uint32 
     uint32 path = 0;
     if (url_style(url) == style) {
         uint32 text = url_word(url, 12);
-        if (!url_call("CFRetain", &text, 1, &path))
+        if (!cfp_call("CFRetain", &text, 1, &path))
             return 0;
     }
     else if (!style && url_style(url) == 15) {
@@ -1793,29 +1787,29 @@ static int url_filesystem_path(const ROMlib_carbon_reference* reference, uint32 
                 if (!ok)
                     return 0;
             }
-            if (!url_call("CFRelease", &raw, 1, NULL))
+            if (!cfp_call("CFRelease", &raw, 1, NULL))
                 return 0;
         }
     }
     if (path && ROMlib_carbon_cf_url_directory(url)) {
         uint32 length, character;
-        if (!url_call("CFStringGetLength", &path, 1, &length))
+        if (!cfp_call("CFStringGetLength", &path, 1, &length))
             return 0;
         if ((int32)length > 1) {
             if (!url_character(path, length - 1, &character))
                 return 0;
             if (character == url_separator(style)) {
                 uint32 old = path, substring[] = {allocator, old, 0, length - 1};
-                if (!url_call("CFStringCreateWithSubstring", substring, 4, &path) ||
-                    !url_call("CFRelease", &old, 1, NULL))
+                if (!cfp_call("CFStringCreateWithSubstring", substring, 4, &path) ||
+                    !cfp_call("CFRelease", &old, 1, NULL))
                     return 0;
             }
         }
     }
     if (base && path) {
         uint32 merge[] = {path, base_path, ROMlib_carbon_cf_url_directory(base), style, allocator};
-        if (!url_private(reference, 0x9be8, merge, 5, result) || !url_call("CFRelease", &base_path, 1, NULL) ||
-            !url_call("CFRelease", &path, 1, NULL))
+        if (!url_private(reference, 0x9be8, merge, 5, result) || !cfp_call("CFRelease", &base_path, 1, NULL) ||
+            !cfp_call("CFRelease", &path, 1, NULL))
             return 0;
     }
     else
@@ -1831,7 +1825,7 @@ void* ROMlib_carbon_cf_url_filesystem_path(void* url, uint32 style)
         return SYN68K_TO_US_CHECK0(result);
     if (!url)
         return NULL;
-    if (!url_call("CFGetAllocator", arguments, 1, &allocator) ||
+    if (!cfp_call("CFGetAllocator", arguments, 1, &allocator) ||
         !url_filesystem_path(&reference, allocator, url, style, 0, &result))
         return NULL;
     return SYN68K_TO_US_CHECK0(result);
@@ -1845,23 +1839,23 @@ uint32 ROMlib_carbon_cf_url_filesystem_bytes(void* url, uint32 resolve, Byte* bu
         return result & 255;
     if (!url || !buffer || (int32)capacity <= 0)
         return 0;
-    if (!url_call("CFGetAllocator", arguments, 1, &allocator))
+    if (!cfp_call("CFGetAllocator", arguments, 1, &allocator))
         return 0;
     uint32 path, length, encoding;
     if (!url_filesystem_path(&reference, allocator, url, 1, (resolve & 255) != 0, &path) || !path)
         return 0;
-    if (!url_call("CFStringGetLength", &path, 1, &length) || !url_call("CFStringGetSystemEncoding", NULL, 0, &encoding))
+    if (!cfp_call("CFStringGetLength", &path, 1, &length) || !cfp_call("CFStringGetSystemEncoding", NULL, 0, &encoding))
         return 0;
     /* A zero encoder capacity is a sizing query in the reference worker.
        The original wrapper then writes the reported terminator past capacity.
        A nonempty path cannot fit in the one byte reserved for its terminator. */
     if (capacity == 1 && length) {
-        url_call("CFRelease", &path, 1, NULL);
+        cfp_call("CFRelease", &path, 1, NULL);
         return 0;
     }
     _Alignas(8) uint32 used = 0;
     uint32 convert[] = {path, 0, length, encoding, 0, 1, US_TO_SYN68K(buffer), capacity - 1, US_TO_SYN68K(&used)};
-    if (!url_call("CFStringGetBytes", convert, 9, &result) || !url_call("CFRelease", &path, 1, NULL))
+    if (!cfp_call("CFStringGetBytes", convert, 9, &result) || !cfp_call("CFRelease", &path, 1, NULL))
         return 0;
     if (result != length || CL(used) >= capacity)
         return 0;
