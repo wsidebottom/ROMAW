@@ -144,6 +144,40 @@ static void packed_decimal(void)
         }
 }
 
+static void packed_decimal_inexact(void)
+{
+    for (unsigned divide = 0; divide < 2; ++divide)
+        for (unsigned enables = 0; enables < 4; ++enables) {
+            syn68k_fpu_reset();
+            cpu_state.fpu.fpcr = enables << 8;
+            cpu_state.fpu.regs[0] = (Syn68kFP80){0x3fff, UINT64_C(0x8000000000000000)};
+            WRITEUL(0x5000, 0x40010007); /* 7e-1, inexact in binary. */
+            WRITEUL(0x5004, 0);
+            WRITEUL(0x5008, 0);
+            destroy_blocks(0x1000, 16);
+            WRITEUW(0x1000, 0xf210); /* FMOVE.P or FDIV.P (A0),FP0. */
+            WRITEUW(0x1002, divide ? 0x4c20 : 0x4c00);
+            WRITEUW(0x1004, 0xf280); /* Report a restored deferred exception. */
+            WRITEUW(0x1006, 0);
+            WRITEUW(0x1008, 0x4e75);
+            EM_A0 = 0x5000;
+            EM_A7 = 0xff000;
+            trapped = 0;
+            CALL_EMULATOR(0x1000);
+            unsigned inexact = divide ? 3 : 1;
+            unsigned expected = (enables & inexact) ? 49 : 0;
+            if (trapped != expected || (cpu_state.fpu.fpsr & 0xff08) != (inexact << 8 | 8))
+                fprintf(stderr, "FPSP decimal input divide=%u enables=%u trap=%u expected=%u FPSR=%08x\n", divide,
+                        enables, trapped, expected, cpu_state.fpu.fpsr);
+            assert(trapped == expected && (cpu_state.fpu.fpsr & 0xff08) == (inexact << 8 | 8));
+            assert(cpu_state.fpu.pending_vector == expected && cpu_state.fpu.frame_size == (expected ? 100u : 0));
+            assert(cpu_state.fpu.regs[0].exponent == (divide ? 0x3fff : 0x3ffe));
+            assert(cpu_state.fpu.regs[0].significand ==
+                   (divide ? UINT64_C(0xb6db6db6db6db6dc) : UINT64_C(0xb333333333333333)));
+            ++cases;
+        }
+}
+
 static void install(uint32 base)
 {
     for (unsigned i = 0; i < 64; ++i)
@@ -236,6 +270,7 @@ int main(int argc, char** argv)
         assert(cpu_state.fpu.regs[2].exponent == 0x3fff &&
                cpu_state.fpu.regs[2].significand == UINT64_C(0x8000000000000000));
         packed_decimal();
+        packed_decimal_inexact();
         user_mode();
         run(0x0400, 0, 0, 1, 0, 1);                                 /* Unsupported extended denormal move. */
         run(0x0404, 0, 0, 1, 0x1fe0, UINT64_C(0x8000000000000000)); /* sqrt(2^-16446). */

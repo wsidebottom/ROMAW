@@ -930,6 +930,64 @@ static void guest_writeback_overflow_bit(void)
                 }
 }
 
+static void software_inexact_writeback(void)
+{
+    const struct {
+        unsigned command, writeback;
+        unsigned first_flags;
+    } forms[] = {
+        {0x4820, 0x0010, 0}, /* FDIV.X after FPSP unpacked its decimal source. */
+        {0x040e, 0x0026, 3}, /* FSIN completed by FPSP with a synthesized CMDREG3. */
+    };
+
+    for (unsigned page = 0; page < 2; ++page)
+        for (unsigned form = 0; form < sizeof forms / sizeof *forms; ++form)
+            for (unsigned flags = forms[form].first_flags; flags < 4; ++flags)
+                for (unsigned enable = 0; enable < 4; ++enable)
+                    for (unsigned inexact = 0; inexact < 4; ++inexact)
+                        for (unsigned config = 0; config < 4; ++config) {
+                            unsigned frame = 0x20000 + (page ? 8192 : 4096) - 48;
+                            unsigned pending = (enable & inexact & (flags == 3 ? 3 : 2)) ? 49 : 0;
+                            Syn68kMappedCPU cpu = setup(config, page, 4, frame, 1, 0, enable << 8);
+                            cpu_state.fpu.fpsr = inexact << 8 | 8;
+                            Syn68kFPUState before = cpu_state.fpu;
+                            put32(physical(frame + 0x34), forms[form].writeback << 16);
+                            put32(physical(frame + 0x40), forms[form].command << 16);
+                            ram[physical(frame + 0x48)] = 2 | (flags & 1);
+                            ram[physical(frame + 0x49)] = flags & 2 ? 0x80 : 0;
+#ifdef VERIFY_NATIVE_RESTORE_IMAGE
+                            expect_direct_restore = config & 1;
+#endif
+                            Syn68kMappedRun run;
+                            assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+#ifdef VERIFY_NATIVE_RESTORE_IMAGE
+                            expect_direct_restore = 0;
+#endif
+                            assert(run.reason == SYN68K_MAPPED_BUDGET && cpu.pc == 0x10002 && EM_A0 == frame + 100);
+                            if (cpu_state.fpu.pending_vector != pending)
+                                fprintf(stderr,
+                                        "E3 inexact page=%u form=%u S/X=%u enable=%u status=%u config=%u "
+                                        "pending=%u expected=%u\n",
+                                        page, form, flags, enable, inexact, config, cpu_state.fpu.pending_vector,
+                                        pending);
+                            assert(cpu_state.fpu.pending_vector == pending &&
+                                   cpu_state.fpu.frame_size == (pending ? 100u : 0));
+                            assert(cpu_state.fpu.fpsr == before.fpsr && cpu_state.fpu.fpiar == before.fpiar &&
+                                   cpu_state.fpu.fpcr == before.fpcr && !cpu_state.fpu.null_state);
+                            if (!pending)
+                                before.regs[0] = (Syn68kFP80){0x3fff, UINT64_C(0x8000000000000000)};
+                            assert(!memcmp(cpu_state.fpu.regs, before.regs, sizeof before.regs));
+                            for (unsigned i = 0; i < 100; ++i) {
+                                unsigned byte = ram[physical(frame + i)];
+                                if (i == 0x48 && !pending)
+                                    byte &= ~2u;
+                                assert(cpu_state.fpu.frame[i] == byte);
+                            }
+                            expect_once(25);
+                            ++cases;
+                        }
+}
+
 static void malformed_frame_exits(void)
 {
     const uint32_t headers[] = {0x40000000, 0x41000001, 0x41100000, 0x41300000};
@@ -979,6 +1037,7 @@ int CAPTURE_TEST_ENTRY(int argc, char** argv)
     reposted_numeric_guest_roundtrips();
     writeback_overflow_bit();
     guest_writeback_overflow_bit();
+    software_inexact_writeback();
     malformed_frame_exits();
     uint64_t emitted = syn68k_native_compile_count() - compiled, loaded = syn68k_aot_hit_count() - hits;
     if (argc == 3)

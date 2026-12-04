@@ -121,7 +121,7 @@ static int restore_arithmetic(const uint8* frame, unsigned size, unsigned operat
     if (flags &
         ~(float_flag_inexact | float_flag_invalid | float_flag_divbyzero | float_flag_overflow | float_flag_underflow))
         return 0;
-    *status = fpu_arithmetic_status(flags, result->status, signaling, accrued);
+    *status = fpu_arithmetic_status(flags, result->status | *status, signaling, accrued);
     return 1;
 }
 
@@ -140,7 +140,8 @@ static void restore_writeback(Syn68kNative040Restore* packet)
     int arithmetic = fpu_restore_arithmetic(command);
     int software = syn68k_fpu_fpsp_command(command);
     int unsupported = syn68k_fpu_restore_unsupported(image, size, stages, command);
-    int software_completed = software && (image[size - 28] & 1) && (image[size - 27] & 0x80);
+    int software_frame = (image[size - 28] & 1) && (image[size - 27] & 0x80);
+    int software_completed = software && software_frame;
     int conversion = size == 100 && image[8] == 0xfe;
     /* A stale conversion marker without an arithmetic command leaves a
        stage-free frame quiescent, just like the checked restore. */
@@ -163,18 +164,22 @@ static void restore_writeback(Syn68kNative040Restore* packet)
     native_fpu->rounding = packet->entry_fpcr >> 4 & 3;
     floatx80 writeback = {0};
     unsigned writeback_reg = 8;
+    int decimal_notification = 0;
     if (stages & 2) {
         unsigned command3 = image[0x34] * 256u + image[0x35];
         int operation = fpu_restore_writeback_operation(command, command3, software_completed);
-        unsigned older_pending = fpu_exception_vector(fpu->fpsr & (fpu->fpcr | 0x1800) & 0x1a00);
+        unsigned older_pending = fpu_e3_pending_vector(fpu->fpsr, fpu->fpcr, software_frame);
+        decimal_notification = fpu_fpsp_decimal_notification(image, command, command3);
         // Deferred E3 delivery does not consume WBTEMP.
-        if (operation < 0 && !(software_completed && older_pending))
+        if (operation < 0 && !decimal_notification && !(software_completed && older_pending))
             return;
         if (older_pending)
             pending = older_pending;
         else {
-            writeback = fpu_frame_writeback(image, operation, native_fpu->precision);
-            writeback_reg = command3 >> 7 & 7;
+            if (!decimal_notification) {
+                writeback = fpu_frame_writeback(image, operation, native_fpu->precision);
+                writeback_reg = command3 >> 7 & 7;
+            }
             stages &= ~2u;
             if (!stages)
                 pending = 0;
@@ -186,7 +191,8 @@ static void restore_writeback(Syn68kNative040Restore* packet)
         return; // Invalid stages use the checked format exception.
     int replay = arithmetic && !pending && ((stages & 4) || conversion);
     FPUdivision result;
-    unsigned replay_status = 0, replay_accrued = 0;
+    unsigned replay_status = replay && conversion ? fpu->fpsr & fpu_fpsp_input_inexact(image) : 0;
+    unsigned replay_accrued = 0;
     if (replay && !restore_arithmetic(image, size, command & 127, &result, &replay_status, &replay_accrued))
         return;
     unsigned replay_vector = fpu_exception_vector(replay_status & (fpu->fpcr | FP_OVFL | FP_UNFL));
@@ -195,8 +201,9 @@ static void restore_writeback(Syn68kNative040Restore* packet)
     if (writeback_reg < 8) {
         fpu->regs[writeback_reg].exponent = writeback.high;
         fpu->regs[writeback_reg].significand = writeback.low;
-        fpu->frame[0x48] &= ~2u;
     }
+    if (writeback_reg < 8 || (decimal_notification && !pending))
+        fpu->frame[0x48] &= ~2u;
     if (replay) {
         unsigned reg = command >> 7 & 7;
         unsigned operation = command & 127;
@@ -226,6 +233,8 @@ static void restore_writeback(Syn68kNative040Restore* packet)
             fpu->frame_size = 100;
             fpu_e3_frame(fpu->frame, sizeof fpu->frame, fpu->fpiar, command, source, source_tag, target, target_wrapped,
                          result);
+            if (replay_status & FP_INEX1)
+                fpu_frame_preserve_input_inexact(fpu->frame, fpu->fpsr);
         }
         else {
             fpu->frame_size = 52;

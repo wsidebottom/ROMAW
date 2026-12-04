@@ -28,6 +28,7 @@
 #define FP_UNFL 0x0800u
 #define FP_DZ 0x0400u
 #define FP_INEX2 0x0200u
+#define FP_INEX1 0x0100u
 
 static inline unsigned fpu_arithmetic_status(unsigned flags, unsigned status, int signaling, unsigned* accrued)
 {
@@ -45,7 +46,9 @@ static inline unsigned fpu_arithmetic_status(unsigned flags, unsigned status, in
             *accrued |= 0x20;
     }
     if (flags & float_flag_inexact)
-        status |= FP_INEX2, *accrued |= 0x08;
+        status |= FP_INEX2;
+    if (status & (FP_INEX1 | FP_INEX2))
+        *accrued |= 0x08;
     if (status & FP_OVFL)
         *accrued |= 0x48;
     if ((status & (FP_UNFL | FP_INEX2)) == (FP_UNFL | FP_INEX2))
@@ -56,6 +59,23 @@ static inline unsigned fpu_arithmetic_status(unsigned flags, unsigned status, in
 static inline int fpu_rounding_exception(unsigned vector)
 {
     return vector == 49 || vector == 51 || vector == 53;
+}
+
+static inline unsigned fpu_e3_pending_vector(unsigned fpsr, unsigned fpcr, int software_frame)
+{
+    unsigned status = FP_OVFL | FP_UNFL | FP_INEX2;
+    /* FPSP gen_except marks software exceptions with S/X. INEX1 shares
+       the inexact vector but is raised only by software decimal conversion. */
+    if (software_frame)
+        status |= FP_INEX1;
+    return fpu_exception_vector(fpsr & (fpcr | FP_OVFL | FP_UNFL) & status);
+}
+
+/* FPSP get_op unpacks decimal input and gen_except retains INEX1 in the
+   busy frame's shadow FPSR, alongside the S and X software flags. */
+static inline unsigned fpu_fpsp_input_inexact(const uint8* frame)
+{
+    return (frame[0x48] & 1) && (frame[0x49] & 0x80) && (frame[0x26] & 1) ? FP_INEX1 : 0;
 }
 
 static FPUdivision fpu_intermediate(unsigned sign, int exponent, uint64 high, uint64 low, unsigned precision)
@@ -200,6 +220,28 @@ static inline void fpu_e3_frame(uint8* frame, unsigned capacity, uint32 pc, unsi
     fpu_frame_extended(frame, 0x18, division.writeback);
     fpu_frame_extended(frame, 0x4c, target);
     fpu_frame_extended(frame, 0x58, source);
+}
+
+/* A conversion-unit operation already completed by FPSP can carry an E3
+   notification without WBTEMP. CMDREG1 names the unpacked extended input. */
+static inline int fpu_fpsp_decimal_notification(const uint8* frame, unsigned command, unsigned command3)
+{
+    if ((frame[0x48] & 6) != 2 || !fpu_fpsp_input_inexact(frame) || (command & 0xfc00) != 0x4800 ||
+        command3 != fpu_encode_writeback_command(command) || (frame[0x3c] & 7) || (frame[0x3d] & 0x80))
+        return 0;
+    for (unsigned i = 0x18; i < 0x24; ++i)
+        if (frame[i])
+            return 0;
+    unsigned operation = command & 127, simple = operation & ~4u;
+    return operation == 0 || operation == 0x18 || operation == 0x1a || operation == 0x3a || simple == 0x40 ||
+           simple == 0x58 || simple == 0x5a;
+}
+
+static inline void fpu_frame_preserve_input_inexact(uint8* frame, uint32 fpsr)
+{
+    fpu_frame_value(frame, 0x24, 4, fpsr);
+    frame[0x48] |= 1;
+    frame[0x49] |= 0x80;
 }
 
 static inline unsigned fpu_writeback_operation(unsigned command)

@@ -666,7 +666,7 @@ static void arithmetic(FPUContext* context, unsigned extension)
         fault(context, 11);
     }
 completed:
-    context->extra_status = division.status;
+    context->extra_status |= division.status;
     floatx80 condition_result = division.finite ? division.condition : result;
     if (base == 0x3a && source_exponent < 0)
         condition_result.high = (source.high & 0x8000) | 0x3fff;
@@ -681,6 +681,8 @@ completed:
             if (division.finite && fpu_rounding_exception(context->deferred_vector))
                 frame_extended(28, division.writeback);
         }
+        if (cpu_state.fpu.frame_size == 100 && (context->extra_status & FP_INEX1))
+            fpu_frame_preserve_input_inexact(cpu_state.fpu.frame, cpu_state.fpu.fpsr);
         cpu_state.fpu.pending_vector = context->deferred_vector;
         if (context->deferred_vector == 49)
             set_fp(destination, result);
@@ -869,7 +871,8 @@ static void state_frame(FPUContext* context)
             /* gen_except can synthesize an E1/E3 busy frame after
              completing an FPSP instruction. S/X mark the software
              exception; its command need not be a hardware operation. */
-            int software_completed = recognized && (restored[flags_offset] & 1) && (restored[flags_offset + 1] & 0x80);
+            int software_frame = (restored[flags_offset] & 1) && (restored[flags_offset + 1] & 0x80);
+            int software_completed = recognized && software_frame;
             int software_instruction = size == 52 && recognized && !software_completed;
             unsigned pending =
                 stages ? fpu_exception_vector(cpu_state.fpu.fpsr & (cpu_state.fpu.fpcr | nonmaskable)) : 0;
@@ -887,16 +890,16 @@ static void state_frame(FPUContext* context)
                 recognized = 1;
             int writeback = size == 100 && (stages & 2);
             unsigned command3 = 0;
-            int writeback_operation = -1;
+            int writeback_operation = -1, decimal_notification = 0;
             if (writeback) {
                 command3 = restored[0x34] * 256 + restored[0x35];
                 writeback_operation = fpu_restore_writeback_operation(command, command3, software_completed);
                 recognized = writeback_operation >= 0 && (!(stages & 4) || recognized || valid_arithmetic || move_out);
                 /* The writeback pipeline is older than the conversion
                  pipeline; E3 wins even over an E1 signaling NaN. */
-                pending = fpu_exception_vector(cpu_state.fpu.fpsr & (cpu_state.fpu.fpcr | FP_OVFL | FP_UNFL) &
-                                               (FP_OVFL | FP_UNFL | FP_INEX2));
-                if (software_completed && pending)
+                pending = fpu_e3_pending_vector(cpu_state.fpu.fpsr, cpu_state.fpu.fpcr, software_frame);
+                decimal_notification = fpu_fpsp_decimal_notification(restored, command, command3);
+                if (decimal_notification || (software_completed && pending))
                     recognized = 1;
             }
             if (stages && !recognized)
@@ -909,8 +912,9 @@ static void state_frame(FPUContext* context)
                          : 0;
             cpu_state.fpu.null_state = 0;
             if (writeback && !pending) {
-                set_fp((command3 >> 7) & 7,
-                       fpu_frame_writeback(restored, writeback_operation, floatx80_rounding_precision));
+                if (!decimal_notification)
+                    set_fp((command3 >> 7) & 7,
+                           fpu_frame_writeback(restored, writeback_operation, floatx80_rounding_precision));
                 stages &= ~2u;
                 cpu_state.fpu.frame[0x48] &= ~2u;
                 pending = !stages       ? 0
@@ -927,6 +931,8 @@ static void state_frame(FPUContext* context)
                 cpu_state.fpu.frame_size = 0;
             if (((stages & 4) || (size == 100 && restored[8] == 0xfe)) && valid_arithmetic && !pending) {
                 context->restoring = 1;
+                if (size == 100 && restored[8] == 0xfe)
+                    context->extra_status = cpu_state.fpu.fpsr & fpu_fpsp_input_inexact(restored);
                 context->restored_source = frame_read_extended(restored + size - 12);
                 context->restored_target = frame_read_extended(restored + size - 24);
                 context->restored_source_exponent =
