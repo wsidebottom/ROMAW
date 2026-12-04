@@ -544,47 +544,60 @@ static void error_handler_prefetch(unsigned mode)
 {
     for (unsigned vector = 2; vector <= 3; ++vector)
         for (unsigned half = 0; half < 2; ++half)
-            for (unsigned failed = 0; failed <= 4; ++failed) {
-                Syn68kMappedCPU cpu = setup(mode);
-                memory.cache = NULL;
-                memory.read = read_bus;
-                if (mode == 2)
-                    native.ram = (Syn68kNative040RAM){0};
-                unsigned target = 0x8100 + half * 2;
-                put(vector * 4, 4, target);
-                for (unsigned i = 0; i < 8; ++i)
-                    put(0x8100 + i * 2, 2, 0x7001); /* MOVEQ #1,D0 */
-                fail_at = ~0u;
-                Syn68kIntegerStep record = {.vector = vector, .format = 2, .exception_pc = cpu.pc};
-                Syn68kMappedDelivery delivery;
-                assert(syn68k_mapped_exception_enter(&cpu, &record, 0, &delivery));
-                assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == target);
+            for (unsigned irq = 0; irq < 3; ++irq)
+                for (unsigned failed = 0; failed <= 4; ++failed) {
+                    Syn68kMappedCPU cpu = setup(mode);
+                    memory.cache = NULL;
+                    memory.read = read_bus;
+                    if (mode == 2)
+                        native.ram = (Syn68kNative040RAM){0};
+                    unsigned target = 0x8100 + half * 2;
+                    put(vector * 4, 4, target);
+                    for (unsigned i = 0; i < 8; ++i)
+                        put(0x8100 + i * 2, 2, 0x7001); /* MOVEQ #1,D0 */
+                    fail_at = ~0u;
+                    Syn68kIntegerStep record = {.vector = vector, .format = 2, .exception_pc = cpu.pc};
+                    Syn68kMappedDelivery delivery;
+                    assert(syn68k_mapped_exception_enter(&cpu, &record, 0, &delivery));
+                    assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == target);
 
-                unsigned stack = EM_A7;
-                callbacks = 0;
-                fail_at = failed == 4 ? ~0u : 0x8100 + failed * 4;
-                Syn68kMappedRun run;
-                assert(syn68k_mapped_cpu_run(&cpu, 0, &run));
-                assert(!callbacks && cpu.pc == target);
-                assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
-                if (failed != 4) {
-                    assert(run.reason == SYN68K_MAPPED_HALTED && cpu.halted == SYN68K_HALT_DOUBLE_FAULT);
-                    assert(!run.completed && !run.opcode && EM_D0 == 0 && cpu.pc == target && EM_A7 == stack);
-                    assert(run.step.vector == 2 && run.step.access.request == fail_at && run.step.access.size == 4 &&
-                           run.step.access.fc == 6 && run.step.access.bus_error && callbacks == failed + 1);
-                }
-                else {
-                    assert(run.reason == SYN68K_MAPPED_BUDGET && run.completed == 1 && cpu.pc == target + 2);
-                    assert(callbacks == 4 && EM_D0 == 1);
-                    /* The remaining prefetched words survive successive budget stops. */
-                    for (unsigned pc = target + 2; pc < 0x810e; pc += 2) {
-                        put(pc, 2, 0x7003);
-                        assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
-                        assert(run.completed == 1 && cpu.pc == pc + 2 && EM_D0 == 1 && callbacks == 4);
+                    unsigned stack = EM_A7;
+                    callbacks = 0;
+                    fail_at = failed == 4 ? ~0u : 0x8100 + failed * 4;
+                    cpu_state.interrupt_pending[7] = irq == 1;
+                    irq_read_address = irq == 2 ? 0x8100 : ~0u;
+                    Syn68kMappedRun run;
+                    assert(syn68k_mapped_cpu_run(&cpu, 0, &run));
+                    assert(!callbacks && cpu.pc == target);
+                    assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+                    assert(cpu_state.interrupt_pending[7] == !!irq);
+                    if (failed != 4) {
+                        assert(run.reason == SYN68K_MAPPED_HALTED && cpu.halted == SYN68K_HALT_DOUBLE_FAULT);
+                        assert(!run.completed && !run.opcode && EM_D0 == 0 && cpu.pc == target && EM_A7 == stack);
+                        assert(run.step.vector == 2 && run.step.access.request == fail_at &&
+                               run.step.access.size == 4 && run.step.access.fc == 6 && run.step.access.bus_error &&
+                               callbacks == failed + 1);
                     }
+                    else {
+                        if (irq) {
+                            assert(run.reason == SYN68K_MAPPED_INTERRUPT && run.interrupt_level == 7 && !run.completed);
+                            assert(!run.opcode && cpu.pc == target && EM_A7 == stack && !EM_D0 && callbacks == 4);
+                            assert(cpu.prefetch_valid == SYN68K_MAPPED_PREFETCH_WORDS - half);
+                            cpu_state.interrupt_pending[7] = 0;
+                            put(target, 2, 0x7003);
+                            assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+                        }
+                        assert(run.reason == SYN68K_MAPPED_BUDGET && run.completed == 1 && cpu.pc == target + 2);
+                        assert(callbacks == 4 && EM_D0 == 1);
+                        /* The remaining prefetched words survive successive budget stops. */
+                        for (unsigned pc = target + 2; pc < 0x810e; pc += 2) {
+                            put(pc, 2, 0x7003);
+                            assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+                            assert(run.completed == 1 && cpu.pc == pc + 2 && EM_D0 == 1 && callbacks == 4);
+                        }
+                    }
+                    ++cases;
                 }
-                ++cases;
-            }
 }
 
 static void ordinary_handler_prefetch(unsigned mode)
@@ -682,8 +695,14 @@ static void ordinary_handler_irq_order(unsigned mode)
                     assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == bus_handler && EM_A7 == outer - 60);
                     assert(get(EM_A7 + 2, 4) == target && get(EM_A7 + 20, 4) == first + failed * 4);
                     assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
-                    assert(run.reason == SYN68K_MAPPED_BUDGET && run.completed == 1 && cpu.pc == target);
-                    assert(EM_A7 == outer && cpu_state.interrupt_pending[level]);
+                    assert(run.reason == SYN68K_MAPPED_INTERRUPT && run.interrupt_level == level && !run.completed);
+                    assert(cpu.pc == bus_handler && EM_A7 == outer - 60 && cpu_state.interrupt_pending[level]);
+                    record = (Syn68kIntegerStep){.vector = irq_vector, .exception_pc = bus_handler};
+                    assert(syn68k_mapped_exception_enter(&cpu, &record, level, &delivery));
+                    assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == irq_handler && EM_A7 == outer - 68);
+                    assert(syn68k_mapped_cpu_run(&cpu, 2, &run));
+                    assert(run.reason == SYN68K_MAPPED_BUDGET && run.completed == 2 && cpu.pc == target);
+                    assert(EM_A7 == outer && !cpu_state.interrupt_pending[level]);
                 }
                 else {
                     assert(run.reason == SYN68K_MAPPED_INTERRUPT && run.interrupt_level == level && callbacks == 4);

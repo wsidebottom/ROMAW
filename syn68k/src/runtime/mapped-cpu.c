@@ -672,9 +672,9 @@ int syn68k_mapped_cpu_run(Syn68kMappedCPU* cpu, unsigned budget, Syn68kMappedRun
                 append_prefetch(cpu, access, offset ? address : cpu->pc);
             }
         }
-        /* An ordinary handler refills before the next interrupt boundary.
-           Leave the successful refill queued if the caller polls the IRQ. */
-        if (first_handler_fetch && !first_error_fetch && !context.error && !cpu->movem_pending &&
+        /* The handler refill completes exception entry. Leave the
+           successful refill queued if the caller polls the IRQ. */
+        if (first_handler_fetch && !context.error && !cpu->movem_pending &&
             (result->interrupt_level = pending_interrupt())) {
             cpu->handler_vector = 0;
             result->reason = SYN68K_MAPPED_INTERRUPT;

@@ -134,7 +134,7 @@ typedef struct {
    During access/address-error entry a fault reports HALTED. During ordinary
    handler entry a fault reports a format-7 access error whose saved PC is the
    handler entry and whose fault address identifies the failed transfer.
-   After a successful ordinary refill, a pending interrupt can be reported
+   After a successful refill, a pending interrupt can be reported
    before the handler opcode, with the prefetched words still queued.
    Further exception entries
    report HALTED without touching state or buses; only embedding reset releases
