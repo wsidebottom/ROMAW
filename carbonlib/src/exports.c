@@ -522,6 +522,8 @@ CARBON_REGION_BITS(QDDisposeRegionBits, 0x71908)
 #include "memory_manager_companion.h"
 #include "ofa_companion.h"
 #include "navigation_real_companion.h"
+#include "navigation_ftp_companion.h"
+#include "cf_classic_companion.h"
 #include "appletalk_nav_companion.h"
 #include "ats_support_companion.h"
 #include "ats_unicode_companion.h"
@@ -939,6 +941,40 @@ static int carbon_TransliterateText(ROMlib_carbon_ppc_frame* call)
 #include "language_morphemes.h"
 #include "url_access.h"
 #include "upp_entries.h"
+
+static int multimedia_invoke_upp(ROMlib_carbon_ppc_frame* incoming, uint32_t info, unsigned count, unsigned sign_extend,
+                                 unsigned zero_extend, uint32_t* result)
+{
+    uint32_t procedure;
+    if (!ROMlib_carbon_frame_word(incoming, count, &procedure))
+        return 0;
+    ROMlib_carbon_ppc_frame arguments = *incoming;
+    for (unsigned i = 0; i < count && i < NELEM(arguments.words); ++i) {
+        const unsigned bit = 1U << i;
+        if (sign_extend & bit)
+            arguments.words[i] = (int16_t)arguments.words[i];
+        else if (zero_extend & bit)
+            arguments.words[i] = (uint16_t)arguments.words[i];
+    }
+    return ROMlib_carbon_invoke_pascal_with_unsigned_words(procedure, info, &arguments, zero_extend, result);
+}
+
+#define MULTIMEDIA_UPP(name, new_offset, dispose_offset, invoke_offset, info, count, signed_args, unsigned_args, \
+                       result_type)                                                                              \
+    static uint32_t carbon_multimedia_New##name(uint32_t procedure)                                              \
+    {                                                                                                            \
+        return ROMlib_carbon_new_ppc_descriptor(procedure, info);                                                \
+    }                                                                                                            \
+    static int carbon_multimedia_Invoke##name(ROMlib_carbon_ppc_frame* call)                                     \
+    {                                                                                                            \
+        uint32_t result;                                                                                         \
+        if (!multimedia_invoke_upp(call, info, count, signed_args, unsigned_args, &result))                      \
+            return 0;                                                                                            \
+        call->words[0] = (result_type)result;                                                                    \
+        return 1;                                                                                                \
+    }
+#include "multimedia_upp_entries.h"
+#undef MULTIMEDIA_UPP
 #include "color_pictures.h"
 static bool translation_get_desktop_types(int16_t volume, uint32_t creator, uint32_t types[64], size_t* length)
 {
@@ -5714,6 +5750,36 @@ static const ROMlib_carbon_export exports[] = {
      "NSLPPCLib", ROMLIB_CARBON_PPC_ONLY},
     {"NSLHexDecodeText", carbon_NSLHexDecodeText, ROMLIB_CARBON_PPC_FRAME, 0x8c6, "NSLPPCLib", ROMLIB_CARBON_PPC_ONLY},
     {"NSLHexEncodeText", carbon_NSLHexEncodeText, ROMLIB_CARBON_PPC_FRAME, 0x8c9, "NSLPPCLib", ROMLIB_CARBON_PPC_ONLY},
+    {"GetNumProtocolsFromNeighborhood", carbon_classic_nsl_GetNumProtocolsFromNeighborhood, ROMLIB_CARBON_PPC_FRAME,
+     0x4058, "NSLPPCLib", ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"GetPointerToNthProtocolInNeighborhood", carbon_classic_nsl_GetPointerToNthProtocolInNeighborhood,
+     ROMLIB_CARBON_PPC_FRAME, 0x40b4, "NSLPPCLib",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"GetPointerToProtocolContextFromNeighborhood", carbon_classic_nsl_GetPointerToProtocolContextFromNeighborhood,
+     ROMLIB_CARBON_PPC_FRAME, 0x4180, "NSLPPCLib",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"NSLMakeRequestPB", carbon_classic_nsl_NSLMakeRequestPB, ROMLIB_CARBON_PPC_FRAME, 0x3004, "NSLPPCLib",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"NSLMakeRegistrationPB", carbon_classic_nsl_NSLMakeRegistrationPB, ROMLIB_CARBON_PPC_FRAME, 0x3194, "NSLPPCLib",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"NSLMakeServiceRegistrationPB", carbon_classic_nsl_NSLMakeServiceRegistrationPB, ROMLIB_CARBON_PPC_FRAME, 0x31fc,
+     "NSLPPCLib", ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"NSLParseRegistrationPB", carbon_classic_nsl_NSLParseRegistrationPB, ROMLIB_CARBON_PPC_FRAME, 0x5764, "NSLPPCLib",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"_NSLMakeNewProtocolList", carbon_classic_nsl__NSLMakeNewProtocolList, ROMLIB_CARBON_PPC_FRAME, 0x3640,
+     "NSLPPCLib", ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"NSLAddProtocolToProtocolList", carbon_classic_nsl_NSLAddProtocolToProtocolList, ROMLIB_CARBON_PPC_FRAME, 0x3804,
+     "NSLPPCLib", ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"NSLMergeNeighborhoods", carbon_classic_nsl_NSLMergeNeighborhoods, ROMLIB_CARBON_PPC_FRAME, 0x4270, "NSLPPCLib",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"IsNSLNeighborhoodURL", carbon_classic_nsl_IsNSLNeighborhoodURL, ROMLIB_CARBON_PPC_FRAME, 0x4774, "NSLPPCLib",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"NSLFreeNSLNeighborhoodURL", carbon_classic_nsl_NSLFreeNSLNeighborhoodURL, ROMLIB_CARBON_PPC_FRAME, 0x4708,
+     "NSLPPCLib", ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"NSLMakeNewNeighborhoodURL", carbon_classic_nsl_NSLMakeNewNeighborhoodURL, ROMLIB_CARBON_PPC_FRAME, 0x44f8,
+     "NSLPPCLib", ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"NSLMakeNewNeighborhoodFromURL", carbon_classic_nsl_NSLMakeNewNeighborhoodFromURL, ROMLIB_CARBON_PPC_FRAME, 0x47f0,
+     "NSLPPCLib", ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
     {"NSLGetNextUrl", carbon_NSLGetNextUrl, ROMLIB_CARBON_PPC_FRAME, 0x8cc, "NSLPPCLib", ROMLIB_CARBON_PPC_ONLY},
     {"NSLMakeNewNeighborhood", carbon_NSLMakeNewNeighborhood, ROMLIB_CARBON_PPC_FRAME, 0x8cd, "NSLPPCLib",
      ROMLIB_CARBON_PPC_ONLY},
@@ -9995,6 +10061,28 @@ static const ROMlib_carbon_export exports[] = {
      ROMLIB_CARBON_PPC_ONLY},
     {"DisposeComponentFunctionUPP", ROMlib_carbon_dispose_descriptor, 0 | (UINT64_C(4) << 3), 0x75928, NULL,
      ROMLIB_CARBON_PPC_ONLY},
+#define MULTIMEDIA_UPP(name, new_offset, dispose_offset, invoke_offset, info, count, signed_args, unsigned_args, \
+                       result_type)                                                                              \
+    {"New" #name,                                                                                                \
+     carbon_multimedia_New##name,                                                                                \
+     4 | (UINT64_C(4) << 3),                                                                                     \
+     new_offset,                                                                                                 \
+     "Apple;Carbon;Multimedia",                                                                                  \
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},                   \
+        {"Dispose" #name,                                                                                        \
+         ROMlib_carbon_dispose_descriptor,                                                                       \
+         UINT64_C(4) << 3,                                                                                       \
+         dispose_offset,                                                                                         \
+         "Apple;Carbon;Multimedia",                                                                              \
+         ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},               \
+        {"Invoke" #name,                                                                                         \
+         carbon_multimedia_Invoke##name,                                                                         \
+         ROMLIB_CARBON_PPC_FRAME,                                                                                \
+         invoke_offset,                                                                                          \
+         "Apple;Carbon;Multimedia",                                                                              \
+         ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+#include "multimedia_upp_entries.h"
+#undef MULTIMEDIA_UPP
     {"NewAECoerceDescUPP", carbon_NewAECoerceDescUPP, 4 | (UINT64_C(4) << 3), 0x75980, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"NewAECoercePtrUPP", carbon_NewAECoercePtrUPP, 4 | (UINT64_C(4) << 3), 0x759ac, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"DisposeAECoerceDescUPP", ROMlib_carbon_dispose_descriptor, 0 | (UINT64_C(4) << 3), 0x759dc, NULL,
@@ -11757,6 +11845,26 @@ static const ROMlib_carbon_export exports[] = {
      "CoreFoundationLib", ROMLIB_CARBON_PPC_ONLY},
     {"CFXMLTreeCreateXMLData", ROMlib_cfw_XMLTreeCreateXMLData, 4 | (UINT64_C(4) << 3) | (UINT64_C(4) << 6), 0x1a2,
      "CoreFoundationLib", ROMLIB_CARBON_PPC_ONLY},
+    {"CFTreeFindNextSibling", carbon_cf_classic_CFTreeFindNextSibling, ROMLIB_CARBON_PPC_FRAME, 0x14c7c,
+     "CoreFoundationLib", ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"CFTreeFindFirstChild", carbon_cf_classic_CFTreeFindFirstChild, ROMLIB_CARBON_PPC_FRAME, 0x14cf8,
+     "CoreFoundationLib", ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"CFTreeFind", carbon_cf_classic_CFTreeFind, ROMLIB_CARBON_PPC_FRAME, 0x14d74, "CoreFoundationLib",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"CFGregorianDateValidate", carbon_cf_classic_CFGregorianDateValidate, ROMLIB_CARBON_PPC_FRAME, 0x15864,
+     "CoreFoundationLib", ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"CFXMLParserSetContext", carbon_cf_classic_CFXMLParserSetContext, ROMLIB_CARBON_PPC_FRAME, 0x1d448,
+     "CoreFoundationLib", ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"CFXMLParserSetCallBacks", carbon_cf_classic_CFXMLParserSetCallBacks, ROMLIB_CARBON_PPC_FRAME, 0x1d458,
+     "CoreFoundationLib", ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"CFXMLTreeGetDescription", carbon_cf_classic_CFXMLTreeGetDescription, ROMLIB_CARBON_PPC_FRAME, 0x1ff2c,
+     "CoreFoundationLib", ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"CFXMLTreeGetDataType", carbon_cf_classic_CFXMLTreeGetDataType, ROMLIB_CARBON_PPC_FRAME, 0x1ff58,
+     "CoreFoundationLib", ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"CFXMLTreeGetString", carbon_cf_classic_CFXMLTreeGetString, ROMLIB_CARBON_PPC_FRAME, 0x1ff88, "CoreFoundationLib",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"CFNumberOfCharsInUTF8Bytes", carbon_cf_classic_CFNumberOfCharsInUTF8Bytes, ROMLIB_CARBON_PPC_FRAME, 0x320f4,
+     "CoreFoundationLib", ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
     {"CFXMLTreeGetNode", ROMlib_cfw_XMLTreeGetNode, 4 | (UINT64_C(4) << 3), 0x14f, "CoreFoundationLib",
      ROMLIB_CARBON_PPC_ONLY},
     {"_CFApplicationPreferencesAddDomain", ROMlib_cfw_ApplicationPreferencesAddDomain,
@@ -15286,6 +15394,20 @@ static const ROMlib_carbon_export exports[] = {
      ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
     {"QDGetImageBoundingBox", carbon_font_manager_QDGetImageBoundingBox, ROMLIB_CARBON_PPC_FRAME, 0x2aa74, "FontManager",
      ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"NQDStdGetPic", carbon_nqd_NQDStdGetPic, ROMLIB_CARBON_PPC_FRAME, 0x144e4, "NQD",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"NQDStdOpcode", carbon_nqd_NQDStdOpcode, ROMLIB_CARBON_PPC_FRAME, 0x1459c, "NQD",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"NQDGetPortCustomXFerProc", carbon_nqd_NQDGetPortCustomXFerProc, ROMLIB_CARBON_PPC_FRAME, 0x32da8, "NQD",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"NQDSetPortCustomXFerProc", carbon_nqd_NQDSetPortCustomXFerProc, ROMLIB_CARBON_PPC_FRAME, 0x32fcc, "NQD",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"QDSaveRegionBits", carbon_nqd_QDSaveRegionBits, ROMLIB_CARBON_PPC_FRAME, 0x33a8c, "NQD",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"QDDisposeRegionBits", carbon_nqd_QDDisposeRegionBits, ROMLIB_CARBON_PPC_FRAME, 0x33b60, "NQD",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"QDRestoreRegionBits", carbon_nqd_QDRestoreRegionBits, ROMLIB_CARBON_PPC_FRAME, 0x33b98, "NQD",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
     {"SaveTempMemState", carbon_nqd_SaveTempMemState, ROMLIB_CARBON_PPC_FRAME, 0x8e14, "NQD",
      ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
     {"RestoreTempMemState", carbon_nqd_RestoreTempMemState, ROMLIB_CARBON_PPC_FRAME, 0x8d68, "NQD",
@@ -15310,6 +15432,26 @@ static const ROMlib_carbon_export exports[] = {
      ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
     {"SetMenuItemRefCon2", carbon_appearance_SetMenuItemRefCon2, ROMLIB_CARBON_PPC_FRAME, 0x39a34, "AppearanceLib",
      ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"IsValidThemeFileType", carbon_appearance_IsValidThemeFileType, ROMLIB_CARBON_PPC_FRAME, 0x3898, "AppearanceLib",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"GetCurrentTheme", carbon_appearance_GetCurrentTheme, ROMLIB_CARBON_PPC_FRAME, 0x4efc, "AppearanceLib",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"SetCurrentTheme", carbon_appearance_SetCurrentTheme, ROMLIB_CARBON_PPC_FRAME, 0x4f20, "AppearanceLib",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"DrawThemeStandaloneGrowBox", carbon_appearance_DrawThemeStandaloneGrowBox, ROMLIB_CARBON_PPC_FRAME, 0x4098,
+     "AppearanceLib", ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"DrawThemeStandaloneNoGrowBox", carbon_appearance_DrawThemeStandaloneNoGrowBox, ROMLIB_CARBON_PPC_FRAME, 0x41b8,
+     "AppearanceLib", ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"DrawThemeChasingArrows", carbon_appearance_DrawThemeChasingArrows, ROMLIB_CARBON_PPC_FRAME, 0x443c,
+     "AppearanceLib", ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"GetThemeWindowRegion", carbon_appearance_GetThemeWindowRegion, ROMLIB_CARBON_PPC_FRAME, 0x9d9c, "AppearanceLib",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"DrawThemeWindowFrame", carbon_appearance_DrawThemeWindowFrame, ROMLIB_CARBON_PPC_FRAME, 0x9f60, "AppearanceLib",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"DrawThemeTitleBarWidget", carbon_appearance_DrawThemeTitleBarWidget, ROMLIB_CARBON_PPC_FRAME, 0xa110,
+     "AppearanceLib", ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"GetThemeWindowRegionHit", carbon_appearance_GetThemeWindowRegionHit, ROMLIB_CARBON_PPC_FRAME, 0xa29c,
+     "AppearanceLib", ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
     {"GetMenuItemRefCon2", carbon_appearance_GetMenuItemRefCon2, ROMLIB_CARBON_PPC_FRAME, 0x39a78, "AppearanceLib",
      ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
     {"RenderGlyphRecordArray", carbon_font_manager_RenderGlyphRecordArray, ROMLIB_CARBON_PPC_FRAME, 0x2abd0, "FontManager",
@@ -15604,6 +15746,26 @@ static const ROMlib_carbon_export exports[] = {
      ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
     {"IdleNavigationPanel", carbon_navigation_real_IdleNavigationPanel, ROMLIB_CARBON_PPC_FRAME,
      0x51a84, "Navigation Real",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"__FTPCreateDirectoryEntriesEnumerator", carbon_ftp___FTPCreateDirectoryEntriesEnumerator, ROMLIB_CARBON_PPC_FRAME,
+     0x1b04, "NavigationFTP", ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"__FTPGetDirectoryEntriesCount", carbon_ftp___FTPGetDirectoryEntriesCount, ROMLIB_CARBON_PPC_FRAME, 0x1bb4,
+     "NavigationFTP", ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"__FTPGetIndexedDirectoryEntry", carbon_ftp___FTPGetIndexedDirectoryEntry, ROMLIB_CARBON_PPC_FRAME, 0x1bf0,
+     "NavigationFTP", ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"__FTPSortDirectoryEntries", carbon_ftp___FTPSortDirectoryEntries, ROMLIB_CARBON_PPC_FRAME, 0x1c30,
+     "NavigationFTP", ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"__FTPDeleteDirectoryEntriesEnumerator", carbon_ftp___FTPDeleteDirectoryEntriesEnumerator, ROMLIB_CARBON_PPC_FRAME,
+     0x1c98, "NavigationFTP", ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"__FTPURLAbort", carbon_ftp___FTPURLAbort, ROMLIB_CARBON_PPC_FRAME, 0x1f34, "NavigationFTP",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"__FTPGetURLAccessState", carbon_ftp___FTPGetURLAccessState, ROMLIB_CARBON_PPC_FRAME, 0x1f5c, "NavigationFTP",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"__FTPRetainAuthenticationKey", carbon_ftp___FTPRetainAuthenticationKey, ROMLIB_CARBON_PPC_FRAME, 0x1f90,
+     "NavigationFTP", ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"__FTPReleaseAuthenticationKey", carbon_ftp___FTPReleaseAuthenticationKey, ROMLIB_CARBON_PPC_FRAME, 0x1fc4,
+     "NavigationFTP", ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+    {"__FTPGetHostName", carbon_ftp___FTPGetHostName, ROMLIB_CARBON_PPC_FRAME, 0x1d1c, "NavigationFTP",
      ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
     {"GetBoundsNavigationPanel", carbon_navigation_real_GetBoundsNavigationPanel, ROMLIB_CARBON_PPC_FRAME, 0x51a30, "Navigation Real",
      ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},

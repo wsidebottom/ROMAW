@@ -4059,4 +4059,241 @@ APPEARANCE_SET(SetThemeSoundPanningSpread, 0x16990, 0x4468, TICK("panp"), 0)
 #undef APPEARANCE_GET
 #undef APPEARANCE_SET
 
+static int appearance_private_reference(const char* name, uint32 offset, ROMlib_carbon_ppc_frame* call,
+                                        ROMlib_carbon_reference* ref)
+{
+    if (!ROMlib_carbon_load_reference("AppearanceLib", name, ref))
+        return 0;
+    if (appearance_reference_layout(ref, offset))
+        return 1;
+    return ROMlib_carbon_invoke_frame(ref->function, call) ? 2 : 0;
+}
+
+static int carbon_appearance_IsValidThemeFileType(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = appearance_private_reference("IsValidThemeFileType", 0x3898, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    uint32 record;
+    if (!cfp_get(US_TO_SYN68K(ref.toc) + 0x45ac, &record))
+        return 0;
+    const uint32 sought = call->words[0];
+    for (unsigned count = 0; record && count < 1024; ++count) {
+        uint32 type, engine;
+        if (record > UINT32_MAX - 8 || !cfp_get(record, &type))
+            return 0;
+        if (type == sought)
+            return cfp_get(record + 4, &engine) && appearance_client_result(call, engine != 0);
+        if (!cfp_get(record + 8, &record))
+            return 0;
+    }
+    if (record)
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+    return appearance_client_result(call, 0);
+}
+
+static int carbon_appearance_GetCurrentTheme(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = appearance_private_reference("GetCurrentTheme", 0x4efc, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 theme = call->words[0], variant = call->words[1];
+    if (!theme && !variant)
+        return appearance_client_result(call, paramErr);
+    return appearance_theme_names(&ref, theme, variant) && appearance_client_result(call, noErr);
+}
+
+static int carbon_appearance_SetCurrentTheme(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = appearance_private_reference("SetCurrentTheme", 0x4f20, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    _Alignas(8) Byte entry[0x58] = {0};
+    const uint32 theme = call->words[0], variant = call->words[1], options = call->words[2];
+    const uint32 candidate = US_TO_SYN68K(entry);
+    const uint32 resolve[] = {theme, candidate};
+    uint32 status;
+    if (!cfp_private(&ref, 0x7c68, resolve, NELEM(resolve), &status))
+        return 0;
+    if ((int16)status)
+        return appearance_client_result(call, (int16)status);
+    Str255 current_theme = {0}, current_variant = {0};
+    const uint32 current = US_TO_SYN68K(current_theme);
+    const uint32 current_choice = US_TO_SYN68K(current_variant);
+    if (!appearance_theme_names(&ref, current, current_choice))
+        return 0;
+    const uint32 compare_file[] = {current, candidate + 6, 0, 1};
+    uint32 same_file;
+    if (!cfp_private(&ref, 0x3c318, compare_file, NELEM(compare_file), &same_file))
+        return 0;
+    uint32 same_variant = 1;
+    if (variant) {
+        Byte length;
+        if (!toolbox_utils_read_byte(variant, &length))
+            return 0;
+        const uint32 compare[] = {current_choice, variant, 0, 1};
+        if (length && !cfp_private(&ref, 0x3c318, compare, NELEM(compare), &same_variant))
+            return 0;
+    }
+    if ((Byte)same_file && (Byte)same_variant) {
+        uint32 changed;
+        if (!cfp_private(&ref, 0x19248, NULL, 0, &changed))
+            return 0;
+        if (!(Byte)changed)
+            return appearance_client_result(call, noErr);
+    }
+    const uint32 install[] = {candidate, variant, options, 1};
+    return cfp_private(&ref, 0x18c60, install, NELEM(install), NULL) && appearance_client_result(call, noErr);
+}
+
+static int appearance_standalone_grow_box(ROMlib_carbon_ppc_frame* call, bool resize)
+{
+    const char* name = resize ? "DrawThemeStandaloneGrowBox" : "DrawThemeStandaloneNoGrowBox";
+    ROMlib_carbon_reference ref;
+    const int disposition = appearance_private_reference(name, resize ? 0x4098 : 0x41b8, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 point = call->words[0];
+    const int16_t top = point >> 16, horizontal = point;
+    const bool left_growing = resize && (call->words[1] & 1);
+    const Rect bounds = {CW(top), CW(horizontal - (left_growing ? 16 : 0)), CW(top + 16),
+                         CW(horizontal + (left_growing ? 0 : 16))};
+    const uint32 rectangle = US_TO_SYN68K(&bounds);
+    uint32 draws;
+    if (!cfp_private(&ref, 0x3d728, &rectangle, 1, &draws))
+        return 0;
+    return (Byte)draws ? appearance_draw_active_method(call, &ref, resize ? 0xa0 : 0xa4, 4)
+                       : appearance_client_result(call, noErr);
+}
+
+static int carbon_appearance_DrawThemeStandaloneGrowBox(ROMlib_carbon_ppc_frame* call)
+{
+    return appearance_standalone_grow_box(call, true);
+}
+
+static int carbon_appearance_DrawThemeStandaloneNoGrowBox(ROMlib_carbon_ppc_frame* call)
+{
+    return appearance_standalone_grow_box(call, false);
+}
+
+static int carbon_appearance_DrawThemeChasingArrows(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = appearance_private_reference("DrawThemeChasingArrows", 0x443c, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    if (!call->words[0])
+        return appearance_client_result(call, paramErr);
+    uint32 draws;
+    if (!cfp_private(&ref, 0x3d728, call->words, 1, &draws))
+        return 0;
+    return (Byte)draws ? appearance_draw_active_method(call, &ref, 0x98, 5) : appearance_client_result(call, noErr);
+}
+
+static bool appearance_ordered_content_rect(uint32 address)
+{
+    const Rect* bounds = address ? ROMlib_carbon_try_guest_memory(address, sizeof *bounds, 0) : NULL;
+    return bounds && (int16)CW(bounds->top) <= (int16)CW(bounds->bottom) &&
+           (int16)CW(bounds->left) <= (int16)CW(bounds->right);
+}
+
+static bool appearance_window_geometry_arguments(const ROMlib_carbon_ppc_frame* call)
+{
+    return appearance_ordered_content_rect(call->words[1]) && call->words[2] <= 1 && call->words[3] &&
+           !(call->words[4] & UINT32_C(0xfffffc02));
+}
+
+static int carbon_appearance_GetThemeWindowRegion(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = appearance_private_reference("GetThemeWindowRegion", 0x9d9c, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 region = call->words[6];
+    if (!region)
+        return appearance_client_result(call, paramErr);
+    if (!appearance_window_geometry_arguments(call))
+        return cfp_private(&ref, 0x3d0e0, &region, 1, NULL) && appearance_client_result(call, paramErr);
+    if (!appearance_draw_active_method(call, &ref, 0xc4, 7))
+        return 0;
+    return !call->words[0] || cfp_private(&ref, 0x3d0e0, &region, 1, NULL);
+}
+
+static int carbon_appearance_DrawThemeWindowFrame(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = appearance_private_reference("DrawThemeWindowFrame", 0x9f60, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    if (!appearance_window_geometry_arguments(call))
+        return appearance_client_result(call, paramErr);
+    return appearance_draw_active_method(call, &ref, 0xbc, 7);
+}
+
+static int carbon_appearance_DrawThemeTitleBarWidget(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = appearance_private_reference("DrawThemeTitleBarWidget", 0xa110, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    if (!appearance_window_geometry_arguments(call))
+        return appearance_client_result(call, paramErr);
+    return appearance_draw_active_method(call, &ref, 0xc0, 6);
+}
+
+static int carbon_appearance_GetThemeWindowRegionHit(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = appearance_private_reference("GetThemeWindowRegionHit", 0xa29c, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 output = call->words[6];
+    if (!output || !toolbox_utils_write_half(output, 0))
+        return appearance_client_result(call, 0);
+    if (!appearance_window_geometry_arguments(call))
+        return appearance_client_result(call, 0);
+    uint32 engine, status, raw_parts = 0;
+    uint32 args[] = {0,
+                     call->words[0],
+                     call->words[1],
+                     call->words[2],
+                     call->words[3],
+                     call->words[4],
+                     call->words[5],
+                     US_TO_SYN68K(&raw_parts)};
+    if (!cfp_private(&ref, 0x18eac, NULL, 0, &engine) ||
+        !appearance_draw_method(engine, 0xc8, args, NELEM(args), &status))
+        return 0;
+    if (status) {
+        uint32 builtin;
+        if (!cfp_private(&ref, 0x19024, NULL, 0, &builtin) ||
+            (builtin != engine && !appearance_draw_method(builtin, 0xc8, args, NELEM(args), &status)))
+            return 0;
+        if (builtin != engine && status)
+            return appearance_client_result(call, 0);
+    }
+    const uint32 parts = CL(raw_parts);
+    if (!(parts & 0x100))
+        return appearance_client_result(call, 0);
+
+    static const struct {
+        uint32 mask;
+        uint16 part;
+    } active_widgets[] = {{0x40, 6}, {2, 1}, {4, 2}, {8, 3}, {128, 7}};
+
+    uint16 hit = (parts & 0x200) ? 0x21 : (parts & 0x20) ? 5 : 0x20;
+    if (call->words[2]) {
+        for (unsigned index = 0; index < NELEM(active_widgets); ++index) {
+            if (parts & active_widgets[index].mask) {
+                hit = active_widgets[index].part;
+                break;
+            }
+        }
+    }
+    return toolbox_utils_write_half(output, hit) && appearance_client_result(call, 1);
+}
+
 #endif

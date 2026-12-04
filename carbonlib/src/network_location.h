@@ -1280,4 +1280,580 @@ static int carbon_NSLGetNextNeighborhood(ROMlib_carbon_ppc_frame* call)
     return nsl_next_result(call, true);
 }
 
+static int nsl_classic_reference(const char* name, uint32 offset, ROMlib_carbon_ppc_frame* call,
+                                 ROMlib_carbon_reference* ref)
+{
+    if (!ROMlib_carbon_load_reference("NSLPPCLib", name, ref))
+        return 0;
+    if (ref->code_offset == offset && ref->code_size == 0x18bd4 && ref->toc && !ref->toc_offset &&
+        ref->toc_size == 0x3a00)
+        return 1;
+    return ROMlib_carbon_invoke_frame(ref->function, call) ? 2 : 0;
+}
+
+/* Record readers also accept the public NSL records created without a provider. */
+static int nsl_classic_record_reference(const char* name, uint32 offset, ROMlib_carbon_ppc_frame* call,
+                                       ROMlib_carbon_reference* ref)
+{
+    if (!ROMlib_carbon_probe_reference("NSLPPCLib", name, ref))
+        return 1;
+    if (ref->code_offset == offset && ref->code_size == 0x18bd4 && ref->toc && !ref->toc_offset &&
+        ref->toc_size == 0x3a00)
+        return 1;
+    return ROMlib_carbon_invoke_frame(ref->function, call) ? 2 : 0;
+}
+
+static uint16_t nsl_read_encoded_word(const Byte* source)
+{
+    return (uint16_t)source[0] << 8 | source[1];
+}
+
+static bool nsl_classic_neighborhood(uint32 address, const Byte** record, uint32* size)
+{
+    *size = nsl_neighborhood_size(address, UINT16_MAX);
+    *record = *size ? ROMlib_carbon_try_guest_memory(address, *size, 0) : NULL;
+    return *record != NULL;
+}
+
+static const Byte* nsl_classic_protocol(const Byte* record, uint32 extent, uint16_t index, uint16_t* length)
+{
+    *length = 0;
+    const uint32 prefix = 1 + record[0];
+    if (!index || index > (uint16_t)nsl_read_long(record + prefix))
+        return NULL;
+    uint32 position = prefix + nsl_list_header;
+    for (unsigned current = 1; current <= index && position < extent; ++current) {
+        if (extent - position < 5)
+            return NULL;
+        const Byte* entry = record + position;
+        const uint16_t bytes = nsl_read_encoded_word(entry);
+        if (bytes < 5 || bytes > extent - position || entry[2] > bytes - 5)
+            return NULL;
+        if (current == index) {
+            *length = bytes;
+            return entry + 2;
+        }
+        position += bytes;
+    }
+    return NULL;
+}
+
+static int carbon_classic_nsl_GetNumProtocolsFromNeighborhood(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = nsl_classic_record_reference("GetNumProtocolsFromNeighborhood", 0x4058, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    const Byte* record;
+    uint32 extent;
+    return nsl_result(
+        call, nsl_classic_neighborhood(call->words[0], &record, &extent) ? nsl_read_long(record + 1 + record[0]) : 0);
+}
+
+static int carbon_classic_nsl_GetPointerToNthProtocolInNeighborhood(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = nsl_classic_record_reference("GetPointerToNthProtocolInNeighborhood", 0x40b4, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    const Byte* record;
+    uint32 extent;
+    uint16_t length;
+    const Byte* protocol = nsl_classic_neighborhood(call->words[1], &record, &extent)
+                               ? nsl_classic_protocol(record, extent, (uint16_t)call->words[0], &length)
+                               : NULL;
+    return nsl_result(call, US_TO_SYN68K_CHECK0(protocol));
+}
+
+static int carbon_classic_nsl_GetPointerToProtocolContextFromNeighborhood(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = nsl_classic_record_reference("GetPointerToProtocolContextFromNeighborhood", 0x4180, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 output = call->words[2];
+    if (!output || !toolbox_utils_write_half(output, 0))
+        return nsl_result(call, 0);
+    const Byte* record;
+    uint32 extent;
+    Byte name_length;
+    if (!nsl_classic_neighborhood(call->words[0], &record, &extent) || !call->words[1] ||
+        !toolbox_utils_read_byte(call->words[1], &name_length))
+        return nsl_result(call, 0);
+    const Byte* name = ROMlib_carbon_try_guest_memory(call->words[1], name_length + 1, 0);
+    if (!name)
+        return nsl_result(call, 0);
+    const uint16_t count = nsl_read_long(record + 1 + record[0]);
+    for (unsigned index = 1; index <= count; ++index) {
+        uint16_t bytes;
+        const Byte* protocol = nsl_classic_protocol(record, extent, index, &bytes);
+        if (!protocol)
+            return nsl_result(call, 0);
+        if (protocol[0] == name_length && !memcmp(protocol + 1, name + 1, name_length)) {
+            const Byte* length = protocol + 1 + name_length;
+            const uint16_t context = nsl_read_encoded_word(length);
+            if (context > bytes - name_length - 5)
+                return nsl_result(call, 0);
+            return toolbox_utils_write_half(output, context) && nsl_result(call, US_TO_SYN68K(length + 2));
+        }
+    }
+    return nsl_result(call, 0);
+}
+
+static const char nsl_neighborhood_scheme[] = "x-nsl_neighborhood";
+
+static int carbon_classic_nsl_IsNSLNeighborhoodURL(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = nsl_classic_record_reference("IsNSLNeighborhoodURL", 0x4774, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    size_t length;
+    const char* url = nsl_string(call->words[0], &length);
+    return nsl_result(call, url && strstr(url, nsl_neighborhood_scheme) != NULL);
+}
+
+static int carbon_classic_nsl_NSLFreeNSLNeighborhoodURL(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = nsl_classic_reference("NSLFreeNSLNeighborhoodURL", 0x4708, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 release[] = {call->words[0], 1};
+    return (!release[0] || cfp_private(&ref, 0x5980, release, NELEM(release), NULL)) && nsl_result(call, 0);
+}
+
+static int nsl_allocate_encoded_record(const ROMlib_carbon_reference* ref, ROMlib_carbon_ppc_frame* call,
+                                       const void* bytes, uint32 length)
+{
+    uint32 result;
+    const uint32 allocate[] = {length, 1};
+    if (!cfp_private(ref, 0x58d0, allocate, NELEM(allocate), &result))
+        return 0;
+    if (!result)
+        return nsl_result(call, 0);
+    void* destination = ROMlib_carbon_guest_memory(result, length, 1);
+    if (!destination) {
+        const uint32 release[] = {result, 1};
+        cfp_private(ref, 0x5980, release, NELEM(release), NULL);
+        return nsl_result(call, 0);
+    }
+    memcpy(destination, bytes, length);
+    return nsl_result(call, result);
+}
+
+static bool nsl_convert_neighborhood_field(const ROMlib_carbon_reference* ref, uint32 worker, const void* input,
+                                           uint16_t bytes, void* output, uint16_t* capacity)
+{
+    uint16_t raw_capacity = CW(*capacity), consumed = 0;
+    const uint32 args[] = {US_TO_SYN68K(input), bytes, US_TO_SYN68K(output), US_TO_SYN68K(&raw_capacity),
+                           US_TO_SYN68K(&consumed)};
+    uint32 status;
+    if (!cfp_private(ref, worker, args, NELEM(args), &status) || status || CW(raw_capacity) > *capacity)
+        return false;
+    *capacity = CW(raw_capacity);
+    return true;
+}
+
+static int carbon_classic_nsl_NSLMakeNewNeighborhoodURL(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = nsl_classic_reference("NSLMakeNewNeighborhoodURL", 0x44f8, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    const Byte* record;
+    uint32 extent;
+    if (!nsl_classic_neighborhood(call->words[0], &record, &extent))
+        return nsl_result(call, 0);
+    const char prefix[] = "x-nsl_neighborhood://";
+    Byte* url = (Byte*)NewPtr(sizeof prefix + 255 + 3 * extent);
+    if (!url)
+        return nsl_result(call, 0);
+    memcpy(url, prefix, sizeof prefix - 1);
+    uint32 used = sizeof prefix - 1;
+    uint16_t converted = 255;
+    bool encoded = nsl_convert_neighborhood_field(&ref, 0x10808, record + 1, record[0], url + used, &converted);
+    used += converted;
+    const uint16_t count = nsl_read_long(record + 1 + record[0]);
+    for (unsigned index = 1; encoded && index <= count; ++index) {
+        uint16_t size;
+        const Byte* protocol = nsl_classic_protocol(record, extent, index, &size);
+        if (!protocol) {
+            encoded = false;
+            break;
+        }
+        const Byte name_length = protocol[0];
+        const Byte* length = protocol + 1 + name_length;
+        const uint16_t context = nsl_read_encoded_word(length);
+        if (context > size - name_length - 5 || context > UINT16_MAX / 3) {
+            encoded = false;
+            break;
+        }
+        url[used++] = ';';
+        memcpy(url + used, protocol + 1, name_length);
+        used += name_length;
+        if (context) {
+            url[used++] = ',';
+            converted = context * 3;
+            encoded = nsl_convert_neighborhood_field(&ref, 0x10808, length + 2, context, url + used, &converted);
+            used += converted;
+        }
+    }
+    int completed;
+    if (encoded) {
+        url[used++] = 0;
+        completed = nsl_allocate_encoded_record(&ref, call, url, used);
+    }
+    else
+        completed = nsl_result(call, 0);
+    DisposPtr((Ptr)url);
+    return completed;
+}
+
+static int carbon_classic_nsl_NSLMakeNewNeighborhoodFromURL(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = nsl_classic_reference("NSLMakeNewNeighborhoodFromURL", 0x47f0, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    size_t length;
+    const char* url = nsl_string(call->words[0], &length);
+    const char* scheme = url ? strstr(url, "x-nsl_neighborhood://") : NULL;
+    if (!scheme || length > UINT16_MAX / 3)
+        return nsl_result(call, 0);
+    const char* name = scheme + sizeof("x-nsl_neighborhood://") - 1;
+    const char* entries = strchr(name, ';');
+    if (!entries || entries - name > (int)UINT16_MAX)
+        return nsl_result(call, 0);
+    Byte* record = (Byte*)NewPtr(12 + 3 * length);
+    if (!record)
+        return nsl_result(call, 0);
+
+    uint16_t name_length = 255;
+    bool decoded = nsl_convert_neighborhood_field(&ref, 0x10964, name, entries - name, record + 1, &name_length);
+    record[0] = name_length;
+    const uint32 prefix = 1 + name_length;
+    uint32 used = prefix + nsl_list_header, count = 0;
+    for (const char* entry = entries + 1; decoded && *entry;) {
+        const char* end = strchr(entry, ';');
+        if (!end)
+            end = url + length;
+        const char* comma = memchr(entry, ',', end - entry);
+        const char* name_end = comma ? comma : end;
+        const size_t token = name_end - entry;
+        if (!token || token > 255 || used > UINT16_MAX - token - 5) {
+            decoded = false;
+            break;
+        }
+        Byte* protocol = record + used;
+        protocol[2] = token;
+        memcpy(protocol + 3, entry, token);
+        uint16_t context = 0;
+        if (comma && comma + 1 < end) {
+            context = end - comma - 1;
+            decoded = nsl_convert_neighborhood_field(&ref, 0x10964, comma + 1, context, protocol + token + 5, &context);
+        }
+        if (context > UINT16_MAX - used - token - 5) {
+            decoded = false;
+            break;
+        }
+        const uint16_t bytes = token + 5 + context;
+        nsl_store_word(protocol, bytes);
+        nsl_store_word(protocol + token + 3, context);
+        used += bytes;
+        ++count;
+        entry = *end ? end + 1 : end;
+    }
+    int completed;
+    if (decoded) {
+        nsl_store_long(record + prefix, count);
+        nsl_store_long(record + prefix + 4, used - prefix - nsl_list_header);
+        completed = nsl_allocate_encoded_record(&ref, call, record, used);
+    }
+    else
+        completed = nsl_result(call, 0);
+    DisposPtr((Ptr)record);
+    return completed;
+}
+
+static int carbon_classic_nsl_NSLMakeRequestPB(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = nsl_classic_reference("NSLMakeRequestPB", 0x3004, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 handle = call->words[0], output = call->words[2];
+    if (!output || !ROMlib_carbon_try_guest_memory(output, 4, 1))
+        return 0;
+    uint32 extent = 0, used = 0;
+    const Byte* list = handle ? cfp_handle_data(handle, &extent, 0) : NULL;
+    if (handle && !nsl_list_payload(list, extent, &used))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+    const uint32 size = 8 + nsl_list_header + used, allocate[] = {size, 1};
+    uint32 address;
+    if (!cfp_private(&ref, 0x58d0, allocate, NELEM(allocate), &address) || !cfp_write(output, address))
+        return 0;
+    if (!address)
+        return nsl_result(call, memFullErr);
+    Byte* packet = ROMlib_carbon_try_guest_memory(address, size, 1);
+    if (!packet)
+        return 0;
+    nsl_store_long(packet, nsl_record_tag);
+    nsl_store_long(packet + 4, nsl_list_header + used + 1);
+    if (handle) {
+        list = cfp_handle_data(handle, &extent, 0);
+        if (!list || extent < nsl_list_header + used)
+            return 0;
+        memcpy(packet + 8, list, nsl_list_header + used);
+    }
+    else
+        memset(packet + 8, 0, nsl_list_header);
+    return nsl_result(call, noErr);
+}
+
+static int nsl_make_classic_registration(ROMlib_carbon_ppc_frame* call, const char* name, uint32 offset,
+                                         uint32 url_address, uint32 neighborhood_address, uint32 output)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = nsl_classic_reference(name, offset, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    size_t url_size;
+    const char* url = nsl_string(url_address, &url_size);
+    if (!url || !url_size)
+        return nsl_result(call, nsl_bad_parameter);
+    if (url_size > UINT16_MAX || !output || !ROMlib_carbon_try_guest_memory(output, 4, 1))
+        return 0;
+    uint32 separator = 0;
+    const uint32 check[] = {url_address, url_size, US_TO_SYN68K(&separator)};
+    uint32 valid;
+    if (!cfp_private(&ref, 0x10aa4, check, NELEM(check), &valid))
+        return 0;
+    if (!(uint8)valid)
+        return nsl_result(call, -4172);
+    static const Byte empty_neighborhood[1 + nsl_list_header];
+    const Byte* neighborhood = empty_neighborhood;
+    uint32 neighborhood_size = sizeof empty_neighborhood;
+    if (neighborhood_address && !nsl_classic_neighborhood(neighborhood_address, &neighborhood, &neighborhood_size))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+    const uint32 size = 8 + neighborhood_size + url_size;
+    const uint32 allocate[] = {size, 1};
+    uint32 address;
+    if (!cfp_private(&ref, 0x58d0, allocate, NELEM(allocate), &address) || !cfp_write(output, address))
+        return 0;
+    if (!address)
+        return nsl_result(call, memFullErr);
+    Byte* packet = ROMlib_carbon_try_guest_memory(address, size, 1);
+    if (!packet)
+        return 0;
+    nsl_store_long(packet, nsl_record_tag);
+    nsl_store_long(packet + 4, size);
+    memcpy(packet + 8, neighborhood, neighborhood_size);
+    memcpy(packet + 8 + neighborhood_size, url, url_size);
+    return nsl_result(call, noErr);
+}
+
+static int carbon_classic_nsl_NSLMakeRegistrationPB(ROMlib_carbon_ppc_frame* call)
+{
+    return nsl_make_classic_registration(call, "NSLMakeRegistrationPB", 0x3194, call->words[1], 0, call->words[2]);
+}
+
+static int carbon_classic_nsl_NSLMakeServiceRegistrationPB(ROMlib_carbon_ppc_frame* call)
+{
+    return nsl_make_classic_registration(call, "NSLMakeServiceRegistrationPB", 0x31fc, call->words[0], call->words[1],
+                                         call->words[2]);
+}
+
+static int carbon_classic_nsl_NSLParseRegistrationPB(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = nsl_classic_reference("NSLParseRegistrationPB", 0x5764, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    Byte* data = call->words[1] ? ROMlib_carbon_try_guest_memory(call->words[1], 4, 1) : NULL;
+    Byte* length = call->words[2] ? ROMlib_carbon_try_guest_memory(call->words[2], 2, 1) : NULL;
+    if (!data || !length)
+        return 0;
+    nsl_store_long(data, 0);
+    nsl_store_word(length, 0);
+    const uint32 address = call->words[0];
+    const Byte* packet = address ? ROMlib_carbon_try_guest_memory(address, 8, 0) : NULL;
+    if (!packet || nsl_read_long(packet) != nsl_record_tag)
+        return nsl_result(call, nsl_bad_data);
+    const uint32 size = nsl_read_long(packet + 4);
+    if (size <= 8 || size > UINT16_MAX || size > UINT32_MAX - address ||
+        !ROMlib_carbon_try_guest_memory(address, size, 0))
+        return nsl_result(call, nsl_bad_data);
+    const uint32 neighborhood = nsl_neighborhood_size(address + 8, size - 8);
+    if (!neighborhood)
+        return nsl_result(call, nsl_bad_data);
+    return nsl_record_outputs(call, 3, address + 8 + neighborhood, size - 8 - neighborhood);
+}
+
+static OSErr nsl_append_classic_protocol(uint32 handle, const char* name, size_t length)
+{
+    if (length > 127)
+        return nsl_bad_parameter;
+    uint32 extent, used;
+    Byte* record = (Byte*)cfp_handle_data(handle, &extent, 1);
+    if (!nsl_list_payload(record, extent, &used))
+        return nsl_bad_list;
+    const uint32 bytes = length + 5;
+    const uint32 required = nsl_list_header + used + bytes;
+    if (required > extent) {
+        if (extent > INT32_MAX - 2 * bytes)
+            return memFullErr;
+        SetHandleSize((Handle)SYN68K_TO_US(handle), MAX(required, extent + 2 * bytes));
+        OSErr status = MemError();
+        if (status)
+            return status;
+        record = (Byte*)cfp_handle_data(handle, &extent, 1);
+        if (!record || extent < required)
+            return nsl_bad_list;
+    }
+    Byte* entry = record + nsl_list_header + used;
+    nsl_store_word(entry, bytes);
+    entry[2] = length;
+    memcpy(entry + 3, name, length);
+    nsl_store_word(entry + 3 + length, 0);
+    nsl_store_long(record + 4, used + bytes);
+    nsl_store_long(record, nsl_read_long(record) + 1);
+    return noErr;
+}
+
+static int carbon_classic_nsl_NSLAddProtocolToProtocolList(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = nsl_classic_reference("NSLAddProtocolToProtocolList", 0x3804, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    Byte* result = nsl_error_result(call->words[0]);
+    if (!result)
+        return 0;
+    uint32 error_field;
+    if (!cfp_get(US_TO_SYN68K(ref.toc) + 0x124c, &error_field))
+        return 0;
+    nsl_store_long(result + 4, error_field);
+    if (!call->words[1]) {
+        nsl_store_long(result, nsl_bad_list);
+        return 1;
+    }
+    size_t length;
+    const char* name = nsl_string(call->words[2], &length);
+    if (!name) {
+        nsl_store_long(result, -4183);
+        return 1;
+    }
+    /* Resizing the list may move the guest handle containing the incoming name. */
+    if (length > 127)
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+    char stable[127];
+    memcpy(stable, name, length);
+    nsl_store_long(result, nsl_append_classic_protocol(call->words[1], stable, length));
+    return 1;
+}
+
+static int carbon_classic_nsl__NSLMakeNewProtocolList(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = nsl_classic_reference("_NSLMakeNewProtocolList", 0x3640, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    size_t length = 0;
+    const char* names = call->words[0] ? nsl_string(call->words[0], &length) : NULL;
+    if (call->words[0] && !names)
+        return 0;
+    char* stable = length ? malloc(length) : NULL;
+    if (length && !stable)
+        return nsl_result(call, 0);
+    if (length)
+        memcpy(stable, names, length);
+    const uint32 capacity = MAX(256, 3 * length);
+    uint32 handle;
+    if (!cfp_private(&ref, 0x1c, &capacity, 1, &handle)) {
+        free(stable);
+        return 0;
+    }
+    uint32 extent;
+    Byte* record = handle ? (Byte*)cfp_handle_data(handle, &extent, 1) : NULL;
+    if (record && extent >= nsl_list_header) {
+        memset(record, 0, nsl_list_header);
+        for (size_t from = 0; from < length;) {
+            const char* comma = memchr(stable + from, ',', length - from);
+            const size_t to = comma ? (size_t)(comma - stable) : length;
+            if (nsl_append_classic_protocol(handle, stable + from, to - from))
+                break;
+            from = to + 1;
+        }
+    }
+    free(stable);
+    return nsl_result(call, handle);
+}
+
+static int carbon_classic_nsl_NSLMergeNeighborhoods(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = nsl_classic_reference("NSLMergeNeighborhoods", 0x4270, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    const Byte *left, *right;
+    uint32 left_size, right_size;
+    Byte* produced = call->words[2] ? ROMlib_carbon_try_guest_memory(call->words[2], 1, 1) : NULL;
+    if (!produced)
+        return 0;
+    if (!nsl_classic_neighborhood(call->words[0], &left, &left_size) ||
+        !nsl_classic_neighborhood(call->words[1], &right, &right_size))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+    *produced = 0;
+    const uint32 left_prefix = 1 + left[0], right_prefix = 1 + right[0];
+    const uint32 left_count = nsl_read_long(left + left_prefix), right_count = nsl_read_long(right + right_prefix);
+    if (!left_count || !right_count) {
+        *produced = 1;
+        return nsl_allocate_encoded_record(&ref, call, left_count ? right : left, left_count ? right_size : left_size);
+    }
+    if (left_size == right_size && !memcmp(left, right, left_size))
+        return nsl_result(call, 0);
+    if (left_count > UINT16_MAX || right_count > UINT16_MAX)
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+    Byte* merged = malloc(left_size + right_size);
+    if (!merged)
+        return nsl_result(call, 0);
+    memcpy(merged, left, left_size);
+    uint32 count = left_count, size = left_size;
+    bool valid = true;
+    for (uint32 index = 1; valid && index <= right_count; ++index) {
+        uint16_t bytes;
+        const Byte* protocol = nsl_classic_protocol(right, right_size, index, &bytes);
+        if (!protocol) {
+            valid = false;
+            break;
+        }
+        bool duplicate = false;
+        for (uint32 existing = 1; existing <= left_count && !duplicate; ++existing) {
+            uint16_t extent;
+            const Byte* candidate = nsl_classic_protocol(left, left_size, existing, &extent);
+            if (!candidate) {
+                valid = false;
+                break;
+            }
+            duplicate = protocol[0] == candidate[0] && !memcmp(protocol + 1, candidate + 1, protocol[0]);
+        }
+        if (valid && !duplicate) {
+            memcpy(merged + size, protocol - 2, bytes);
+            size += bytes;
+            ++count;
+        }
+    }
+    if (!valid || size > UINT16_MAX) {
+        free(merged);
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+    }
+    nsl_store_long(merged + left_prefix, count);
+    nsl_store_long(merged + left_prefix + 4, size - left_prefix - nsl_list_header);
+    *produced = 1;
+    const int result = nsl_allocate_encoded_record(&ref, call, merged, size);
+    free(merged);
+    return result;
+}
+
 #endif

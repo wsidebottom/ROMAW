@@ -20802,6 +20802,14 @@ def appearance_state_operations(probe):
 
 
 ADDITIONAL_COMPANION_IMPORTS = {
+    "Apple;Carbon;Multimedia": ("NewStdPixUPP", "InvokeStdPixUPP", "DisposeStdPixUPP"),
+    "NSLPPCLib": (
+        "GetNumProtocolsFromNeighborhood",
+        "GetPointerToNthProtocolInNeighborhood",
+        "GetPointerToProtocolContextFromNeighborhood",
+        "IsNSLNeighborhoodURL",
+    ),
+    "NavigationFTP": ("__FTPGetURLAccessState",),
     "Navigation Real": ("GetBoundsNavigationPanel", "GetScanStateNavigationPanel", "__NavGetDefaultDialogOptions"),
     "AppleTalk Navigation Real": (
         "DecodeURLStr",
@@ -21199,6 +21207,54 @@ def companion_navigation_operations(probe):
 
     for name in ("ATSortZones", "ATSortNBPEntities", "ATCancelNBPEntitiesLookup"):
         check("AppleTalk Navigation Real", name, (0,), 2, "classic AppleTalk requires an enumerator")
+
+
+def classic_multimedia_and_network_records(probe):
+    p = probe.p
+
+    def dispatch(library, name, *arguments):
+        probe.arguments(arguments, 0)
+        p.call(name, library=library)
+
+    output, output_offset = fixture_pointer_and_offset(probe, bytes(8))
+    _, vector_offset = probe.raw(bytes(8))
+    p.routines.append((vector_offset, [0x90C30000, 0x91430004, 0x4E800020]))  # stw r6/r10, 0/4(r3); blr
+    _, descriptor = fixture_pointer_and_offset(probe, bytes(4))
+    multimedia = "Apple;Carbon;Multimedia"
+    dispatch(multimedia, "NewStdPixUPP", probe.ptr(vector_offset))
+    p.nonzero("QuickTime creates the StdPix callback descriptor")
+    p.emit(0x7C641B78)
+    probe.arguments((probe.ptr(descriptor),), 0)
+    p.emit(0x90830000)
+    dispatch(multimedia, "InvokeStdPixUPP", output, 0, 0, 0x9876FFEE, 0, 0, 0, 0x1234FFF2, probe.slot(descriptor))
+    probe.arguments((probe.slot(output_offset),), 0)
+    p.expect(0xFFEE, "QuickTime zero extends the unsigned pixel mode")
+    probe.arguments((probe.slot(output_offset + 4),), 0)
+    p.expect(-14, "QuickTime sign extends the eighth argument and reads the spilled callback descriptor")
+    dispatch(multimedia, "DisposeStdPixUPP", probe.slot(descriptor))
+
+    nsl = "NSLPPCLib"
+    protocol = b"\x03ftp"
+    payload = struct.pack(">H", 10) + protocol + b"\x00\x02OK"
+    record, _ = fixture_pointer_and_offset(probe, b"\x04Desk" + struct.pack(">2I", 1, len(payload)) + payload)
+    name, _ = fixture_pointer_and_offset(probe, protocol)
+    dispatch(nsl, "GetNumProtocolsFromNeighborhood", record)
+    p.expect(1, "NSL reads a neighborhood protocol count")
+    dispatch(nsl, "GetPointerToNthProtocolInNeighborhood", 1, record)
+    p.emit(0x80630000)
+    p.expect(0x03667470, "NSL returns the first Pascal protocol name")
+    dispatch(nsl, "GetPointerToProtocolContextFromNeighborhood", record, name, output)
+    p.emit(0xA0630000)
+    p.expect(0x4F4B, "NSL returns the protocol context bytes")
+    probe.arguments((output,), 0)
+    p.emit(0xA0630000)
+    p.expect(2, "NSL returns the protocol context length")
+    url, _ = fixture_pointer_and_offset(probe, b"x-nsl_neighborhood://Desk;ftp\x00")
+    dispatch(nsl, "IsNSLNeighborhoodURL", url)
+    p.expect(1, "NSL recognizes the neighborhood URL scheme")
+
+    dispatch("NavigationFTP", "__FTPGetURLAccessState", 0, output)
+    p.expect(0, "FTP reports no URL access state for a null reference")
 
 
 def companion_heap_scaler_operations(probe):
@@ -22873,6 +22929,7 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
             probe.section("Classic Translation manager state", lambda: companion_translation_operations(probe))
             probe.section("Classic Navigation panel and URL handling", lambda: companion_navigation_operations(probe))
             probe.section("Classic heap and scaler streaming", lambda: companion_heap_scaler_operations(probe))
+            probe.section("QuickTime callbacks and Classic network records", lambda: classic_multimedia_and_network_records(probe))
             probe.section("Classic Textension object state", lambda: classic_textension_state_operations(probe))
     if file_entries:
         probe.section("File Manager parameter-block trap dispatch", lambda: file_parameter_blocks(probe, file_entries))

@@ -2570,4 +2570,199 @@ static int carbon_nqd_RestoreTempMemState(ROMlib_carbon_ppc_frame* call)
     return 0;
 }
 
+static int nqd_private_picture_reference(const char* name, uint32 offset, ROMlib_carbon_ppc_frame* call,
+                                         ROMlib_carbon_reference* ref)
+{
+    const int disposition = nqd_companion_reference(name, offset, call, ref);
+    return disposition == 1 && !ref->function ? 0 : disposition;
+}
+
+static int carbon_nqd_NQDStdGetPic(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = nqd_private_picture_reference("NQDStdGetPic", 0x144e4, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 output = call->words[0];
+    const int16_t count = call->words[1];
+    if (!output || count < 0) {
+        QDErr_H = CWC(paramErr);
+        return 1;
+    }
+    QDErr_H = CWC(noErr);
+    uint32 globals, handle, picture, offset;
+    if (!cfp_private(&ref, 0x3d56c, NULL, 0, &globals) || !globals || !cfp_get(globals + 0x2e, &handle) || !handle ||
+        !cfp_get(handle, &picture) || !cfp_get(globals + 0x16, &offset))
+        return 0;
+    if (picture > UINT32_MAX - offset)
+        return 0;
+    const uint32 source = picture + offset;
+    return !source || cfp_move(output, source, count);
+}
+
+static int carbon_nqd_NQDStdOpcode(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = nqd_private_picture_reference("NQDStdOpcode", 0x1459c, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint16_t opcode = call->words[2];
+    const uint32 toc = US_TO_SYN68K(ref.toc);
+    uint32 raw = 0;
+    if (opcode == 0xc00) {
+        uint32 header;
+        return cfp_get(toc + 0x1b60, &header) && cfp_private(&ref, 0x32ce4, &header, 1, NULL);
+    }
+    if (opcode == 0x200) {
+        const uint32 read[] = {US_TO_SYN68K(&raw), 4};
+        uint32 globals, port;
+        uint16_t version;
+        if (!cfp_private(&ref, 0x3d434, read, NELEM(read), NULL) || !cfp_private(&ref, 0x3d56c, NULL, 0, &globals) ||
+            !globals || !cfp_get(globals + 0xca, &port))
+            return 0;
+        if (!port)
+            return 1;
+        const uint32 origin = CL(raw);
+        return toolbox_utils_read_half(port + 6, &version) &&
+               ((int16_t)version >= 0 || cfp_private(&ref, 0x3d38c, &origin, 1, NULL));
+    }
+    if (!(opcode & 0x7f00))
+        return 1;
+    uint32 count = (opcode >> 8) * 2;
+    if (opcode >= 0x8100) {
+        const uint32 read[] = {US_TO_SYN68K(&raw), 4};
+        if (!cfp_private(&ref, 0x3d434, read, NELEM(read), NULL))
+            return 0;
+        count = CL(raw);
+    }
+    return cfp_private(&ref, 0x12504, &count, 1, NULL);
+}
+
+static uint32 nqd_private_transfer_fields(const ROMlib_carbon_reference* ref, uint32 port)
+{
+    uint32 globals;
+    if (!port && (!cfp_private(ref, 0x3d56c, NULL, 0, &globals) || !globals || !cfp_get(globals + 0xca, &port)))
+        return 0;
+    uint16_t version;
+    uint32 fields, handle;
+    if (!port || port > UINT32_MAX - 8 || !toolbox_utils_read_half(port + 6, &version) || (int16_t)version >= 0 ||
+        !cfp_get(port + 8, &handle) || !handle || !cfp_get(handle, &fields) || !fields || fields > UINT32_MAX - 0x56)
+        return 0;
+    return fields;
+}
+
+static int nqd_private_transfer_result(ROMlib_carbon_ppc_frame* call, OSErr result)
+{
+    QDErr_H = CWC(result);
+    call->words[0] = result;
+    return 1;
+}
+
+static int carbon_nqd_NQDGetPortCustomXFerProc(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = nqd_private_picture_reference("NQDGetPortCustomXFerProc", 0x32da8, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    QDErr_H = CWC(noErr);
+    const uint32 fields = nqd_private_transfer_fields(&ref, call->words[0]);
+    if (!fields)
+        return nqd_private_transfer_result(call, paramErr);
+    for (unsigned index = 0; index < 3; ++index) {
+        const uint32 output = call->words[index + 1];
+        uint32 previous, value;
+        if (!output || !cfp_get(output, &previous))
+            return nqd_private_transfer_result(call, paramErr);
+        if (previous && (!cfp_get(fields + 0x42 + 4 * index, &value) || !cfp_write(output, value)))
+            return 0;
+    }
+    return nqd_private_transfer_result(call, noErr);
+}
+
+static int carbon_nqd_NQDSetPortCustomXFerProc(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = nqd_private_picture_reference("NQDSetPortCustomXFerProc", 0x32fcc, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    if (call->words[2] >= 4)
+        return nqd_private_transfer_result(call, paramErr);
+    QDErr_H = CWC(noErr);
+    const uint32 fields = nqd_private_transfer_fields(&ref, call->words[0]);
+    if (!fields)
+        return nqd_private_transfer_result(call, paramErr);
+
+    uint32 values[5] = {0};
+    if (call->words[1]) {
+        values[0] = CL(call->words[1]);
+        values[1] = CL(call->words[2]);
+        values[2] = CL(call->words[3]);
+    }
+    void* memory = ROMlib_carbon_guest_memory(fields + 0x42, sizeof values, 1);
+    if (!memory)
+        return 0;
+    memcpy(memory, values, sizeof values);
+    return nqd_private_transfer_result(call, noErr);
+}
+
+static int carbon_nqd_QDSaveRegionBits(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = nqd_private_picture_reference("QDSaveRegionBits", 0x33a8c, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 region = call->words[0];
+    uint32 raw_count = 0;
+    const uint32 count_args[] = {0, region, US_TO_SYN68K(&raw_count)};
+    if (region && !cfp_private(&ref, 0x33874, count_args, NELEM(count_args), NULL))
+        return 0;
+    const uint32 count = CL(raw_count);
+    uint32 result = 0;
+    if (count && count <= INT32_MAX / 4 - 1) {
+        const uint32 size = 4 * (count + 1);
+        if (!cfp_private(&ref, 0x3daf4, &size, 1, &result))
+            return 0;
+        if (result) {
+            const uint32 save[] = {1, region, result};
+            if (!cfp_write(result, count + 1) || !cfp_private(&ref, 0x33874, save, NELEM(save), NULL)) {
+                cfp_private(&ref, 0x3dcbc, &result, 1, NULL);
+                return 0;
+            }
+        }
+    }
+    call->words[0] = result;
+    return 1;
+}
+
+static int carbon_nqd_QDDisposeRegionBits(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = nqd_private_picture_reference("QDDisposeRegionBits", 0x33b60, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    if (!call->words[0]) {
+        call->words[0] = paramErr;
+        return 1;
+    }
+    if (!cfp_private(&ref, 0x3dcbc, call->words, 1, NULL))
+        return 0;
+    call->words[0] = noErr;
+    return 1;
+}
+
+static int carbon_nqd_QDRestoreRegionBits(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = nqd_private_picture_reference("QDRestoreRegionBits", 0x33b98, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    if (!call->words[0] || !call->words[1]) {
+        call->words[0] = paramErr;
+        return 1;
+    }
+    const uint32 region = call->words[0], restore[] = {2, region, call->words[1]};
+    return cfp_private(&ref, 0x33874, restore, NELEM(restore), NULL) &&
+           cfp_private(&ref, 0x3d3a4, &restore[2], 1, &call->words[0]);
+}
+
 #endif

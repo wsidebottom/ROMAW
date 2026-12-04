@@ -123,6 +123,22 @@ def native_entries(source):
             "data": True,
             "data_offset": int(slot, 16),
         }
+    multimedia_rows = re.findall(
+        r"\bMULTIMEDIA_UPP\(\s*(\w+UPP)\s*,\s*(0x[0-9a-f]+)\s*,\s*(0x[0-9a-f]+)\s*,\s*(0x[0-9a-f]+)\s*,"
+        r"\s*0x[0-9a-f]+\s*,\s*\d+\s*,\s*0x[0-9a-f]+\s*,\s*0x[0-9a-f]+\s*,\s*\w+\s*\)",
+        invocations,
+    )
+    if len(multimedia_rows) != len(re.findall(r"\bMULTIMEDIA_UPP\(", invocations)):
+        raise ValueError("Unparsed QuickTime UPP binding")
+    for name, *offsets in multimedia_rows:
+        library = "Apple;Carbon;Multimedia"
+        for operation, offset in zip(("New", "Dispose", "Invoke"), offsets):
+            symbol = operation + name
+            key = (library, symbol)
+            if key in entries or key in companion_scopes:
+                raise ValueError(f"Duplicate native binding: {symbol}")
+            entries[key] = {"offset": int(offset, 16), "library": library, "companion_only": True}
+            companion_scopes.add(key)
     nqd_rows = re.findall(
         r"\bNQD_(?:COMPANION_)?(?:TOOLBOX|OFFSCREEN)\(\s*(NQD\w+)\s*,\s*0x[0-9a-f]+\s*,"
         r"\s*0x[0-9a-f]+\s*,\s*\w+\s*,\s*(0x[0-9a-f]+)\s*\)",
@@ -380,7 +396,10 @@ def main():
     )
     parser.add_argument("--output", type=Path, default=ROOT / "build/carbon-coverage.json")
     args = parser.parse_args()
-    sources = [ROOT / "carbonlib/src" / name for name in ("exports.c", "cf_key_entries.h", "nqd_entries.h")]
+    sources = [
+        ROOT / "carbonlib/src" / name
+        for name in ("exports.c", "cf_key_entries.h", "nqd_entries.h", "multimedia_upp_entries.h")
+    ]
     native = native_entries("\n".join(source.read_text() for source in sources))
     companion_paths = {}
     for item in args.companion_reference:

@@ -200,6 +200,9 @@ int ROMlib_carbon_invoke_pascal(uint32_t procedure, uint32_t info, const ROMlib_
                                 uint32_t* result);
 
 /* Invoke a C-stack, register-based, or special TextEdit Universal Procedure Pointer. */
+int ROMlib_carbon_invoke_pascal_with_unsigned_words(uint32_t procedure, uint32_t info,
+                                                   const ROMlib_carbon_ppc_frame* call_frame,
+                                                   unsigned unsigned_words, uint32_t* result);
 int ROMlib_carbon_invoke_mixed_upp(uint32_t procedure, uint32_t info, const ROMlib_carbon_ppc_frame* call_frame,
                                    uint32_t* result);
 
