@@ -51,9 +51,9 @@ typedef struct {
     /* Queued instruction words and selected prefetch faults survive budget stops. */
     unsigned prefetch_valid;
     Syn68kMMU040Access prefetch_access[SYN68K_MAPPED_PREFETCH_WORDS];
-    /* Access/address-error entry remains active through its initial pipe fill. */
-    uint32_t error_handler_pc;
-    unsigned error_handler_pending;
+    /* A delivered exception retains its vector through the initial pipe fill. */
+    uint32_t handler_pc;
+    unsigned handler_vector;
     /* Sticky until the embedding performs a CPU reset and reinitializes this
        instance. IRQs and exception entry cannot release a hardware halt. */
     enum Syn68kMappedHalt halted;
@@ -123,9 +123,10 @@ typedef struct {
    retains DOUBLE_FAULT and latches the halt as well. For an odd handler PC
    during access/address-error delivery, access describes the rejected prefetch
    without a completed bus cycle. The stream runner prefetches four aligned
-   longwords before executing an access/address-error handler or recognizing
-   another interrupt. A fault during that fill reports HALTED with the failing
-   access in the run record.
+   longwords before executing a handler. During access/address-error entry this
+   precedes interrupt recognition and a fault reports HALTED. During ordinary
+   handler entry a fault reports a format-7 access error whose saved PC is the
+   handler entry and whose fault address identifies the failed transfer.
    Further exception entries
    report HALTED without touching state or buses; only embedding reset releases
    either halt. Format 7 accepts opcode-fetch faults

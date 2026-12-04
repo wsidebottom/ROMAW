@@ -601,9 +601,10 @@ int syn68k_mapped_cpu_run(Syn68kMappedCPU* cpu, unsigned budget, Syn68kMappedRun
             result->reason = result->interrupt_level ? SYN68K_MAPPED_INTERRUPT : SYN68K_MAPPED_STOPPED;
             return 1;
         }
-        int first_error_fetch = cpu->error_handler_pending && cpu->error_handler_pc == cpu->pc;
-        if (!first_error_fetch)
-            cpu->error_handler_pending = 0;
+        int first_handler_fetch = cpu->handler_vector && cpu->handler_pc == cpu->pc;
+        int first_error_fetch = first_handler_fetch && (cpu->handler_vector == 2 || cpu->handler_vector == 3);
+        if (!first_handler_fetch)
+            cpu->handler_vector = 0;
         if (cpu->pc & 1) {
             result->step.vector = 3;
             result->step.format = 2;
@@ -655,7 +656,7 @@ int syn68k_mapped_cpu_run(Syn68kMappedCPU* cpu, unsigned budget, Syn68kMappedRun
         Syn68kEAContext context = {.pc = cpu->pc, .memory = &memory};
         memory.instruction_word = cpu->prefetch_access;
         memory.instruction_word_count = 0;
-        if (first_error_fetch) {
+        if (first_handler_fetch) {
             /* Exception processing fills the instruction pipe before execution.
                The first aligned longword can start below the handler PC. */
             cpu->prefetch_valid = 0;
@@ -677,7 +678,7 @@ int syn68k_mapped_cpu_run(Syn68kMappedCPU* cpu, unsigned budget, Syn68kMappedRun
             memory.instruction_word_count = cpu->prefetch_valid;
         unsigned opcode = context.error ? 0 : syn68k_ea_fetch_memory(&context, cpu->pc, 2);
         cpu->prefetch_valid = 0;
-        cpu->error_handler_pending = 0;
+        cpu->handler_vector = 0;
         result->opcode = opcode;
         if (context.error) {
             result->step.vector = 2;
@@ -696,8 +697,10 @@ int syn68k_mapped_cpu_run(Syn68kMappedCPU* cpu, unsigned budget, Syn68kMappedRun
                 result->step.movem_state = 1;
                 result->step.movem_ea = cpu->movem_ea;
             }
-            uint16 push_ssw;
-            if (!cpu->movem_pending && syn68k_mmu040_cache_push_ssw(&context.access, &push_ssw) &&
+            uint16 ssw;
+            if (first_handler_fetch && syn68k_mmu040_access_ssw(&context.access, &ssw))
+                result->step.restartable_read = 1;
+            if (!cpu->movem_pending && syn68k_mmu040_cache_push_ssw(&context.access, &ssw) &&
                 !bus.write_attempted && !bus.callback_state_changed && unchanged_results(&before, 0, 16)) {
                 result->step.next = cpu->pc;
                 result->step.cache_restart = 1;
@@ -1275,7 +1278,7 @@ int syn68k_mapped_exception_enter(Syn68kMappedCPU* cpu, const Syn68kIntegerStep*
         return 1;
     }
     cpu->prefetch_valid = 0;
-    cpu->error_handler_pending = 0;
+    cpu->handler_vector = 0;
     cpu->stopped = 0; // Accepted exception entry resumes a stopped processor.
     uint16 old_sr = COMPUTE_SR_FROM_CPU_STATE();
     uint16 next_sr = (old_sr & 0x3FFF) | SR_SUPERVISOR_BIT;
@@ -1311,10 +1314,8 @@ int syn68k_mapped_exception_enter(Syn68kMappedCPU* cpu, const Syn68kIntegerStep*
         return 1;
     }
     cpu->pc = target;
-    if (record->vector == 2 || record->vector == 3) {
-        cpu->error_handler_pc = target;
-        cpu->error_handler_pending = 1;
-    }
+    cpu->handler_pc = target;
+    cpu->handler_vector = record->vector;
     cpu->movem_pending = 0; // Continuation now belongs to the guest CM frame.
     if (interrupt_level)
         cpu_state.interrupt_pending[interrupt_level] = 0;

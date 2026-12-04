@@ -406,6 +406,110 @@ static void error_handler_prefetch(unsigned mode)
             }
 }
 
+static void ordinary_handler_prefetch(unsigned mode)
+{
+    for (unsigned irq = 0; irq < 2; ++irq)
+        for (unsigned beat = 1; beat < 4; ++beat) {
+            Syn68kMappedCPU cpu = setup(mode);
+            memory.cache = NULL;
+            memory.read = read_bus;
+            if (mode == 2)
+                native.ram = (Syn68kNative040RAM){0};
+            unsigned vector = irq ? 25 : 4;
+            put(vector * 4, 4, 0x8100);
+            put(2 * 4, 4, 0x8200);
+            put(0x8100, 2, 0x7001); /* MOVEQ #1,D0 */
+            put(0x8102, 2, 0x4e73); /* RTE to the interrupted PC */
+            put(0x8200, 2, 0x4e73); /* RTE to the original handler */
+            fail_at = ~0u;
+            Syn68kIntegerStep record = {.vector = vector, .exception_pc = cpu.pc};
+            Syn68kMappedDelivery delivery;
+            assert(syn68k_mapped_exception_enter(&cpu, &record, irq, &delivery));
+            assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == 0x8100);
+
+            unsigned original_frame = EM_A7;
+            unsigned char saved[8];
+            memcpy(saved, ram + original_frame, sizeof saved);
+            unsigned failed = 0x8100 + beat * 4;
+            callbacks = 0;
+            fail_at = failed;
+            Syn68kMappedRun run;
+            assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+            assert(run.reason == SYN68K_MAPPED_EXCEPTION && !run.completed && !cpu.halted);
+            assert(!run.opcode && !EM_D0 && cpu.pc == 0x8100 && EM_A7 == original_frame);
+            assert(run.step.vector == 2 && run.step.format == 7 && run.step.restartable_read);
+            assert(run.step.exception_pc == 0x8100 && run.step.fault_address == failed);
+            assert(run.step.access.request == failed && run.step.access.size == 4 && run.step.access.fc == 6 &&
+                   run.step.access.bus_error && callbacks == beat + 1);
+
+            fail_at = ~0u;
+            assert(syn68k_mapped_exception_enter(&cpu, &run.step, 0, &delivery));
+            assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == 0x8200);
+            assert(EM_A7 == original_frame - 60 && get(EM_A7 + 2, 4) == 0x8100 && get(EM_A7 + 6, 2) == 0x7008);
+            assert(get(EM_A7 + 12, 2) == 0x0106 && get(EM_A7 + 20, 4) == failed);
+            assert(!memcmp(saved, ram + original_frame, sizeof saved));
+            assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+            assert(run.completed == 1 && cpu.pc == 0x8100 && EM_A7 == original_frame && !EM_D0);
+            assert(syn68k_mapped_cpu_run(&cpu, 2, &run));
+            assert(run.completed == 2 && cpu.pc == 0x8000 && EM_A7 == 0xa000 && EM_D0 == 1);
+            ++cases;
+        }
+}
+
+static void ordinary_handler_page_repair(unsigned mode)
+{
+    const unsigned target = 0xbffc, fault_page = 0xc000, repair = 0x8200;
+    for (unsigned page8k = 0; page8k < 2; ++page8k) {
+        Syn68kMappedCPU cpu = setup(mode);
+        memory.cache = NULL;
+        mmu.itt[0] = mmu.dtt[0] = 0;
+        mmu.tc = page8k ? 0xc000 : 0x8000;
+        mmu.srp = 0x1000;
+        memory.tables = (Syn68kMMU040Bus){ram, read_table, update_table};
+        unsigned shift = page8k ? 13 : 12;
+        put(0x1000, 4, 0x2002);
+        put(0x2000, 4, 0x3002);
+        for (unsigned page = 0; page < fault_page; page += 1u << shift)
+            put(0x3000 + 4 * (page >> shift), 4, page | 1);
+        unsigned missing_pte = 0x3000 + 4 * (fault_page >> shift);
+
+        put(4 * 4, 4, target);
+        put(2 * 4, 4, repair);
+        put(target, 2, 0x7001); /* MOVEQ #1,D0 */
+        put(target + 2, 2, 0x4e71);
+        put(fault_page, 2, 0x7002); /* MOVEQ #2,D0 on the missing page */
+        put(fault_page + 2, 2, 0x4e73);
+        put(repair, 2, 0x2081);     /* MOVE.L D1,(A0) */
+        put(repair + 2, 2, 0xf518); /* PFLUSHA */
+        put(repair + 4, 2, 0x4e73);
+        EM_A0 = missing_pte;
+        EM_D1 = fault_page | 1;
+        Syn68kIntegerStep record = {.vector = 4, .exception_pc = cpu.pc};
+        Syn68kMappedDelivery delivery;
+        assert(syn68k_mapped_exception_enter(&cpu, &record, 0, &delivery));
+        assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == target);
+        unsigned original_frame = EM_A7;
+
+        Syn68kMappedRun run;
+        assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+        assert(run.reason == SYN68K_MAPPED_EXCEPTION && !run.completed && !cpu.halted && !EM_D0);
+        assert(run.step.vector == 2 && run.step.format == 7 && run.step.restartable_read);
+        assert(run.step.exception_pc == target && run.step.fault_address == fault_page);
+        assert(run.step.access.request == fault_page && run.step.access.size == 4 && run.step.access.fc == 6);
+        assert(run.step.access.translation.fault == MMU040_INVALID && !run.step.access.bus_error);
+        assert(syn68k_mapped_exception_enter(&cpu, &run.step, 0, &delivery));
+        assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == repair);
+        assert(EM_A7 == original_frame - 60 && get(EM_A7 + 2, 4) == target);
+        assert(get(EM_A7 + 12, 2) == 0x0506 && get(EM_A7 + 20, 4) == fault_page);
+        assert(syn68k_mapped_cpu_run(&cpu, 3, &run));
+        assert(run.completed == 3 && cpu.pc == target && EM_A7 == original_frame && !EM_D0);
+        assert(get(missing_pte, 4) == (fault_page | 1));
+        assert(syn68k_mapped_cpu_run(&cpu, 4, &run));
+        assert(run.completed == 4 && cpu.pc == 0x8000 && EM_A7 == 0xa000 && EM_D0 == 2);
+        ++cases;
+    }
+}
+
 static void normal_controls(unsigned mode)
 {
     for (unsigned level = 0; level < 3; ++level)
@@ -437,6 +541,8 @@ int main(int argc, char** argv)
         odd_exception_stack_translation(mode);
         odd_access_restart(mode);
         error_handler_prefetch(mode);
+        ordinary_handler_prefetch(mode);
+        ordinary_handler_page_repair(mode);
         normal_controls(mode);
     }
     printf("%u descriptor-lockup/double-fault/halt/IRQ/reset cases passed; emitted=%llu hits=%llu\n", cases,
