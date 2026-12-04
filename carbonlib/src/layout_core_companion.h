@@ -583,4 +583,218 @@ static int carbon_layout_core_cl_LLCApplyImposedStreamShifts(ROMlib_carbon_ppc_f
     return layout_core_apply_pass("LLCApplyImposedStreamShifts", 0xdd64, true, layout_shifts, call);
 }
 
+static int layout_core_free_scratch(const ROMlib_carbon_reference* reference, uint32 scratch, unsigned field)
+{
+    const uint32 free_offset = reference->code_size == 0x109d8 ? 0xa2d4 : 0xa1c4;
+    uint32 allocation;
+    return cfp_get(scratch + field, &allocation) &&
+           (!allocation || cfp_private(reference, free_offset, &allocation, 1, NULL));
+}
+
+static int layout_core_copy_controls(uint32 inputs, uint32 scratch)
+{
+    const unsigned fields[] = {0x20, 0x24, 0x2c, 0x30, 0x1c};
+    for (unsigned index = 0; index < NELEM(fields); ++index) {
+        uint32 value;
+        if (!cfp_get(inputs + index * 4, &value) || !cfp_write(scratch + fields[index], value))
+            return 0;
+    }
+    return 1;
+}
+
+static int layout_core_build_text(ROMlib_carbon_ppc_frame* call, bool carbon)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = layout_core_reference("LLCLayoutText", carbon ? 0x9ef4 : 0x9df0, carbon, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 layout = call->words[0], results = layout + 0x18;
+    uint32 old_results;
+    if (!layout || !cfp_get(results, &old_results) || !ROMlib_carbon_try_guest_memory(results, 4, 1))
+        return 0;
+    if (old_results && !cfp_private(&reference, carbon ? 0x10694 : 0xf64c, &results, 1, NULL))
+        return 0;
+
+    _Alignas(8) Byte state[0x58] = {0}, morph[0x10] = {0}, justifier[0x10] = {0};
+    Byte retry = 0, font_flags = 0;
+    const uint32 scratch = US_TO_SYN68K(state);
+    if (!cfp_write(scratch, layout))
+        return 0;
+    if (carbon) {
+        if (!layout_core_copy_controls(call->words[1], scratch) || !cfp_write(scratch + 0x28, call->words[2]) ||
+            !cfp_write(scratch + 0x34, call->words[3]))
+            return 0;
+    }
+    else {
+        const unsigned fields[] = {0x20, 0x24, 0x28, 0x2c, 0x1c, 0x30};
+        for (unsigned index = 0; index < NELEM(fields); ++index)
+            if (!cfp_write(scratch + fields[index], call->words[index + 1]))
+                return 0;
+    }
+
+    uint32 status = 0;
+    bool ok = cfp_private(&reference, carbon ? 0xfef0 : 0xee58, &scratch, 1, &status);
+    const bool owns_temporary = ok && !status;
+    if (ok && !status) {
+        const uint32 args[] = {scratch, 0};
+        ok = cfp_private(&reference, carbon ? 0xf548 : 0xe4b0, args, NELEM(args), &status);
+    }
+    if (ok && !status) {
+        const uint32 args[] = {scratch, US_TO_SYN68K(morph)};
+        ok = cfp_private(&reference, carbon ? 0x979c : 0x96a4, args, NELEM(args), &status);
+    }
+    if (ok && !status)
+        ok = cfp_private(&reference, carbon ? 0x10258 : 0xf210, &scratch, 1, NULL);
+
+    const uint32 measure[] = {US_TO_SYN68K(justifier), scratch, US_TO_SYN68K(&font_flags)};
+    const uint32 carbon_positions[] = {0xd25c, 0xd40c, 0xd5b0, 0xd738};
+    const uint32 classic_positions[] = {0xc1b4, 0xc364, 0xc508, 0xc690};
+    const uint32* positions = carbon ? carbon_positions : classic_positions;
+    for (unsigned attempts = 0; ok && !status; ++attempts) {
+        if (attempts == 0x10000) {
+            status = (uint32)-10;
+            break;
+        }
+        ok = cfp_private(&reference, carbon ? 0xfc0c : 0xeb74, &scratch, 1, &status);
+        if (!ok || status)
+            break;
+        ok = cfp_private(&reference, carbon ? 0x100e0 : 0xf098, measure, 1, NULL) &&
+             cfp_private(&reference, carbon ? 0xe134 : 0xd080, measure, NELEM(measure), &status);
+        uint32 flags;
+        if (!ok || status || !(ok = cfp_get(layout + 0x14, &flags)))
+            break;
+        for (unsigned step = 0; ok && !status && step < NELEM(carbon_positions); ++step)
+            if (step != 2 || !(flags & 0x00100000))
+                ok = cfp_private(&reference, positions[step], &scratch, 1, &status);
+        if (!ok || status)
+            break;
+        const uint32 justify[] = {scratch, US_TO_SYN68K(&retry), font_flags};
+        ok = cfp_private(&reference, carbon ? 0x10188 : 0xf140, &scratch, 1, NULL) &&
+             cfp_private(&reference, carbon ? 0x4c2c : 0x4c60, justify, NELEM(justify), &status);
+        if (!ok || status || !retry)
+            break;
+        ok = cfp_private(&reference, carbon ? 0x102c0 : 0xf278, &scratch, 1, NULL);
+        if (!retry)
+            break;
+    }
+    if (ok && !status)
+        ok = cfp_private(&reference, carbon ? 0x1c84 : 0x1cc4, &scratch, 1, NULL) &&
+             cfp_private(&reference, carbon ? 0x9508 : 0x939c, &scratch, 1, NULL);
+    const bool freed_extra = layout_core_free_scratch(&reference, scratch, carbon ? 0x38 : 0x34);
+    const bool cleaned = layout_core_release_pass(&reference, scratch, owns_temporary, true);
+    return ok && freed_extra && cleaned && layout_core_result(call, status);
+}
+
+static int layout_core_apply_justification(ROMlib_carbon_ppc_frame* call, bool carbon)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition =
+        layout_core_reference("LLCApplyJustification", carbon ? 0x98c4 : 0x97cc, carbon, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 layout = call->words[0], results = layout + 0x18;
+    const uint32 dimensions = call->words[carbon ? 5 : 7];
+    uint32 result_flag = call->words[6];
+    if (!carbon && (!call->stack || call->stack > UINT32_MAX - 0x38 || !cfp_get(call->stack + 0x38, &result_flag)))
+        return 0;
+    const unsigned adjust_field = carbon ? 0x38 : 0x34;
+    uint32 current, status = 0;
+    if (!layout || !result_flag || !cfp_get(results, &current) || !ROMlib_carbon_try_guest_memory(results, 4, 1) ||
+        (dimensions && !ROMlib_carbon_try_guest_memory(dimensions, 0x12, 1)) ||
+        (carbon && !ROMlib_carbon_try_guest_memory(call->words[1], 0x14, 0)))
+        return 0;
+    _Alignas(8) Byte state[0x58] = {0}, justifier[0x10] = {0};
+    Byte font_flags = 0, rerun = 0;
+    const uint32 scratch = US_TO_SYN68K(state), dimension_slot = scratch + adjust_field + 4;
+    if (current) {
+        uint32 reusable;
+        const uint32 resume[] = {results, scratch};
+        if (!cfp_private(&reference, carbon ? 0x1046c : 0xf424, &current, 1, &reusable) ||
+            (reusable && !cfp_private(&reference, carbon ? 0x103c4 : 0xf37c, resume, NELEM(resume), NULL)))
+            return 0;
+    }
+    if (!cfp_write(scratch, layout))
+        return 0;
+    if (carbon) {
+        if (!layout_core_copy_controls(call->words[1], scratch) || !cfp_write(scratch + 0x28, call->words[2]) ||
+            !cfp_write(scratch + 0x34, call->words[3]) || !cfp_write(scratch + 0x38, call->words[4]))
+            return 0;
+    }
+    else {
+        const unsigned fields[] = {0x24, 0x28, 0x2c, 0x1c, 0x30, 0x34};
+        for (unsigned index = 0; index < NELEM(fields); ++index)
+            if (!cfp_write(scratch + fields[index], call->words[index + 1]))
+                return 0;
+    }
+    if ((dimensions && !cfp_move(dimension_slot, dimensions, 0x12)) ||
+        !toolbox_utils_write_half(dimension_slot + 0x10, 0))
+        return 0;
+
+    bool ok = cfp_private(&reference, carbon ? 0xfef0 : 0xee58, &scratch, 1, &status);
+    uint32 adjustment = 0;
+    if (ok && !status)
+        ok = cfp_get(scratch + adjust_field, &adjustment);
+    const bool external_adjustment = adjustment != 0;
+    const uint32 prepare[] = {US_TO_SYN68K(justifier), scratch, US_TO_SYN68K(&font_flags)};
+    if (ok && !status)
+        ok = cfp_private(&reference, carbon ? 0x100e0 : 0xf098, prepare, 1, NULL) &&
+             cfp_private(&reference, carbon ? 0xe134 : 0xd080, prepare, NELEM(prepare), &status);
+    if (ok && !status) {
+        const uint32 justify[] = {scratch, result_flag, font_flags};
+        ok = cfp_private(&reference, carbon ? 0xfc0c : 0xeb74, &scratch, 1, &status);
+        if (ok && !status) {
+            ok = cfp_private(&reference, carbon ? 0x10188 : 0xf140, &scratch, 1, NULL) &&
+                 cfp_private(&reference, carbon ? 0x4c2c : 0x4c60, justify, NELEM(justify), &status);
+            if (ok && status)
+                ok = cfp_private(&reference, carbon ? 0x101f0 : 0xf1a8, &scratch, 1, NULL);
+        }
+    }
+    if (ok && !status) {
+        uint32 options;
+        ok = toolbox_utils_read_byte(result_flag, &rerun) && cfp_get(scratch + 0x1c, &options);
+        if (ok && rerun)
+            ok = cfp_private(&reference, carbon ? 0x102c0 : 0xf278, &scratch, 1, NULL);
+        else if (ok) {
+            const uint32 finalize = (options & 1) ? 0x164c : (carbon ? 0x1c84 : 0x1cc4);
+            uint32 updated;
+            ok = cfp_private(&reference, finalize, &scratch, 1, NULL) &&
+                 cfp_private(&reference, carbon ? 0x10328 : 0xf2e0, &scratch, 1, &updated) &&
+                 cfp_write(results, updated);
+        }
+        if (ok && dimensions)
+            ok = cfp_move(dimensions, dimension_slot, 0x12);
+    }
+    const bool adjustment_freed = external_adjustment || layout_core_free_scratch(&reference, scratch, adjust_field);
+    const bool cleaned = layout_core_release_pass(&reference, scratch, true, !ok || status || !rerun);
+    if (ok && !status) {
+        uint32 updated;
+        if (!rerun && (!cfp_write(scratch + 4, 0) || !cfp_write(scratch + 8, 0)))
+            return 0;
+        ok = cfp_private(&reference, carbon ? 0x10328 : 0xf2e0, &scratch, 1, &updated) && cfp_write(results, updated);
+    }
+    return ok && adjustment_freed && cleaned && layout_core_result(call, status);
+}
+
+static int carbon_layout_core_LLCLayoutText(ROMlib_carbon_ppc_frame* call)
+{
+    return layout_core_build_text(call, false);
+}
+
+static int carbon_layout_core_cl_LLCLayoutText(ROMlib_carbon_ppc_frame* call)
+{
+    return layout_core_build_text(call, true);
+}
+
+static int carbon_layout_core_LLCApplyJustification(ROMlib_carbon_ppc_frame* call)
+{
+    return layout_core_apply_justification(call, false);
+}
+
+static int carbon_layout_core_cl_LLCApplyJustification(ROMlib_carbon_ppc_frame* call)
+{
+    return layout_core_apply_justification(call, true);
+}
+
 #endif

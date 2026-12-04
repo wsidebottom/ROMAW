@@ -778,4 +778,279 @@ static int carbon_ats_support_M3x3Normalize(ROMlib_carbon_ppc_frame* call)
     return 1;
 }
 
+static bool ats_support_extension_profile(const ROMlib_carbon_reference* reference)
+{
+    return reference->code_size == 0x4b44 && reference->toc && reference->toc_offset == 0x164 &&
+           reference->toc_size == 0x348;
+}
+
+static int ats_support_allocator_reference(const char* name, uint32 offset, bool extension_only,
+                                           ROMlib_carbon_ppc_frame* call, ROMlib_carbon_reference* reference)
+{
+    if (!ROMlib_carbon_load_reference("ATSSupport", name, reference))
+        return 0;
+    if (reference->code_offset == offset && (ats_support_extension_profile(reference) ||
+                                             (!extension_only && reference->code_size == 0x4a58 && reference->toc &&
+                                              reference->toc_offset == 0x14c && reference->toc_size == 0x310)))
+        return 1;
+    return ROMlib_carbon_invoke_frame(reference->function, call) ? 2 : 0;
+}
+
+static int ats_support_allocator_record(const ROMlib_carbon_reference* reference, uint32 record, uint32 client,
+                                        uint32 kind, uint32 vectors, const uint32* fields, unsigned count)
+{
+    uint32 next = 0;
+    if (!ROMlib_carbon_try_guest_memory(record, (8 + count) * 4, 1) || (client && !cfp_get(client + 8, &next)))
+        return 0;
+
+    if (!cfp_write(record, next) || !cfp_write(record + 4, client) || !cfp_write(record + 8, kind) ||
+        !cfp_write(record + 0xc, 0))
+        return 0;
+    const uint32 toc = US_TO_SYN68K(reference->toc);
+    for (unsigned index = 0; index < 4; ++index)
+        if (!cfp_write(record + 0x10 + 4 * index, toc + vectors + 8 * index))
+            return 0;
+    for (unsigned index = 0; index < count; ++index)
+        if (!cfp_write(record + 0x20 + 4 * index, fields[index]))
+            return 0;
+    return !client || cfp_write(client + 8, record);
+}
+
+static int carbon_ats_support_ATSNewBufferAllocator(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_support_allocator_reference("ATSNewBufferAllocator", 0x2f44, false, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 client = call->words[0], size = call->words[1], buffer = call->words[2];
+    call->words[0] = 0;
+    if (!buffer || size < 0x34)
+        return 1;
+    const uint32 fields[] = {buffer + 0x30, size - 0x30, 0, call->words[3]};
+    if (!ats_support_allocator_record(&reference, buffer, client, 0x62756666, 0x144, fields, NELEM(fields)))
+        return 0;
+    call->words[0] = buffer;
+    return 1;
+}
+
+static int carbon_ats_support_ATSNewCustomAllocator(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_support_allocator_reference("ATSNewCustomAllocator", 0x3120, false, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 client = call->words[0];
+    if (client && !ROMlib_carbon_try_guest_memory(client + 8, 4, 1))
+        return 0;
+    const uint32 callbacks[] = {call->words[1], call->words[2], call->words[3], call->words[4], call->words[5]};
+    const uint32 arguments[] = {callbacks[0], 0x34};
+    uint32 record;
+    if (!cfp_callback(callbacks[1], arguments, NELEM(arguments), &record) ||
+        (record &&
+         !ats_support_allocator_record(&reference, record, client, 0x63757374, 0x16c, callbacks, NELEM(callbacks))))
+        return 0;
+    call->words[0] = record;
+    return 1;
+}
+
+static int carbon_ats_support_ATSNewAppHeapAllocator(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_support_allocator_reference("ATSNewAppHeapAllocator", 0x3a78, false, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 client = call->words[0], size = 0x4c;
+    if (client && !ROMlib_carbon_try_guest_memory(client + 8, 4, 1))
+        return 0;
+    const bool extension = ats_support_extension_profile(&reference);
+    uint32 record;
+    if (!cfp_private(&reference, extension ? 0x4908 : 0x481c, &size, 1, &record) ||
+        (record && !ats_support_allocator_record(&reference, record, client, 0x41704870, 0x1f4, NULL, 0)))
+        return 0;
+    call->words[0] = record;
+    return 1;
+}
+
+static int ats_support_initialize_pool(uint32 pool)
+{
+    if (!ROMlib_carbon_try_guest_memory(pool, 0x28, 1))
+        return 0;
+    const uint32 sentinel = pool + 4;
+    const uint32 fields[] = {sentinel, 0, sentinel, sentinel, 0, 0, 0x8000, 0, 0, 0};
+    for (unsigned index = 0; index < NELEM(fields); ++index)
+        if (!cfp_write(pool + 4 * index, fields[index]))
+            return 0;
+    return 1;
+}
+
+static int carbon_ats_support___init_pool_obj(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_support_allocator_reference("__init_pool_obj", 0x3d14, true, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return ats_support_initialize_pool(call->words[0]);
+}
+
+static int carbon_ats_support_ATSNewPoolAllocator(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_support_allocator_reference("ATSNewPoolAllocator", 0x3c40, false, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 client = call->words[0], allocate = call->words[1], release = call->words[2];
+    if (client && !ROMlib_carbon_try_guest_memory(client + 8, 4, 1))
+        return 0;
+    const uint32 arguments[] = {allocate, 0x4c, 0};
+    const bool extension = ats_support_extension_profile(&reference);
+    uint32 record;
+    if (!cfp_private(&reference, extension ? 0x46f8 : 0x460c, arguments, NELEM(arguments), &record))
+        return 0;
+    if (record) {
+        const uint32 toc = US_TO_SYN68K(reference.toc);
+        if (!ats_support_initialize_pool(record + 0x20) || !cfp_write(record + 0x44, allocate) ||
+            !cfp_write(record + 0x30, toc + 0x23c) || !cfp_write(record + 0x34, toc + 0x244) ||
+            !cfp_write(record + 0x38, release) ||
+            !ats_support_allocator_record(&reference, record, client, 0x706f6f6c, 0x21c, NULL, 0))
+            return 0;
+    }
+    call->words[0] = record;
+    return 1;
+}
+
+static int carbon_ats_support___pool_preassign(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_support_allocator_reference("__pool_preassign", 0x42bc, true, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 pool = call->words[0], buffer = call->words[1], size = call->words[2];
+    if (!buffer || size < 0x20)
+        return 1;
+    if (!ROMlib_carbon_try_guest_memory(buffer, size, 1) || !ROMlib_carbon_try_guest_memory(pool, 0x28, 1))
+        return 0;
+    uint32 tail, previous;
+    if (!cfp_get(pool + 0xc, &tail) || !ROMlib_carbon_try_guest_memory(tail + 4, 4, 1) ||
+        !cfp_get(pool + 0x20, &previous) || (previous && !ROMlib_carbon_try_guest_memory(previous, 4, 1)))
+        return 0;
+    const uint32 block = buffer + 0xc, end = buffer + size;
+    return (!previous || cfp_write(previous, buffer)) && cfp_write(buffer, 0) && cfp_write(buffer + 4, previous) &&
+           cfp_write(pool + 0x20, buffer) && cfp_write(buffer + 8, UINT32_MAX - 3) && cfp_write(block, size - 0x10) &&
+           cfp_write(end - 8, size - 0x10) && cfp_write(end - 4, UINT32_MAX - 3) && cfp_write(block + 4, pool + 4) &&
+           cfp_write(block + 8, tail) && cfp_write(tail + 4, block) && cfp_write(pool + 0xc, block) &&
+           cfp_write(pool + 0x10, 0) && cfp_write(pool + 0x14, 0);
+}
+
+static int carbon_ats_support___pool_preallocate(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_support_allocator_reference("__pool_preallocate", 0x4260, true, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 pool = call->words[0];
+    uint32 saved, block = 0;
+    if (!cfp_get(pool + 0x14, &saved) || !cfp_write(pool + 0x14, 0))
+        return 0;
+    const uint32 allocate[] = {pool, call->words[1]};
+    const bool allocated = cfp_private(&reference, 0x3e94, allocate, NELEM(allocate), &block);
+    const uint32 release[] = {pool, block};
+    const bool freed = !allocated || cfp_private(&reference, 0x4158, release, NELEM(release), NULL);
+    if (!cfp_write(pool + 0x14, saved) || !cfp_write(pool + 0x1c, 1) || !allocated || !freed)
+        return 0;
+    call->words[0] = block != 0;
+    return 1;
+}
+
+static int carbon_ats_support___pool_alloc_clear(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_support_allocator_reference("__pool_alloc_clear", 0x4344, true, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 size = (call->words[1] + 7) & ~7U;
+    const uint32 arguments[] = {call->words[0], size};
+    uint32 block;
+    if (!cfp_private(&reference, 0x3e94, arguments, NELEM(arguments), &block) ||
+        (block && size && !cfp_clear(block, size)))
+        return 0;
+    call->words[0] = block;
+    return 1;
+}
+
+static int carbon_ats_support_ATSNewScratchAllocator(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_support_allocator_reference("ATSNewScratchAllocator", 0x3688, false, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 toc = US_TO_SYN68K(reference.toc), client = call->words[0];
+    const bool extension = ats_support_extension_profile(&reference);
+    uint32 available;
+    if (!cfp_get(toc + (extension ? 0x310 : 0x2d8), &available))
+        return 0;
+    if (!available) {
+        call->words[0] = 0;
+        return 1;
+    }
+
+    uint32 pool, counter, count, record;
+    if ((client && !ROMlib_carbon_try_guest_memory(client + 8, 4, 1)) || !cfp_get(toc - 0x54, &pool) ||
+        !cfp_get(toc - 0x4c, &counter) || !cfp_get(counter, &count))
+        return 0;
+    const uint32 arguments[] = {pool, 0x4c};
+    if (!cfp_private(&reference, 0x3e94, arguments, NELEM(arguments), &record))
+        return 0;
+    if (record && (!ats_support_allocator_record(&reference, record, client, 0x73637261, 0x1a4, NULL, 0) ||
+                   !cfp_write(counter, count + 1)))
+        return 0;
+    call->words[0] = record;
+    return 1;
+}
+
+static int carbon_ats_support_ATSNewGlobalCacheAllocator(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition =
+        ats_support_allocator_reference("ATSNewGlobalCacheAllocator", 0x3808, false, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 toc = US_TO_SYN68K(reference.toc), client = call->words[0], capacity = call->words[1];
+    const bool extension = ats_support_extension_profile(&reference);
+    uint32 zone_address, zone, in_zone, allocate, record = 0;
+    if ((client && !ROMlib_carbon_try_guest_memory(client + 8, 4, 1)) || !cfp_get(toc - 0x5c, &zone_address) ||
+        !cfp_get(zone_address, &zone) || !cfp_get(toc - (extension ? 0x134 : 0xe0), &in_zone) ||
+        !cfp_get(toc - (extension ? 0x140 : 0x13c), &allocate))
+        return 0;
+
+    const uint32 size = capacity + 0x4c;
+    if (zone) {
+        uint32 original_zone;
+        const uint32 set_zone = extension ? 0x48c0 : 0x47d4;
+        if (!cfp_private(&reference, extension ? 0x48a8 : 0x47bc, NULL, 0, &original_zone))
+            return 0;
+        const bool allocated =
+            cfp_private(&reference, set_zone, &zone, 1, NULL) && cfp_callback(in_zone, &size, 1, &record);
+        if (!cfp_private(&reference, set_zone, &original_zone, 1, NULL) || !allocated)
+            return 0;
+    }
+    if (!record && !cfp_callback(allocate, &size, 1, &record))
+        return 0;
+
+    if (record) {
+        const uint32 preassign[] = {record + 0x24, record + 0x4c, capacity};
+        if (!ats_support_initialize_pool(preassign[0]) ||
+            !cfp_private(&reference, extension ? 0x4680 : 0x4260, preassign, NELEM(preassign), NULL) ||
+            !ats_support_allocator_record(&reference, record, client, 0x63616368, 0x1cc, &record, 1))
+            return 0;
+    }
+    call->words[0] = record;
+    return 1;
+}
+
 #endif

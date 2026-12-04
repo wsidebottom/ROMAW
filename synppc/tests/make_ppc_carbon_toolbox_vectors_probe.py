@@ -20839,6 +20839,7 @@ ADDITIONAL_COMPANION_IMPORTS = {
         "MapMapping3x3",
         "InvertMapping3x3",
         "MapPoints3x3",
+        "ATSNewBufferAllocator",
     ),
     "DateTimeUtils": ("__LongDateToSeconds", "__LongSecondsToDate"),
     "ScriptUtils": ("__NFindScriptRun", "__GetScriptVariable", "__SetScriptVariable"),
@@ -20882,8 +20883,18 @@ ADDITIONAL_COMPANION_IMPORTS = {
         "ATSUClearLayoutControls",
     ),
     "ATSGlue.CL": ("SetPointSize__8ATSStyleFl", "SetStyleTransformOptions__8ATSStyleFUl"),
+    "NQD": ("NQDPackBits", "NQDUnpackBits", "NQDSlopeFromAngle", "NQDScalePt"),
     "LayoutCore.CL": ("LLCDisposeLayout",),
-    "Textension_CL": ("TXNGetActionChangeCount", "TXNClearActionChangeCount", "TXNGetChangeCount", "TXNCanRedo"),
+    "Textension_CL": (
+        "TXNGetActionChangeCount",
+        "TXNClearActionChangeCount",
+        "TXNGetChangeCount",
+        "TXNCanRedo",
+        "TXNPointToOffset",
+        "TXNOffsetToPoint",
+        "TXNCountRunsInRange",
+    ),
+    "LocalesLib.CL": ("LocaleStringToLangAndRegionCodes",),
     "StdCLib": ("_filbuf",),
     "ATSUnicodeLib": (
         "ATSUCreateMemorySetting",
@@ -20985,6 +20996,15 @@ def companion_arithmetic_operations(probe):
     ats("M3x3Normalize", normalize)
     p.expect(0, "normalize a power-of-two homogeneous denominator")
     expect_words(normalize_base, (unit, 0, 0, 0, unit, 0, 0, 0, homogeneous), "normalized affine matrix")
+
+    scratch, scratch_base = raw(bytes(0x80))
+    ats("ATSNewBufferAllocator", 0, 0x30, scratch, 0x12345678)
+    p.expect(0, "ATS rejects a buffer smaller than the allocator header")
+    expect_words(scratch_base + 8, (0,), "ATS leaves the rejected buffer unchanged")
+    ats("ATSNewBufferAllocator", 0, 0x80, scratch, 0x12345678)
+    p.nonzero("ATS builds a buffer allocator from caller-owned storage")
+    expect_words(scratch_base, (0, 0, 0x62756666, 0), "ATS buffer allocator header")
+    expect_words(scratch_base + 0x24, (0x50, 0, 0x12345678), "ATS buffer capacity, usage, and callback")
 
     epoch, _ = raw(struct.pack(">q", -1))
     record, record_base = raw(bytes(26) + b"\x12\x34")
@@ -21224,7 +21244,44 @@ def companion_arithmetic_operations(probe):
     dispatch("Textension_CL", "TXNCanRedo", txn, txn_action_count)
     p.expect(0, "Carbon Textension has no redo from an active record without a predecessor")
     expect_words(txn_action_count_offset, (0x400,), "Carbon Textension initializes the unavailable redo action")
+    dispatch("Textension_CL", "TXNPointToOffset", 0, 0, txn_action_count)
+    p.expect(-50, "Carbon Textension rejects hit testing without an object")
+    dispatch("Textension_CL", "TXNOffsetToPoint", txn, 0, 0)
+    p.expect(-50, "Carbon Textension requires an output point")
+    dispatch("Textension_CL", "TXNCountRunsInRange", txn, 4, 2, txn_action_count)
+    p.expect(-50, "Carbon Textension rejects a backwards style-run range")
+    expect_words(txn_action_count_offset, (0x400,), "invalid Textension queries preserve output")
 
+    unpacked, _ = raw(b"AAABCDZZZZ")
+    packed, packed_offset = raw(bytes(16))
+    decoded, decoded_offset = raw(bytes(12))
+    source_slot, _ = raw(bytes(4))
+    destination_slot, _ = raw(bytes(4))
+    probe.arguments((source_slot, unpacked), 0)
+    p.emit(0x90830000)  # stw r4,0(r3)
+    probe.arguments((destination_slot, packed), 0)
+    p.emit(0x90830000)  # stw r4,0(r3)
+    dispatch("NQD", "NQDPackBits", source_slot, destination_slot, 10)
+    expect_words(packed_offset, (0xFE410242, 0x4344FD5A), "QuickDraw packs repeat and literal runs")
+    probe.arguments((source_slot, packed), 0)
+    p.emit(0x90830000)  # stw r4,0(r3)
+    probe.arguments((destination_slot, decoded), 0)
+    p.emit(0x90830000)  # stw r4,0(r3)
+    dispatch("NQD", "NQDUnpackBits", source_slot, destination_slot, 10)
+    expect_words(decoded_offset, (0x41414142, 0x43445A5A, 0x5A5A0000), "QuickDraw decodes the packed row")
+    dispatch("NQD", "NQDSlopeFromAngle", 90)
+    p.expect(0x7FFFFFFF, "QuickDraw represents a vertical slope with the fixed-point maximum")
+    point, point_offset = raw(struct.pack(">hh", 3, 4))
+    source_bounds, _ = raw(struct.pack(">hhhh", 0, 0, 8, 8))
+    target_bounds, _ = raw(struct.pack(">hhhh", 0, 0, 20, 16))
+    dispatch("NQD", "NQDScalePt", point, source_bounds, target_bounds)
+    expect_words(point_offset, (0x00080008,), "QuickDraw scales and rounds both dimensions")
+
+    locale, _ = raw(b"en_US\0")
+    codes, codes_offset = raw(b"\xff\xff\xff\xff")
+    dispatch("LocalesLib.CL", "LocaleStringToLangAndRegionCodes", locale, codes, probe.ptr(codes_offset + 2))
+    p.expect(0, "Carbon Locales parses a locale through the direct companion")
+    expect_words(codes_offset, (0,), "Carbon Locales writes the English and US classic codes")
 
     eof_stream, eof_stream_offset = raw(struct.pack(">IIIIHHHH", 0, 0, 0, 0, 0, 0x0090, 0, 0))
     dispatch("StdCLib", "_filbuf", eof_stream)

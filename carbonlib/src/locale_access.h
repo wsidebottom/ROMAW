@@ -96,9 +96,36 @@ static int locale_reference(const char* name, uint32 offset, ROMlib_carbon_refer
     return 0;
 }
 
+static int locale_carbon_reference(const char* name, uint32 offset, ROMlib_carbon_ppc_frame* call,
+                                   ROMlib_carbon_reference* runtime)
+{
+    if (!ROMlib_carbon_load_reference("LocalesLib.CL", name, runtime))
+        return 0;
+    if (runtime->code_offset == offset && runtime->code_size == 0x217f && runtime->toc && runtime->toc_offset == 0x8c &&
+        runtime->toc_size == 0xc8)
+        return 1;
+    return ROMlib_carbon_invoke_frame(runtime->function, call) ? 2 : 0;
+}
+
 static int locale_fallback(const ROMlib_carbon_reference* original, ROMlib_carbon_ppc_frame* call)
 {
     return original->function ? ROMlib_carbon_invoke_frame(original->function, call) : locale_status(call, -4);
+}
+
+static int locale_resolve(const char* name, uint32 public_offset, uint32 companion_offset,
+                          ROMlib_carbon_ppc_frame* call, bool companion, bool needs_saved_default,
+                          ROMlib_carbon_reference* runtime)
+{
+    if (companion) {
+        const int disposition = locale_carbon_reference(name, companion_offset, call, runtime);
+        if (disposition != 1 || !needs_saved_default)
+            return disposition;
+        return ROMlib_carbon_invoke_frame(runtime->function, call) ? 2 : 0;
+    }
+    ROMlib_carbon_reference original;
+    if (locale_reference(name, public_offset, &original, runtime) && !needs_saved_default)
+        return 1;
+    return locale_fallback(&original, call) ? 2 : 0;
 }
 
 static uint32 locale_word(const Byte* bytes)
@@ -275,7 +302,7 @@ static OSErr locale_get_code_parts(const ROMlib_carbon_reference* runtime, int16
     return noErr;
 }
 
-static int carbon_LocaleRefFromLangOrRegionCode(ROMlib_carbon_ppc_frame* call)
+static int locale_LocaleRefFromLangOrRegionCode(ROMlib_carbon_ppc_frame* call, bool companion)
 {
     const int16 language = call->words[0], region = call->words[1];
     Byte* output = call->words[2] ? ROMlib_carbon_try_guest_memory(call->words[2], 4, 1) : NULL;
@@ -285,9 +312,11 @@ static int carbon_LocaleRefFromLangOrRegionCode(ROMlib_carbon_ppc_frame* call)
     if ((language < 0 && (language != -128 || region < 0)) || (region < 0 && region != -128))
         return locale_status(call, paramErr);
 
-    ROMlib_carbon_reference original, runtime;
-    if (!locale_reference("LocaleRefFromLangOrRegionCode", 0x3141c, &original, &runtime))
-        return locale_fallback(&original, call);
+    ROMlib_carbon_reference runtime;
+    const int disposition =
+        locale_resolve("LocaleRefFromLangOrRegionCode", 0x3141c, 0xb7c, call, companion, false, &runtime);
+    if (disposition != 1)
+        return disposition == 2;
 
     carbon_locale_parts language_parts = {0}, region_parts;
     OSErr status = language < 0 ? noErr : locale_get_code_parts(&runtime, language, 128, &language_parts);
@@ -303,7 +332,17 @@ static int carbon_LocaleRefFromLangOrRegionCode(ROMlib_carbon_ppc_frame* call)
     return locale_status(call, noErr);
 }
 
-static int carbon_LocaleStringToLangAndRegionCodes(ROMlib_carbon_ppc_frame* call)
+static int carbon_LocaleRefFromLangOrRegionCode(ROMlib_carbon_ppc_frame* call)
+{
+    return locale_LocaleRefFromLangOrRegionCode(call, false);
+}
+
+static int carbon_locale_cl_LocaleRefFromLangOrRegionCode(ROMlib_carbon_ppc_frame* call)
+{
+    return locale_LocaleRefFromLangOrRegionCode(call, true);
+}
+
+static int locale_LocaleStringToLangAndRegionCodes(ROMlib_carbon_ppc_frame* call, bool companion)
 {
     const uint32 language_address = call->words[1], region_address = call->words[2];
     Byte* language = language_address ? ROMlib_carbon_try_guest_memory(language_address, 2, 1) : NULL;
@@ -320,9 +359,11 @@ static int carbon_LocaleStringToLangAndRegionCodes(ROMlib_carbon_ppc_frame* call
     if (parse_status)
         return locale_status(call, parse_status);
 
-    ROMlib_carbon_reference original, runtime;
-    if (!locale_reference("LocaleStringToLangAndRegionCodes", 0x31638, &original, &runtime))
-        return locale_fallback(&original, call);
+    ROMlib_carbon_reference runtime;
+    const int disposition =
+        locale_resolve("LocaleStringToLangAndRegionCodes", 0x31638, 0xffc, call, companion, false, &runtime);
+    if (disposition != 1)
+        return disposition == 2;
     uint32 count;
     OSErr status;
     const Byte* table = locale_map(&runtime, 130, 2, locale_record_size, &count, &status);
@@ -346,16 +387,28 @@ static int carbon_LocaleStringToLangAndRegionCodes(ROMlib_carbon_ppc_frame* call
     return locale_status(call, paramErr);
 }
 
-static int carbon_LocaleGetRegionLanguageName(ROMlib_carbon_ppc_frame* call)
+static int carbon_LocaleStringToLangAndRegionCodes(ROMlib_carbon_ppc_frame* call)
+{
+    return locale_LocaleStringToLangAndRegionCodes(call, false);
+}
+
+static int carbon_locale_cl_LocaleStringToLangAndRegionCodes(ROMlib_carbon_ppc_frame* call)
+{
+    return locale_LocaleStringToLangAndRegionCodes(call, true);
+}
+
+static int locale_LocaleGetRegionLanguageName(ROMlib_carbon_ppc_frame* call, bool companion)
 {
     const int16 region = call->words[0];
     const uint32 address = call->words[1];
     Byte* first = address ? ROMlib_carbon_try_guest_memory(address, 1, 1) : NULL;
     if (region < 0 || !first)
         return locale_status(call, paramErr);
-    ROMlib_carbon_reference original, runtime;
-    if (!locale_reference("LocaleGetRegionLanguageName", 0x31ac0, &original, &runtime))
-        return locale_fallback(&original, call);
+    ROMlib_carbon_reference runtime;
+    const int disposition =
+        locale_resolve("LocaleGetRegionLanguageName", 0x31ac0, 0x1d84, call, companion, false, &runtime);
+    if (disposition != 1)
+        return disposition == 2;
     *first = 0;
 
     uint32 remaining;
@@ -379,18 +432,40 @@ static int carbon_LocaleGetRegionLanguageName(ROMlib_carbon_ppc_frame* call)
     return locale_status(call, noErr);
 }
 
-static int carbon_LocaleRefFromLocaleString(ROMlib_carbon_ppc_frame* call)
+static int carbon_LocaleGetRegionLanguageName(ROMlib_carbon_ppc_frame* call)
+{
+    return locale_LocaleGetRegionLanguageName(call, false);
+}
+
+static int carbon_locale_cl_LocaleGetRegionLanguageName(ROMlib_carbon_ppc_frame* call)
+{
+    return locale_LocaleGetRegionLanguageName(call, true);
+}
+
+static int locale_LocaleRefFromLocaleString(ROMlib_carbon_ppc_frame* call, bool companion)
 {
     Byte* output = call->words[1] ? ROMlib_carbon_try_guest_memory(call->words[1], 4, 1) : NULL;
     if (!output)
         return locale_status(call, paramErr);
-    ROMlib_carbon_reference original, runtime;
-    if (!locale_reference("LocaleRefFromLocaleString", 0x314d0, &original, &runtime))
-        return locale_fallback(&original, call);
+    ROMlib_carbon_reference runtime;
+    const int disposition =
+        locale_resolve("LocaleRefFromLocaleString", 0x314d0, 0xdc8, call, companion, false, &runtime);
+    if (disposition != 1)
+        return disposition == 2;
     carbon_locale_parts parts;
     const OSErr error = locale_parse(call->words[0], &parts);
     locale_store_word(output, error ? 0 : locale_intern(&runtime, &parts));
     return locale_status(call, error);
+}
+
+static int carbon_LocaleRefFromLocaleString(ROMlib_carbon_ppc_frame* call)
+{
+    return locale_LocaleRefFromLocaleString(call, false);
+}
+
+static int carbon_locale_cl_LocaleRefFromLocaleString(ROMlib_carbon_ppc_frame* call)
+{
+    return locale_LocaleRefFromLocaleString(call, true);
 }
 
 static const Byte* locale_record(const ROMlib_carbon_reference* runtime, uint32 locale)
@@ -404,15 +479,17 @@ static const Byte* locale_record(const ROMlib_carbon_reference* runtime, uint32 
     return table + locale;
 }
 
-static int carbon_LocaleRefGetPartString(ROMlib_carbon_ppc_frame* call)
+static int locale_LocaleRefGetPartString(ROMlib_carbon_ppc_frame* call, bool companion)
 {
     const uint32 capacity = call->words[2], address = call->words[3];
     char* first = address ? ROMlib_carbon_try_guest_memory(address, 1, 1) : NULL;
     if (!first)
         return locale_status(call, paramErr);
-    ROMlib_carbon_reference original, runtime;
-    if (!locale_reference("LocaleRefGetPartString", 0x3157c, &original, &runtime) || !call->words[0])
-        return locale_fallback(&original, call);
+    ROMlib_carbon_reference runtime;
+    const int disposition =
+        locale_resolve("LocaleRefGetPartString", 0x3157c, 0xe48, call, companion, !call->words[0], &runtime);
+    if (disposition != 1)
+        return disposition == 2;
 
     *first = 0;
     const Byte* record = locale_record(&runtime, call->words[0]);
@@ -451,6 +528,16 @@ static int carbon_LocaleRefGetPartString(ROMlib_carbon_ppc_frame* call)
     return locale_status(call, status);
 }
 
+static int carbon_LocaleRefGetPartString(ROMlib_carbon_ppc_frame* call)
+{
+    return locale_LocaleRefGetPartString(call, false);
+}
+
+static int carbon_locale_cl_LocaleRefGetPartString(ROMlib_carbon_ppc_frame* call)
+{
+    return locale_LocaleRefGetPartString(call, true);
+}
+
 static int locale_store_variant(uint32 list, uint32 index, uint32 locale, uint32 variant)
 {
     const uint64 address = (uint64)list + (uint64)index * 8;
@@ -462,7 +549,7 @@ static int locale_store_variant(uint32 list, uint32 index, uint32 locale, uint32
     return 1;
 }
 
-static int locale_enumerate(ROMlib_carbon_ppc_frame* call, bool list)
+static int locale_enumerate(ROMlib_carbon_ppc_frame* call, bool list, bool companion)
 {
     const uint32_t klass = call->words[0], capacity = call->words[1];
     const uint32_t count_address = call->words[list ? 2 : 1];
@@ -472,10 +559,12 @@ static int locale_enumerate(ROMlib_carbon_ppc_frame* call, bool list)
     locale_store_word(count_output, 0);
     if (!klass || (list && !call->words[3]))
         return locale_status(call, paramErr);
-    ROMlib_carbon_reference original, runtime;
-    if (!locale_reference(list ? "LocaleOperationGetLocales" : "LocaleOperationCountLocales", list ? 0x31798 : 0x316ec,
-                          &original, &runtime))
-        return locale_fallback(&original, call);
+    ROMlib_carbon_reference runtime;
+    const int disposition =
+        locale_resolve(list ? "LocaleOperationGetLocales" : "LocaleOperationCountLocales", list ? 0x31798 : 0x316ec,
+                       list ? 0x1270 : 0x1170, call, companion, false, &runtime);
+    if (disposition != 1)
+        return disposition == 2;
     uint32 handle, extent, operation_extent;
     const Byte* table = locale_table(&runtime, 0x14, &handle, &extent, false);
     const Byte* operations = locale_table(&runtime, 0x1c, &handle, &operation_extent, false);
@@ -523,12 +612,22 @@ static int locale_enumerate(ROMlib_carbon_ppc_frame* call, bool list)
 
 static int carbon_LocaleOperationCountLocales(ROMlib_carbon_ppc_frame* call)
 {
-    return locale_enumerate(call, false);
+    return locale_enumerate(call, false, false);
+}
+
+static int carbon_locale_cl_LocaleOperationCountLocales(ROMlib_carbon_ppc_frame* call)
+{
+    return locale_enumerate(call, false, true);
 }
 
 static int carbon_LocaleOperationGetLocales(ROMlib_carbon_ppc_frame* call)
 {
-    return locale_enumerate(call, true);
+    return locale_enumerate(call, true, false);
+}
+
+static int carbon_locale_cl_LocaleOperationGetLocales(ROMlib_carbon_ppc_frame* call)
+{
+    return locale_enumerate(call, true, true);
 }
 
 static OSErr locale_current_record(const ROMlib_carbon_reference* runtime, uint32 locale, const Byte** record)
@@ -683,11 +782,13 @@ static Byte* locale_output(uint32 address, uint32 size)
                                                                     : NULL;
 }
 
-static int carbon_LocaleOperationLoadData(ROMlib_carbon_ppc_frame* call)
+static int locale_LocaleOperationLoadData(ROMlib_carbon_ppc_frame* call, bool companion)
 {
-    ROMlib_carbon_reference original, runtime;
-    if (!locale_reference("LocaleOperationLoadData", 0x31da8, &original, &runtime))
-        return locale_fallback(&original, call);
+    ROMlib_carbon_reference runtime;
+    const int disposition =
+        locale_resolve("LocaleOperationLoadData", 0x31da8, 0x13e0, call, companion, false, &runtime);
+    if (disposition != 1)
+        return disposition == 2;
     Byte* token_output = locale_output(call->words[3], 4);
     Byte* data_output = locale_output(call->words[4], 4);
     uint32 token = UINT32_MAX, data = 0;
@@ -701,11 +802,23 @@ static int carbon_LocaleOperationLoadData(ROMlib_carbon_ppc_frame* call)
     return locale_status(call, status);
 }
 
-static int carbon_LocaleOperationUnloadData(ROMlib_carbon_ppc_frame* call)
+static int carbon_LocaleOperationLoadData(ROMlib_carbon_ppc_frame* call)
 {
-    ROMlib_carbon_reference original, runtime;
-    if (!locale_reference("LocaleOperationUnloadData", 0x31e6c, &original, &runtime))
-        return locale_fallback(&original, call);
+    return locale_LocaleOperationLoadData(call, false);
+}
+
+static int carbon_locale_cl_LocaleOperationLoadData(ROMlib_carbon_ppc_frame* call)
+{
+    return locale_LocaleOperationLoadData(call, true);
+}
+
+static int locale_LocaleOperationUnloadData(ROMlib_carbon_ppc_frame* call, bool companion)
+{
+    ROMlib_carbon_reference runtime;
+    const int disposition =
+        locale_resolve("LocaleOperationUnloadData", 0x31e6c, 0x165c, call, companion, false, &runtime);
+    if (disposition != 1)
+        return disposition == 2;
     Byte* output = locale_output(call->words[1], 4);
     if (!output)
         return locale_status(call, paramErr);
@@ -713,6 +826,16 @@ static int carbon_LocaleOperationUnloadData(ROMlib_carbon_ppc_frame* call)
     if (!status)
         locale_store_word(output, 0);
     return locale_status(call, status);
+}
+
+static int carbon_LocaleOperationUnloadData(ROMlib_carbon_ppc_frame* call)
+{
+    return locale_LocaleOperationUnloadData(call, false);
+}
+
+static int carbon_locale_cl_LocaleOperationUnloadData(ROMlib_carbon_ppc_frame* call)
+{
+    return locale_LocaleOperationUnloadData(call, true);
 }
 
 typedef struct {
@@ -805,11 +928,14 @@ static OSErr locale_read_names(const ROMlib_carbon_reference* runtime, uint32 da
 }
 
 static int locale_name(ROMlib_carbon_ppc_frame* call, const char* function_name, uint32 offset,
-                       enum locale_name_query query, bool operation)
+                       enum locale_name_query query, bool operation, bool companion)
 {
-    ROMlib_carbon_reference original, runtime;
-    if (!locale_reference(function_name, offset, &original, &runtime))
-        return locale_fallback(&original, call);
+    static const uint32 companion_offsets[][3] = {{0x1a44, 0x1bbc, 0x1c4c}, {0x1e00, 0x1e48, 0x1e84}};
+    ROMlib_carbon_reference runtime;
+    const int disposition =
+        locale_resolve(function_name, offset, companion_offsets[operation][query], call, companion, false, &runtime);
+    if (disposition != 1)
+        return disposition == 2;
 
     /* Operation-class names use the first locale and the class as its variant.
        The Classic fragments look up the variant regardless of the name mask. */
@@ -840,32 +966,62 @@ static int locale_name(ROMlib_carbon_ppc_frame* call, const char* function_name,
 
 static int carbon_LocaleGetName(ROMlib_carbon_ppc_frame* call)
 {
-    return locale_name(call, "LocaleGetName", 0x31854, locale_name_lookup, false);
+    return locale_name(call, "LocaleGetName", 0x31854, locale_name_lookup, false, false);
+}
+
+static int carbon_locale_cl_LocaleGetName(ROMlib_carbon_ppc_frame* call)
+{
+    return locale_name(call, "LocaleGetName", 0x31854, locale_name_lookup, false, true);
 }
 
 static int carbon_LocaleCountNames(ROMlib_carbon_ppc_frame* call)
 {
-    return locale_name(call, "LocaleCountNames", 0x31928, locale_name_count, false);
+    return locale_name(call, "LocaleCountNames", 0x31928, locale_name_count, false, false);
+}
+
+static int carbon_locale_cl_LocaleCountNames(ROMlib_carbon_ppc_frame* call)
+{
+    return locale_name(call, "LocaleCountNames", 0x31928, locale_name_count, false, true);
 }
 
 static int carbon_LocaleGetIndName(ROMlib_carbon_ppc_frame* call)
 {
-    return locale_name(call, "LocaleGetIndName", 0x319e4, locale_name_index, false);
+    return locale_name(call, "LocaleGetIndName", 0x319e4, locale_name_index, false, false);
+}
+
+static int carbon_locale_cl_LocaleGetIndName(ROMlib_carbon_ppc_frame* call)
+{
+    return locale_name(call, "LocaleGetIndName", 0x319e4, locale_name_index, false, true);
 }
 
 static int carbon_LocaleOperationGetName(ROMlib_carbon_ppc_frame* call)
 {
-    return locale_name(call, "LocaleOperationGetName", 0x31b6c, locale_name_lookup, true);
+    return locale_name(call, "LocaleOperationGetName", 0x31b6c, locale_name_lookup, true, false);
+}
+
+static int carbon_locale_cl_LocaleOperationGetName(ROMlib_carbon_ppc_frame* call)
+{
+    return locale_name(call, "LocaleOperationGetName", 0x31b6c, locale_name_lookup, true, true);
 }
 
 static int carbon_LocaleOperationCountNames(ROMlib_carbon_ppc_frame* call)
 {
-    return locale_name(call, "LocaleOperationCountNames", 0x31c30, locale_name_count, true);
+    return locale_name(call, "LocaleOperationCountNames", 0x31c30, locale_name_count, true, false);
+}
+
+static int carbon_locale_cl_LocaleOperationCountNames(ROMlib_carbon_ppc_frame* call)
+{
+    return locale_name(call, "LocaleOperationCountNames", 0x31c30, locale_name_count, true, true);
 }
 
 static int carbon_LocaleOperationGetIndName(ROMlib_carbon_ppc_frame* call)
 {
-    return locale_name(call, "LocaleOperationGetIndName", 0x31cdc, locale_name_index, true);
+    return locale_name(call, "LocaleOperationGetIndName", 0x31cdc, locale_name_index, true, false);
+}
+
+static int carbon_locale_cl_LocaleOperationGetIndName(ROMlib_carbon_ppc_frame* call)
+{
+    return locale_name(call, "LocaleOperationGetIndName", 0x31cdc, locale_name_index, true, true);
 }
 
 #endif

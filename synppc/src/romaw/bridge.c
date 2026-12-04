@@ -4739,10 +4739,22 @@ PRIVATE int ppc_resolve(void* opaque, const char* library, const char* name, uns
                     return found > 0;
             }
             bool bind_native = true;
+            /* CarbonLib opens LocalesLib.CL after establishing its locale resource
+               context. An imported native entry must not initialize it at launch. */
+            const bool lazy_locale = !strcmp(library, "LocalesLib.CL");
+            if (lazy_locale) {
+                bind_native = false;
+                for (ppc_fragment* fragment = ctx->fragments; fragment; fragment = fragment->next) {
+                    if (!fragment->private_copy && !fragment->owner->native && !strcmp(fragment->name, library)) {
+                        bind_native = true;
+                        break;
+                    }
+                }
+            }
             /* TEC and its companion fragments share initialized registry and table state.
                The Data Browser constructor needs the initialized CDEF.
                Appearance uses saved color-resource paths and initialized manager state. */
-            if (native->reference_library &&
+            if (!lazy_locale && native->reference_library &&
                 ((native->flags & (ROMLIB_CARBON_PRELOAD_REFERENCE | ROMLIB_CARBON_REQUIRE_REFERENCE)) ||
                  !strcmp(native->reference_library, "TextEncodingConverter") ||
                  !strcmp(native->reference_library, "TextCommon") ||
@@ -4813,7 +4825,7 @@ PRIVATE int ppc_resolve(void* opaque, const char* library, const char* name, uns
         if (found < 0)
             return 0;
     }
-    if ((binding.function || special) && !ppc_native_dependency(ctx, library))
+    if ((binding.function || special) && strcmp(library, "LocalesLib.CL") && !ppc_native_dependency(ctx, library))
         return 0;
     /* CoreFoundation data objects need their actual runtime and callbacks;
      do not substitute null pointers for unsupported allocator/constants. */

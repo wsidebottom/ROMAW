@@ -39,7 +39,7 @@ static int textension_companion_result(ROMlib_carbon_ppc_frame* call, uint32 val
 
 static int textension_companion_document(uint32 object, uint32* document)
 {
-    return cfp_get(object + 2, document) && *document;
+    return object && object <= UINT32_MAX - 2 && cfp_get(object + 2, document) && *document;
 }
 
 static int textension_companion_selection(uint32 object, uint32* editor, uint32 range[2])
@@ -4286,6 +4286,1805 @@ static int carbon_textension_cl_TXNEchoMode(ROMlib_carbon_ppc_frame* call)
            textension_carbon_write_byte(object + 0xc4, !enabled) &&
            cfp_private(&reference, 0x6b250, &object, 1, NULL) &&
            cfp_get(textension_companion_toc(&reference) + 0x3d2c, &call->words[0]);
+}
+
+static int textension_carbon_status(ROMlib_carbon_ppc_frame* call, const ROMlib_carbon_reference* reference,
+                                    uint32 status)
+{
+    return status ? textension_companion_result(call, status)
+                  : cfp_get(textension_companion_toc(reference) + 0x3d2c, &call->words[0]);
+}
+
+static int textension_carbon_dispose_font_menus(const ROMlib_carbon_reference* reference, uint32 object)
+{
+    uint16 first, last;
+    if (!toolbox_utils_read_half(object + 0xa, &first) || !toolbox_utils_read_half(object + 0xc, &last))
+        return 0;
+    for (int id = (int16)first; id <= (int16)last; ++id) {
+        const uint32 argument = id;
+        uint32 menu;
+        if (!cfp_private(reference, 0x6be08, &argument, 1, &menu) ||
+            !cfp_private(reference, 0x6be20, &argument, 1, NULL) ||
+            (menu && !cfp_private(reference, 0x6be38, &menu, 1, NULL)) || !toolbox_utils_read_half(object + 0xc, &last))
+            return 0;
+    }
+    return 1;
+}
+
+static int textension_carbon_replay(const ROMlib_carbon_reference* reference, uint32 object, bool undo)
+{
+    if (!object)
+        return 1;
+    Byte track_composition;
+    if (!toolbox_utils_read_byte(object + 0xa3, &track_composition))
+        return 0;
+    if (track_composition) {
+        uint32 document;
+        bool pending;
+        if (!textension_carbon_pending_edit(object, &document, &pending))
+            return 0;
+        if (pending && (!cfp_private(reference, 0x49244, &document, 1, NULL) ||
+                        !textension_carbon_pending_edit(object, &document, &pending) || pending))
+            return 0;
+    }
+
+    uint32 record;
+    if (!cfp_get(object + 0x130, &record))
+        return 0;
+    if (!record)
+        return 1;
+    Byte direction;
+    if (!toolbox_utils_read_byte(record + 0xd, &direction))
+        return 0;
+    if (undo != (direction == 1)) {
+        if (!cfp_get(record + (undo ? 0x10 : 0x14), &record))
+            return 0;
+        if (!record)
+            return 1;
+        if (!cfp_write(object + 0x130, record))
+            return 0;
+    }
+    return cfp_private(reference, 0x1df50, &object, 1, NULL);
+}
+
+static int textension_carbon_show_selection(const ROMlib_carbon_reference* reference, uint32 object, Byte always,
+                                            Byte scroll)
+{
+    uint32 document, view;
+    Byte selection_mode;
+    if (!textension_companion_document(object, &document) || !cfp_get(document + 0x20, &view) ||
+        !toolbox_utils_read_byte(document + 0x48, &selection_mode))
+        return 0;
+    _Alignas(8) Rect visible, target;
+    const uint32 bounds[] = {view, US_TO_SYN68K(&visible)};
+    const uint32 locate[] = {view, bounds[1], US_TO_SYN68K(&target), always, scroll, 0, selection_mode};
+    uint32 result;
+    if (!cfp_private(reference, 0x254d8, bounds, NELEM(bounds), NULL) ||
+        !cfp_private(reference, 0x26d3c, locate, NELEM(locate), &result))
+        return 0;
+    if (result)
+        return 1;
+
+    const uint32 position[] = {view, locate[2]};
+    uint32 window;
+    Byte horizontal = 0, vertical;
+    if (!cfp_private(reference, 0x267cc, position, NELEM(position), NULL) || !cfp_get(object + 0xa, &window) ||
+        (window && !toolbox_utils_read_byte(object + 7, &horizontal)) ||
+        !toolbox_utils_read_byte(object + 8, &vertical))
+        return 0;
+    if (!horizontal && !vertical)
+        return 1;
+    const uint32 show_horizontal[] = {object, 1, 0}, show_vertical[] = {object, 0, 0};
+    return cfp_private(reference, 0x1c410, show_horizontal, NELEM(show_horizontal), NULL) &&
+           cfp_private(reference, 0x1c410, show_vertical, NELEM(show_vertical), NULL);
+}
+
+static int textension_carbon_draw_scrollbar(const ROMlib_carbon_reference* reference, uint32 object, unsigned flag,
+                                            unsigned field)
+{
+    Byte present;
+    if (!toolbox_utils_read_byte(object + flag, &present))
+        return 0;
+    if (!present)
+        return 1;
+    uint32 port, control, previous = 0;
+    const uint32 output = US_TO_SYN68K(&previous);
+    if (!cfp_get(object + field, &port) || !cfp_get(object + field + 4, &control) ||
+        !cfp_private(reference, 0x6b4d8, &output, 1, NULL) || !cfp_private(reference, 0x6b4f0, &port, 1, NULL))
+        return 0;
+    const bool drawn = cfp_private(reference, 0x6bb68, &control, 1, NULL);
+    previous = CL(previous);
+    return cfp_private(reference, 0x6b4f0, &previous, 1, NULL) && drawn;
+}
+
+static int carbon_textension_cl_TXNSetSelection(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNSetSelection", 0x16250, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 object = call->words[0], at_end = 0x7fffffff;
+    uint32 start = call->words[1], finish = call->words[2];
+    if (!object || finish < start)
+        return textension_companion_result(call, (int32)paramErr);
+
+    uint32 document, size, editor, view, type;
+    Byte orientation, unicode_offsets;
+    if (!textension_companion_document(object, &document) || !textension_carbon_data_size(document, &size) ||
+        !cfp_get(document + 0x20, &view) || !cfp_get(document + 0x24, &editor) ||
+        !toolbox_utils_read_byte(view + 0x2e, &orientation) || !cfp_get(object + 0xaa, &type) ||
+        !toolbox_utils_read_byte(textension_companion_toc(&reference) + 0x3d30, &unicode_offsets))
+        return 0;
+    if (start == at_end)
+        start = size;
+    if (finish == at_end)
+        finish = size;
+
+    if (type == 2 && !unicode_offsets && start != UINT32_MAX && (start || finish)) {
+        uint32 converter;
+        if (!cfp_get(textension_companion_toc(&reference) - 0x350, &converter))
+            return 0;
+        _Alignas(8) uint32 input[] = {CL(start * 2), CL(finish == at_end ? at_end : finish * 2)};
+        _Alignas(8) uint32 output[] = {CL(start), CL(finish)};
+        const uint32 convert[] = {converter, object, US_TO_SYN68K(input), US_TO_SYN68K(output)};
+        if (!cfp_private(&reference, 0x585a8, convert, NELEM(convert), NULL))
+            return 0;
+        start = CL(output[0]);
+        finish = CL(output[1]);
+    }
+    if (start > size && start != at_end)
+        start = size;
+    if (finish > size && finish != at_end)
+        finish = size;
+
+    _Alignas(8) Byte range[12] = {0};
+    const uint32 argument = US_TO_SYN68K(range);
+    const Byte* current = ROMlib_carbon_guest_memory(editor + 0x48, sizeof(range), 0);
+    if (!current || !cfp_write(argument, start) || !cfp_write(argument + 6, finish))
+        return 0;
+    range[4] = orientation == UINT8_MAX;
+    range[10] = orientation == 0;
+    const bool changed = memcmp(current, range, 5) || memcmp(current + 6, range + 6, 5);
+    Byte composition;
+    if (!toolbox_utils_read_byte(document + 0x41, &composition))
+        return 0;
+    uint32 script = 0;
+    const uint32 query = 0x1e;
+    if (!composition && !cfp_private(&reference, 0x6b478, &query, 1, &script))
+        return 0;
+    const uint32 select[] = {document, argument, changed, !composition && !(script & 0x08000000)};
+    return textension_companion_virtual(document, 0x2c, select, NELEM(select), NULL) &&
+           textension_companion_result(call, noErr);
+}
+
+static int carbon_textension_cl_TXNShowSelection(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNShowSelection", 0x161c4, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return !call->words[0] || textension_carbon_show_selection(&reference, call->words[0], 1, (Byte)call->words[1]);
+}
+
+static int carbon_textension_cl_TXNUndo(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNUndo", 0x14e60, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return textension_carbon_replay(&reference, call->words[0], true);
+}
+
+static int carbon_textension_cl_TXNRedo(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNRedo", 0x14e90, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return textension_carbon_replay(&reference, call->words[0], false);
+}
+
+static int carbon_textension_cl_TXNGetReferencedData(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNGetReferencedData", 0x1b118, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 object = call->words[0], id = call->words[1], kind = call->words[2], output = call->words[3];
+    uint32 current, status;
+    if (!object || !output || kind >= 3)
+        return textension_companion_result(call, (int32)paramErr);
+    if (!cfp_get(object + 0x13c, &current))
+        return 0;
+    if (current != id)
+        return textension_companion_result(call, (int32)paramErr);
+    if (!kind) {
+        const uint32 args[] = {object, output};
+        return cfp_private(&reference, 0x23724, args, NELEM(args), &status) &&
+               textension_carbon_status(call, &reference, status);
+    }
+    uint32 data_type, stored;
+    if (!cfp_get(object + 0xaa, &data_type))
+        return 0;
+    if (kind == 1) {
+        _Alignas(8) Byte range[12] = {0};
+        if (!cfp_private(&reference, 0x2b138, NULL, 0, &stored) || !stored)
+            return 0;
+        const uint32 select[] = {stored, US_TO_SYN68K(range)}, get[] = {stored, output, data_type};
+        return textension_companion_virtual(stored, 0x2c, select, NELEM(select), NULL) &&
+               textension_companion_virtual(stored, 0x34, get, NELEM(get), &status) &&
+               textension_carbon_status(call, &reference, status);
+    }
+    if (!cfp_get(object + 0x148, &stored))
+        return 0;
+    if (!stored)
+        return textension_companion_result(call, (int32)memFullErr);
+    const uint32 clone[] = {stored, output, data_type};
+    return cfp_private(&reference, 0xc9bc, clone, NELEM(clone), &status) &&
+           textension_carbon_status(call, &reference, status);
+}
+
+static int carbon_textension_cl_TXNNewFontMenuObject(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNNewFontMenuObject", 0x1af00, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 menu = call->words[0], output = call->words[3];
+    if (!output)
+        return textension_companion_result(call, (int32)paramErr);
+    if (!cfp_write(output, 0))
+        return 0;
+    Byte unicode;
+    if (!textension_carbon_unicode_offsets(&reference, &unicode))
+        return 0;
+    const uint32 size = 0x16;
+    uint32 object;
+    if (!cfp_private(&reference, 0x3e1c0, &size, 1, &object))
+        return 0;
+    if (!object)
+        return textension_companion_result(call, (int32)memFullErr);
+
+    const uint16 first = call->words[2];
+    bool ok = cfp_write(object + 2, menu) && toolbox_utils_write_half(object + 6, call->words[1]) &&
+              toolbox_utils_write_half(object + 8, 0) && toolbox_utils_write_half(object + 0xa, first) &&
+              toolbox_utils_write_half(object + 0xc, first) && cfp_clear(object + 0xe, 6) &&
+              textension_carbon_write_byte(object + 0x14, unicode);
+    if (ok && menu) {
+        if (unicode) {
+            uint32 status;
+            ok = cfp_private(&reference, 0x5b028, &object, 1, &status) && !(int16)status;
+        }
+        else {
+            const uint32 append[] = {menu, TICK("FONT")};
+            ok = cfp_private(&reference, 0x6bdf0, append, NELEM(append), NULL);
+        }
+    }
+    if (!ok || !menu || !cfp_write(output, object)) {
+        const bool released = textension_carbon_dispose_font_menus(&reference, object) &&
+                              cfp_private(&reference, 0x3e218, &object, 1, NULL);
+        return released && textension_companion_result(call, (int32)memFullErr);
+    }
+    return textension_carbon_status(call, &reference, 0);
+}
+
+static int carbon_textension_cl_TXNDisposeFontMenuObject(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNDisposeFontMenuObject", 0x1b0b8, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 object = call->words[0];
+    if (!object)
+        return textension_companion_result(call, (int32)paramErr);
+    return textension_carbon_dispose_font_menus(&reference, object) &&
+           cfp_private(&reference, 0x3e218, &object, 1, NULL) && textension_carbon_status(call, &reference, 0);
+}
+
+static int carbon_textension_cl_TXNDoFontMenuSelection(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNDoFontMenuSelection", 0x1b01c, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 object = call->words[0], menu = call->words[1];
+    if (!object || !menu)
+        return textension_companion_result(call, (int32)paramErr);
+    const uint32 select[] = {menu, object, (int32)(int16)call->words[2], (int32)(int16)call->words[3]};
+    uint32 document, status;
+    if (!cfp_private(&reference, 0x5b77c, select, NELEM(select), &status) ||
+        !textension_companion_document(object, &document) || (!status && !cfp_get(document + 0x42, &status)) ||
+        !cfp_write(document + 0x42, 0))
+        return 0;
+    return textension_carbon_status(call, &reference, status);
+}
+
+static int carbon_textension_cl_TXNGrowWindow(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNGrowWindow", 0x14698, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 object = call->words[0], event = call->words[1];
+    if (!object || !event)
+        return 1;
+    uint32 window, point, dimensions;
+    const Rect limits = {CW(64), CW(64), CW(32000), CW(32000)};
+    if (!cfp_get(object + 0xa, &window) || !cfp_get(event + 0xa, &point))
+        return 0;
+    const uint32 grow[] = {window, point, US_TO_SYN68K(&limits)};
+    if (!cfp_private(&reference, 0x6bb98, grow, NELEM(grow), &dimensions))
+        return 0;
+    if (!dimensions)
+        return 1;
+    const uint32 redraw[] = {object, 0, 1};
+    const uint32 resize[] = {window, (int32)(int16)dimensions, (int32)(int16)(dimensions >> 16), 1};
+    return cfp_private(&reference, 0x20cf8, redraw, NELEM(redraw), NULL) &&
+           cfp_private(&reference, 0x6bbb0, resize, NELEM(resize), NULL) &&
+           cfp_private(&reference, 0x20cf8, redraw, NELEM(redraw), NULL) &&
+           cfp_private(&reference, 0x1c8e8, &object, 1, NULL);
+}
+
+static int carbon_textension_cl_TXNZoomWindow(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNZoomWindow", 0x146cc, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 object = call->words[0];
+    if (!object)
+        return 1;
+    uint32 window;
+    Byte redraw;
+    if (!cfp_get(object + 0xa, &window) || !toolbox_utils_read_byte(window + 0x6e, &redraw))
+        return 0;
+    const uint32 rect = window + 0x10;
+    const uint32 zoom[] = {window, (int32)(int16)call->words[1], 1};
+    return (!redraw || cfp_private(&reference, 0x6bbc8, &rect, 1, NULL)) &&
+           cfp_private(&reference, 0x6bbe0, zoom, NELEM(zoom), NULL) &&
+           cfp_private(&reference, 0x1c8e8, &object, 1, NULL);
+}
+
+static int carbon_textension_cl_TXNUpdate(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNUpdate", 0x149fc, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 object = call->words[0];
+    if (!object)
+        return 1;
+    uint32 window, document, view;
+    Byte use_updates;
+    if (!cfp_get(object + 0xa, &window) || !window || !textension_companion_document(object, &document) ||
+        !cfp_get(document + 0x20, &view) || !toolbox_utils_read_byte(object + 6, &use_updates))
+        return 0;
+    _Alignas(8) Rect rect;
+    const uint32 view_bounds[] = {view, US_TO_SYN68K(&rect)};
+    const uint32 draw[] = {document, window + 0x10, 4};
+    if (!cfp_move(view_bounds[1], window + 0x10, sizeof(rect)) || !cfp_private(&reference, 0x6b4f0, &window, 1, NULL) ||
+        (use_updates && !cfp_private(&reference, 0x6bb38, &window, 1, NULL)))
+        return 0;
+    const bool drawn = cfp_private(&reference, 0x25908, view_bounds, NELEM(view_bounds), NULL) &&
+                       textension_companion_virtual(document, 0x1c, draw, NELEM(draw), NULL) &&
+                       cfp_private(&reference, 0x20924, &object, 1, NULL) &&
+                       cfp_private(&reference, 0x6bb50, &window, 1, NULL) &&
+                       textension_carbon_draw_scrollbar(&reference, object, 7, 0x20) &&
+                       textension_carbon_draw_scrollbar(&reference, object, 8, 0x40);
+    return (!use_updates || cfp_private(&reference, 0x6bb80, &window, 1, NULL)) && drawn;
+}
+
+static int carbon_textension_cl_TXNDeleteObject(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNDeleteObject", 0x141d8, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 object = call->words[0];
+    if (!object)
+        return 1;
+
+    const uint32 auxiliary = object + 0xe8, drag_state = object + 0xbc, toc = textension_companion_toc(&reference);
+    uint32 document;
+    if (!cfp_get(object + 2, &document) || !cfp_private(&reference, 0x4d460, &auxiliary, 1, NULL))
+        return 0;
+    if (document && (!textension_companion_virtual(document, 0, &document, 1, NULL) ||
+                     !cfp_private(&reference, 0x3e218, &document, 1, NULL) || !cfp_write(object + 2, 0)))
+        return 0;
+    if (!cfp_private(&reference, 0x33e6c, &drag_state, 1, NULL))
+        return 0;
+
+    uint32 record;
+    if (!cfp_get(object + 0x130, &record))
+        return 0;
+    if (record) {
+        uint32 next;
+        for (unsigned count = 0;; ++count) {
+            if (count == 0x10000 || !cfp_get(record + 0x10, &next))
+                return 0;
+            if (!next)
+                break;
+            record = next;
+        }
+        for (unsigned count = 0; record; ++count) {
+            if (count == 0x10000 || !cfp_get(record + 0x14, &next) || !cfp_write(object + 0x130, next) ||
+                !textension_companion_virtual(record, 0, &record, 1, NULL) ||
+                !cfp_private(&reference, 0x3e218, &record, 1, NULL))
+                return 0;
+            record = next;
+        }
+    }
+    if (!textension_carbon_write_byte(object + 0x9d, 0) || !cfp_clear(object + 0xf6, 28))
+        return 0;
+
+    const unsigned control_fields[] = {0x24, 0x44};
+    for (unsigned index = 0; index < NELEM(control_fields); ++index) {
+        Byte present;
+        uint32 control;
+        if (!toolbox_utils_read_byte(object + 7 + index, &present))
+            return 0;
+        if (!present)
+            continue;
+        uint16 controls;
+        if (!cfp_get(object + control_fields[index], &control) ||
+            !cfp_private(&reference, 0x6b928, &control, 1, NULL) || !toolbox_utils_read_half(toc + 0x411c, &controls))
+            return 0;
+        if (!controls) {
+            uint32 window_slot, window;
+            if (!cfp_get(toc - 0x2a8, &window_slot) || !cfp_get(window_slot, &window) ||
+                (window && !cfp_private(&reference, 0x6b940, &window, 1, NULL)) || !cfp_write(window_slot, 0))
+                return 0;
+        }
+    }
+    uint32 timer;
+    return cfp_get(object + 0x154, &timer) &&
+           (!timer || (cfp_private(&reference, 0x6b958, &timer, 1, NULL) && cfp_write(object + 0x154, 0))) &&
+           cfp_private(&reference, 0x3e218, &object, 1, NULL);
+}
+
+static int textension_carbon_clipboard(const ROMlib_carbon_reference* reference, uint32* clipboard)
+{
+    uint32 slot;
+    if (!cfp_get(textension_companion_toc(reference) - 0x2d0, &slot) || !cfp_get(slot, clipboard))
+        return 0;
+    if (*clipboard)
+        return 1;
+    const uint32 size = 0x2c;
+    if (!cfp_private(reference, 0x3e1c0, &size, 1, clipboard))
+        return 0;
+    if (!*clipboard)
+        return 1;
+    if (!cfp_private(reference, 0xcb64, clipboard, 1, NULL)) {
+        cfp_private(reference, 0x3e218, clipboard, 1, NULL);
+        return 0;
+    }
+    const uint32 args[] = {*clipboard, 0, 1};
+    if (!cfp_write(slot, *clipboard) || !cfp_private(reference, 0xcb74, args, NELEM(args), NULL)) {
+        cfp_write(slot, 0);
+        cfp_private(reference, 0x3e218, clipboard, 1, NULL);
+        return 0;
+    }
+    return cfp_get(slot, clipboard);
+}
+
+static int textension_carbon_convert_scrap(const ROMlib_carbon_reference* reference, ROMlib_carbon_ppc_frame* call,
+                                           bool publish)
+{
+    uint32 clipboard, status;
+    _Alignas(8) Byte range[12] = {0};
+    if (!textension_carbon_clipboard(reference, &clipboard))
+        return 0;
+    if (!clipboard)
+        return textension_companion_result(call, (int32)memFullErr);
+    const uint32 args[] = {clipboard, US_TO_SYN68K(range)};
+    return textension_companion_virtual(clipboard, publish ? 0x1c : 0x2c, args, NELEM(args), &status) &&
+           textension_carbon_status(call, reference, status);
+}
+
+static int textension_carbon_edit(const ROMlib_carbon_reference* reference, ROMlib_carbon_ppc_frame* call,
+                                  unsigned operation)
+{
+    const uint32 object = call->words[0];
+    if (!object)
+        return textension_companion_result(call, (int32)paramErr);
+    if (operation == 4) {
+        const uint32 intercept[] = {object, operation, 0, 0, 0, 0, UINT32_MAX, UINT32_MAX};
+        uint32 handled;
+        if (!cfp_private(reference, 0x1d738, intercept, NELEM(intercept), &handled))
+            return 0;
+        if (handled)
+            return textension_carbon_status(call, reference, 0);
+    }
+
+    uint32 document;
+    Byte read_only, locked;
+    if (!textension_companion_document(object, &document) || !toolbox_utils_read_byte(object + 0xa0, &read_only) ||
+        !toolbox_utils_read_byte(document + 0x3d, &locked))
+        return 0;
+    if (read_only || locked)
+        return textension_carbon_status(call, reference, 0);
+
+    const uint32 allocation = 0x5e;
+    uint32 transaction;
+    if (!cfp_private(reference, 0x3e1c0, &allocation, 1, &transaction))
+        return 0;
+    if (!transaction)
+        return textension_companion_result(call, (int32)memFullErr);
+    if (!cfp_private(reference, 0x4c460, &transaction, 1, NULL)) {
+        cfp_private(reference, 0x3e218, &transaction, 1, NULL);
+        return 0;
+    }
+
+    const uint32 attach[] = {object, transaction};
+    Byte retry = 0;
+    const uint32 apply[] = {transaction, document, operation, US_TO_SYN68K(&retry), 0};
+    uint32 status;
+    if (!cfp_private(reference, 0x1da54, attach, NELEM(attach), NULL) ||
+        !cfp_private(reference, 0x4c4b8, apply, NELEM(apply), &status))
+        return 0;
+    if (!status && retry &&
+        (!cfp_private(reference, 0x1dce0, attach, NELEM(attach), NULL) ||
+         !cfp_private(reference, 0x4c4b8, apply, NELEM(apply), &status)))
+        return 0;
+    if (status || retry) {
+        if (!cfp_private(reference, 0x1ddbc, &object, 1, NULL))
+            return 0;
+        return textension_carbon_status(call, reference, status ? status : (uint32)(int32)memFullErr);
+    }
+    if (operation == 4)
+        return textension_carbon_status(call, reference, 0);
+    if (!cfp_private(reference, 0x1df50, &object, 1, &status))
+        return 0;
+    if (!status) {
+        uint32 head;
+        if (!cfp_get(object + 0x130, &head))
+            return 0;
+        if (head) {
+            Byte active;
+            if (!toolbox_utils_read_byte(head + 0xc, &active))
+                return 0;
+            if (!active) {
+                uint32 previous;
+                uint16 count;
+                if (!cfp_get(head + 0x10, &previous) || !toolbox_utils_read_half(object + 0xa8, &count) ||
+                    !cfp_write(object + 0x130, previous) || (previous && !cfp_write(previous + 0x14, 0)) ||
+                    !textension_companion_virtual(head, 0, &head, 1, NULL) ||
+                    !cfp_private(reference, 0x3e218, &head, 1, NULL) ||
+                    !toolbox_utils_write_half(object + 0xa8, count - 1))
+                    return 0;
+            }
+        }
+    }
+    return textension_carbon_status(call, reference, status);
+}
+
+static int textension_carbon_element_range(const ROMlib_carbon_reference* reference, uint32 document, uint32 kind,
+                                           uint32 position, uint32* begin, uint32* end, bool* valid)
+{
+    _Alignas(8) Byte range[12] = {0}, at[8] = {0};
+    const uint32 range_address = US_TO_SYN68K(range);
+    *valid = true;
+    if (kind == TICK("tsty")) {
+        uint32 found, length;
+        const uint32 find[] = {document, position, range_address};
+        if (!cfp_private(reference, 0x24614, find, NELEM(find), &found) || !cfp_get(range_address, &length))
+            return 0;
+        *begin = position;
+        *end = position + length;
+        *valid = found && length && *end > *begin;
+        return 1;
+    }
+    if (kind == TICK("cpar")) {
+        const uint32 find[] = {document, position, range_address};
+        if (!cfp_private(reference, 0x2be64, find, NELEM(find), NULL))
+            return 0;
+    }
+    else {
+        if (!cfp_write(US_TO_SYN68K(at), position))
+            return 0;
+        const uint32 find[] = {document, position, 0, range_address};
+        const int found = kind == TICK("cwor") ? textension_companion_virtual(document, 0x10, find, NELEM(find), NULL)
+                                               : cfp_private(reference, 0x2bdbc, find, NELEM(find), NULL);
+        if (!found)
+            return 0;
+    }
+    if (!cfp_get(range_address, begin) || !cfp_get(range_address + 6, end))
+        return 0;
+    *valid = *end > *begin;
+    return 1;
+}
+
+static int textension_carbon_elements(const ROMlib_carbon_reference* reference, ROMlib_carbon_ppc_frame* call,
+                                      bool find)
+{
+    const uint32 object = call->words[0], kind = call->words[3];
+    const uint32 output = call->words[find ? 5 : 4], end_output = find ? call->words[6] : 0;
+    const uint32 index = find ? call->words[4] : 0;
+    uint32 begin = call->words[1], end = call->words[2], document, size;
+    if (!object || !output || (find && (!end_output || (int32)index < 0)) || end < begin)
+        return textension_companion_result(call, (int32)paramErr);
+    if (!textension_companion_document(object, &document) || !textension_carbon_data_size(document, &size))
+        return 0;
+    if (!size)
+        return cfp_write(output, 0) && (!find || cfp_write(end_output, 0)) && textension_companion_result(call, noErr);
+    if (begin == UINT32_MAX || end == UINT32_MAX) {
+        uint32 editor, selected[2];
+        if (!textension_carbon_selection(object, &editor, selected))
+            return 0;
+        begin = selected[0];
+        end = selected[1];
+    }
+    if (!find && (end > size || end == 0x7fffffff))
+        end = size;
+    if (end == begin)
+        return cfp_write(output, 0) && (!find || cfp_write(end_output, 0)) && textension_companion_result(call, noErr);
+    if (kind == TICK("cha ")) {
+        if (find)
+            return cfp_write(output, begin + index) && cfp_write(end_output, begin + index + 1) &&
+                   textension_companion_result(call, noErr);
+        return cfp_write(output, end - begin) && textension_companion_result(call, noErr);
+    }
+    if (!find && kind == TICK("clin")) {
+        uint32 layout, count;
+        if (!cfp_get(document + 0x28, &layout))
+            return 0;
+        const uint32 args[] = {layout, begin, end};
+        return cfp_private(reference, 0x4061c, args, NELEM(args), &count) && cfp_write(output, count) &&
+               textension_companion_result(call, noErr);
+    }
+    const bool supported = kind == TICK("cpar") || kind == TICK("tsty") || kind == TICK("cwor") || kind == TICK("clin");
+    if (!supported)
+        return (!find || (cfp_write(output, 0) && cfp_write(end_output, 0))) &&
+               textension_companion_result(call, noErr);
+
+    uint32 matches = 0, first = 0, last = 0;
+    for (uint32 position = begin; find ? matches <= index : position < end;) {
+        bool valid;
+        if (!textension_carbon_element_range(reference, document, kind, position, &first, &last, &valid))
+            return 0;
+        ++matches;
+        if (!valid || last - first > UINT32_MAX - position)
+            break;
+        position += last - first;
+        if (!find && kind == TICK("cpar") && last >= end)
+            break;
+    }
+    return cfp_write(output, find ? first : matches) && (!find || cfp_write(end_output, last)) &&
+           textension_companion_result(call, noErr);
+}
+
+static int carbon_textension_cl_TXNCopy(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNCopy", 0x14f18, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 object = call->words[0];
+    if (!object)
+        return textension_companion_result(call, (int32)paramErr);
+    uint32 document, view, prohibited, editor, selection[2], clipboard;
+    if (!textension_companion_document(object, &document) || !cfp_get(document + 0x20, &view) ||
+        !cfp_private(&reference, 0x7190, &view, 1, &prohibited))
+        return 0;
+    if (prohibited)
+        return textension_companion_result(call, (int32)-22014);
+    if (!textension_carbon_selection(object, &editor, selection) ||
+        !textension_carbon_clipboard(&reference, &clipboard))
+        return 0;
+    if (selection[0] == selection[1])
+        return textension_carbon_status(call, &reference, 0);
+    if (!clipboard)
+        return textension_companion_result(call, (int32)memFullErr);
+
+    uint32 formatting, styles, data, status;
+    if (!cfp_get(document + 0x10, &formatting) || !cfp_get(document + 0x30, &styles) ||
+        !cfp_get(document + 0xc, &data) || !cfp_private(&reference, 0x9d34, &clipboard, 1, NULL) ||
+        !textension_carbon_write_byte(clipboard + 0x15, 1))
+        return 0;
+    const uint32 copy[] = {clipboard, selection[0], selection[1] - selection[0], formatting, styles, data, 7};
+    return textension_companion_virtual(clipboard, 4, copy, NELEM(copy), &status) &&
+           textension_carbon_status(call, &reference, status);
+}
+
+static int carbon_textension_cl_TXNCut(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNCut", 0x14ec0, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return textension_carbon_edit(&reference, call, 2);
+}
+
+static int carbon_textension_cl_TXNPaste(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNPaste", 0x14f64, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return textension_carbon_edit(&reference, call, 4);
+}
+
+static int carbon_textension_cl_TXNClear(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNClear", 0x14fbc, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return textension_carbon_edit(&reference, call, 8);
+}
+
+static int carbon_textension_cl_TXNIsScrapPastable(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNIsScrapPastable", 0x15ef8, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    uint32 clipboard;
+    if (!textension_carbon_clipboard(&reference, &clipboard))
+        return 0;
+    return clipboard ? cfp_private(&reference, 0x2e858, &clipboard, 1, &call->words[0])
+                     : textension_companion_result(call, 0);
+}
+
+static int carbon_textension_cl_TXNConvertToPublicScrap(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNConvertToPublicScrap", 0x15f1c, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return textension_carbon_convert_scrap(&reference, call, true);
+}
+
+static int carbon_textension_cl_TXNConvertFromPublicScrap(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNConvertFromPublicScrap", 0x15f68, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return textension_carbon_convert_scrap(&reference, call, false);
+}
+
+static int carbon_textension_cl_TXNCountElements(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNCountElements", 0x1b1e4, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return textension_carbon_elements(&reference, call, false);
+}
+
+static int carbon_textension_cl_TXNFindElementByIndex(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNFindElementByIndex", 0x4f6ac, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return textension_carbon_elements(&reference, call, true);
+}
+
+static int carbon_textension_cl_TXNSave(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNSave", 0x14b64, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 object = call->words[0], format = call->words[2], file = call->words[4];
+    if (!object)
+        return textension_companion_result(call, (int32)paramErr);
+    if (!cfp_write(object + 0xaa, call->words[3]) ||
+        ((format == TICK("styl") || format == TICK("MPSR")) && !cfp_write(object + 0xae, format)) ||
+        (file && !cfp_move(object + 0x56, file, 0x46)))
+        return 0;
+    uint32 status;
+    const uint32 save[] = {object, call->words[1], (int32)(int16)call->words[5], (int32)(int16)call->words[6]};
+    return cfp_private(&reference, 0x2194c, save, NELEM(save), &status) &&
+           textension_carbon_status(call, &reference, status == UINT32_MAX ? (uint32)(int32)-22004 : status);
+}
+
+static int carbon_textension_cl_TXNRevert(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNRevert", 0x14c1c, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 object = call->words[0];
+    if (!object)
+        return textension_companion_result(call, (int32)paramErr);
+    Byte read_only;
+    if (!toolbox_utils_read_byte(object + 0xa0, &read_only))
+        return 0;
+    if (read_only)
+        return textension_companion_result(call, (int32)-5250);
+    uint32 status;
+    if (!cfp_private(&reference, 0x219f4, &object, 1, &status))
+        return 0;
+    return status ? textension_companion_result(call, status)
+                  : textension_carbon_force_update(&reference, object) &&
+                        textension_carbon_show_selection(&reference, object, 1, 1) &&
+                        textension_carbon_status(call, &reference, 0);
+}
+
+static int textension_carbon_begin_print_dialog(const ROMlib_carbon_reference* reference, ROMlib_carbon_ppc_frame* call,
+                                                bool print)
+{
+    const uint32 object = call->words[0];
+    if (!object)
+        return textension_companion_result(call, (int32)paramErr);
+
+    const uint32 current[] = {object, 0}, prepare[] = {object, 0, 0};
+    uint32 status;
+    if (!cfp_private(reference, 0x6b220, current, NELEM(current), NULL) ||
+        !cfp_private(reference, 0x6b370, prepare, NELEM(prepare), NULL))
+        return 0;
+    if (!print) {
+        const uint32 settings = object + 0xe8;
+        if (!cfp_private(reference, 0x4d650, &settings, 1, &status))
+            return 0;
+        const uint32 apply[] = {object, 1, UINT32_MAX};
+        return (status || cfp_private(reference, 0x1cf4c, apply, NELEM(apply), NULL)) &&
+               textension_carbon_status(call, reference, status);
+    }
+
+    uint32 document, editor;
+    if (!textension_companion_document(object, &document) || !cfp_get(document + 0x24, &editor) ||
+        !textension_carbon_write_byte(editor + 0x1c, UINT8_MAX))
+        return 0;
+    const uint32 print_state[] = {object + 0xe8, document, editor, UINT32_MAX};
+    const bool printed = cfp_private(reference, 0x4dda0, print_state, NELEM(print_state), &status);
+    const bool restored = textension_companion_document(object, &document) && cfp_get(document + 0x24, &editor) &&
+                          textension_carbon_write_byte(editor + 0x1c, 1);
+    return printed && restored && textension_carbon_status(call, reference, status);
+}
+
+static int textension_carbon_print_port(uint32 object, uint32* document, uint32* port)
+{
+    uint32 view;
+    return textension_companion_document(object, document) && cfp_get(*document + 0x20, &view) &&
+           cfp_get(view + 0xa, port) && *port;
+}
+
+static int textension_carbon_restore_print_width(uint32 document, uint32 port, uint16 width)
+{
+    _Alignas(8) uint32 size[2] = {0};
+    const uint32 get[] = {port, US_TO_SYN68K(size), 1, 0};
+    const uint32 set[] = {port, US_TO_SYN68K(size), 0, 0};
+    const uint32 layout[] = {document, 1, UINT32_MAX, UINT32_MAX};
+    if (!textension_companion_virtual(port, 0xc, get, NELEM(get), NULL))
+        return 0;
+    size[1] = CL((int32)(int16)width);
+    return textension_companion_virtual(port, 0x10, set, NELEM(set), NULL) &&
+           textension_companion_virtual(document, 0x24, layout, NELEM(layout), NULL);
+}
+
+static int carbon_textension_cl_TXNPageSetup(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNPageSetup", 0x14cc0, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return textension_carbon_begin_print_dialog(&reference, call, false);
+}
+
+static int carbon_textension_cl_TXNPrint(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNPrint", 0x14d38, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return textension_carbon_begin_print_dialog(&reference, call, true);
+}
+
+static int carbon_textension_cl_TXNBeginPrinting(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNBeginPrinting", 0x1b990, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 object = call->words[0], output = call->words[1], width = call->words[2];
+    const uint32 busy = textension_companion_toc(&reference) + 0x55e0;
+    uint32 document, port;
+    if (!object || !output)
+        return textension_companion_result(call, (int32)paramErr);
+    if (!textension_carbon_print_port(object, &document, &port) || !cfp_clear(output, 0x1e))
+        return 0;
+    _Alignas(8) uint32 dimensions[2] = {0};
+    const uint32 get[] = {port, US_TO_SYN68K(dimensions), 1, 0};
+    if (!textension_carbon_write_byte(busy, 1) || !textension_companion_virtual(port, 0xc, get, NELEM(get), NULL)) {
+        textension_carbon_write_byte(busy, 0);
+        return 0;
+    }
+    const uint32 original_width = CL(dimensions[1]);
+    const bool resized = width != original_width;
+    bool ok = true;
+    uint32 status = 0, pages = 0;
+    if (resized) {
+        dimensions[1] = CL(width);
+        const uint32 set[] = {port, US_TO_SYN68K(dimensions), 0, 0};
+        const uint32 layout[] = {document, 1, UINT32_MAX, UINT32_MAX};
+        ok = toolbox_utils_write_half(output + 0x1c, original_width) &&
+             textension_companion_virtual(port, 0x10, set, NELEM(set), NULL) &&
+             textension_companion_virtual(document, 0x24, layout, NELEM(layout), &status);
+    }
+    if (ok && !status) {
+        const uint32 paginate[] = {object, (int32)(int16)call->words[3], (int32)(int16)call->words[4],
+                                   (int32)(int16)call->words[5]};
+        ok = cfp_private(&reference, 0x1b814, paginate, NELEM(paginate), &pages);
+        if (ok && !pages)
+            status = (uint32)(int32)memFullErr;
+    }
+    if (ok && !status) {
+        const uint32 save_bounds[] = {port, output + 0x14, 1};
+        _Alignas(8) Rect empty = {0};
+        const uint32 reset[] = {port, US_TO_SYN68K(&empty), 0};
+        ok = cfp_write(output, pages) && cfp_move(output + 4, port + 0x20, 4) && cfp_move(output + 8, port + 0x1c, 4) &&
+             cfp_move(output + 0xc, port + 0x28, 4) && cfp_move(output + 0x10, port + 0x24, 4) &&
+             textension_companion_virtual(port, 0x1c, save_bounds, NELEM(save_bounds), NULL) &&
+             textension_companion_virtual(port, 0x18, reset, NELEM(reset), NULL) && cfp_write(port + 0x28, 0) &&
+             cfp_write(port + 0x24, 0);
+        if (ok)
+            return textension_companion_result(call, noErr);
+    }
+    if (pages) {
+        textension_companion_virtual(pages, 0, &pages, 1, NULL);
+        cfp_private(&reference, 0x3e218, &pages, 1, NULL);
+        cfp_write(output, 0);
+    }
+    if (resized)
+        textension_carbon_restore_print_width(document, port, original_width);
+    textension_carbon_write_byte(busy, 0);
+    return ok && textension_companion_result(call, status);
+}
+
+static int carbon_textension_cl_TXNEndPrinting(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNEndPrinting", 0x1bb48, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 object = call->words[0], printing = call->words[1];
+    if (!object || !printing)
+        return 1;
+    uint32 document, port, printing_flag, pages;
+    uint16 width;
+    if (!textension_carbon_print_port(object, &document, &port) ||
+        !cfp_get(textension_companion_toc(&reference) - 0x2f0, &printing_flag) ||
+        !textension_carbon_write_byte(printing_flag, 0) || !toolbox_utils_read_half(printing + 0x1c, &width) ||
+        !cfp_get(printing, &pages))
+        return 0;
+    const bool restored_width = !width || textension_carbon_restore_print_width(document, port, width);
+    if (!pages)
+        return restored_width;
+    const uint32 restore[] = {port, printing + 0x14, 0};
+    const bool released =
+        textension_companion_virtual(pages, 0, &pages, 1, NULL) && cfp_private(&reference, 0x3e218, &pages, 1, NULL);
+    if (released)
+        cfp_write(printing, 0);
+    const bool restored_position = cfp_move(port + 0x28, printing + 0xc, 4) &&
+                                   cfp_move(port + 0x24, printing + 0x10, 4) &&
+                                   cfp_move(port + 0x20, printing + 4, 4) && cfp_move(port + 0x1c, printing + 8, 4);
+    return textension_companion_virtual(port, 0x18, restore, NELEM(restore), NULL) && restored_position &&
+           restored_width && released;
+}
+
+static int carbon_textension_cl_TXNPrintPage(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNPrintPage", 0x4f954, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 object = call->words[0], session = call->words[1], index = call->words[2];
+    uint32 document, port, pages, count;
+    if (!textension_carbon_print_port(object, &document, &port) || !cfp_get(session, &pages) ||
+        !cfp_get(pages + 6, &count) || index >= count)
+        return 0;
+    _Alignas(8) Byte page[8] = {0};
+    const uint32 lookup[] = {pages, index, US_TO_SYN68K(page), 1};
+    uint32 origin;
+    uint16 height;
+    if (!cfp_private(&reference, 0x37e0c, lookup, NELEM(lookup), NULL) || !cfp_get(lookup[2], &origin) ||
+        !toolbox_utils_read_half(lookup[2] + 4, &height) || !cfp_write(port + 0x20, 0) ||
+        !cfp_write(port + 0x1c, origin))
+        return 0;
+    const Rect rect = {0, 0, CW(height), CW((uint16)call->words[3])};
+    const uint32 render[] = {document, US_TO_SYN68K(&rect), 0x10};
+    return textension_companion_virtual(document, 0x1c, render, NELEM(render), NULL);
+}
+
+static int carbon_textension_cl_TXNPrepareFontMenu(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNPrepareFontMenu", 0x1afd4, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 object = call->words[0], menu_object = call->words[1];
+    if (!menu_object)
+        return textension_companion_result(call, (int32)paramErr);
+    uint32 menu;
+    if (!cfp_get(menu_object + 2, &menu))
+        return 0;
+    const uint32 toggle[] = {menu, 0};
+    if (!object)
+        return cfp_private(&reference, 0x6be50, toggle, NELEM(toggle), NULL) &&
+               textension_carbon_status(call, &reference, 0);
+    Byte unicode;
+    if (!cfp_private(&reference, 0x6be68, toggle, NELEM(toggle), NULL) ||
+        !toolbox_utils_read_byte(menu_object + 0x14, &unicode))
+        return 0;
+
+    _Alignas(8) Str255 name = {0};
+    _Alignas(8) uint32 attributes[] = {CL(unicode ? 0x105 : TICK("fntn")),
+                                       CL(unicode ? 4 : sizeof(name)),
+                                       unicode ? 0 : CL(US_TO_SYN68K(name)),
+                                       CL(TICK("atva")),
+                                       CL(2),
+                                       0};
+    uint32 uniform = 0, status;
+    const uint32 query[] = {object, US_TO_SYN68K(&uniform), unicode ? 2 : 1, US_TO_SYN68K(attributes)};
+    if (!cfp_private(&reference, 0x6b310, query, NELEM(query), &status))
+        return 0;
+    if (status || !uniform)
+        return cfp_private(&reference, 0x5b92c, &menu_object, 1, NULL) && textension_carbon_status(call, &reference, 0);
+
+    uint16 id;
+    if (!toolbox_utils_read_half(menu_object + 6, &id))
+        return 0;
+    uint16 selection[] = {CW(id), 0};
+    const uint32 locate[] = {
+        menu_object, menu, query[2], query[3], US_TO_SYN68K(selection), US_TO_SYN68K(selection + 1)};
+    if (!cfp_private(&reference, 0x5b9d4, locate, NELEM(locate), NULL))
+        return 0;
+    const uint32 select[] = {menu_object, (int32)(int16)CW(selection[0]), (int32)(int16)CW(selection[1])};
+    return cfp_private(&reference, 0x5b654, select, NELEM(select), NULL) &&
+           textension_carbon_status(call, &reference, 0);
+}
+
+static int carbon_textension_cl_TXNAttachObjectToWindow(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNAttachObjectToWindow", 0x1410c, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 object = call->words[0], window = call->words[1];
+    if (!object)
+        return textension_companion_result(call, (int32)paramErr);
+    uint32 status = 0;
+    if (window) {
+        uint32 previous = 0;
+        const uint32 save = US_TO_SYN68K(&previous);
+        const uint32 attach[] = {object, window, (Byte)call->words[2]};
+        if (!cfp_private(&reference, 0x6b4d8, &save, 1, NULL))
+            return 0;
+        const bool attached = cfp_private(&reference, 0x1cbec, attach, NELEM(attach), &status);
+        previous = CL(previous);
+        if (!cfp_private(&reference, 0x6b4f0, &previous, 1, NULL) || !attached)
+            return 0;
+    }
+    else {
+        uint32 document, view;
+        if (!textension_companion_document(object, &document) || !cfp_get(document + 0x20, &view) ||
+            !textension_carbon_write_byte(object + 6, 0) || !cfp_write(object + 0xa, 0) ||
+            !textension_carbon_write_byte(view + 0x3f, 0))
+            return 0;
+    }
+    if (status)
+        return textension_companion_result(call, status);
+    uint32 saved;
+    return cfp_get(textension_companion_toc(&reference) - 0x374, &saved) && cfp_get(saved, &call->words[0]);
+}
+
+static int carbon_textension_cl_TXNResizeFrame(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNResizeFrame", 0x164a0, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 object = call->words[0];
+    if (!object)
+        return 1;
+    uint32 document, view, port;
+    if (!textension_carbon_print_port(object, &document, &port) || !cfp_get(document + 0x20, &view))
+        return 0;
+    _Alignas(8) Rect bounds;
+    _Alignas(8) Byte changes[16] = {0}, extra[16] = {0};
+    const uint32 inspect[] = {view, US_TO_SYN68K(&bounds)};
+    const uint32 update_view[] = {object, inspect[1]};
+    const uint32 changes_address = US_TO_SYN68K(changes);
+    if (!cfp_private(&reference, 0x38d6c, &changes_address, 1, NULL) ||
+        !cfp_private(&reference, 0x254d8, inspect, NELEM(inspect), NULL))
+        return 0;
+    bounds.right = CW(CW(bounds.left) + (int16)call->words[1]);
+    bounds.bottom = CW(CW(bounds.top) + (int16)call->words[2]);
+    if (!cfp_private(&reference, 0x2066c, update_view, NELEM(update_view), NULL))
+        return 0;
+    Byte horizontal, grow_box;
+    if (!toolbox_utils_read_byte(object + 7, &horizontal) || !toolbox_utils_read_byte(object + 0x9f, &grow_box))
+        return 0;
+    if (horizontal || grow_box)
+        bounds.right = CW(CW(bounds.right) - 15);
+    const uint32 transform[] = {port, US_TO_SYN68K(extra), changes_address, call->words[3],
+                                (int32)(int16)CW(bounds.right) - (int32)(int16)CW(bounds.left)};
+    const uint32 apply[] = {document, changes_address};
+    uint32 modified;
+    if (!textension_companion_virtual(port, 0x10, transform, NELEM(transform), NULL) ||
+        !textension_companion_virtual(document, 0x18, apply, NELEM(apply), &modified))
+        return 0;
+    if ((modified & 0x28) && !textension_carbon_force_update(&reference, object))
+        return 0;
+    if (!(modified & 0x10))
+        return 1;
+    uint32 window;
+    Byte vertical;
+    if (!cfp_get(object + 0xa, &window) || !toolbox_utils_read_byte(object + 8, &vertical))
+        return 0;
+    if (!(window && horizontal) && !vertical)
+        return 1;
+    const uint32 first[] = {object, 1, 1}, second[] = {object, 0, 1};
+    return cfp_private(&reference, 0x1c0e4, &object, 1, NULL) &&
+           cfp_private(&reference, 0x1c410, first, NELEM(first), NULL) &&
+           cfp_private(&reference, 0x1c410, second, NELEM(second), NULL);
+}
+
+static int carbon_textension_cl_TXNPointToOffset(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNPointToOffset", 0x1ada0, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+
+    uint32 document, view;
+    const uint32 output = call->words[2];
+    if (!output || !textension_companion_document(call->words[0], &document))
+        return textension_companion_result(call, (int32)paramErr);
+    _Alignas(8) uint32 selection[4] = {0};
+    Byte flags[2] = {0};
+    if (!cfp_get(document + 0x20, &view))
+        return 0;
+    const uint32 arguments[] = {view, call->words[1], US_TO_SYN68K(selection), US_TO_SYN68K(&flags[0]),
+                                US_TO_SYN68K(&flags[1])};
+    if (!cfp_private(&reference, 0x27d80, arguments, NELEM(arguments), NULL) || !cfp_write(output, CL(selection[0])))
+        return 0;
+    const int32 status = flags[0] ? -0x5602 : (flags[1] ? -0x5601 : 0);
+    return textension_companion_result(call, status);
+}
+
+static int carbon_textension_cl_TXNOffsetToPoint(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNOffsetToPoint", 0x1ae5c, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+
+    uint32 document, size, view;
+    const uint32 offset = call->words[1], output = call->words[2];
+    if (!output || !textension_companion_document(call->words[0], &document) ||
+        !textension_carbon_data_size(document, &size) || offset > size)
+        return textension_companion_result(call, (int32)paramErr);
+    _Alignas(8) uint32 point = 0;
+    if (!cfp_get(document + 0x20, &view))
+        return 0;
+    const uint32 arguments[] = {US_TO_SYN68K(&point), view, offset, 0, 0};
+    return cfp_private(&reference, 0x27fdc, arguments, NELEM(arguments), NULL) && cfp_write(output, CL(point)) &&
+           textension_companion_result(call, 0);
+}
+
+static int carbon_textension_cl_TXNDraw(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNDraw", 0x14a54, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 object = call->words[0], port = call->words[1];
+    if (!object)
+        return 1;
+    uint32 window, document;
+    if (!cfp_get(object + 0xa, &window))
+        return 0;
+    if (!window)
+        return 1;
+    if (!textension_companion_document(object, &document))
+        return 0;
+
+    _Alignas(8) Rect bounds = {0};
+    const uint32 clip[] = {object, US_TO_SYN68K(&bounds)};
+    const uint32 draw[] = {document, clip[1], port ? 0x10 : 4};
+    if (port) {
+        _Alignas(8) uint32 saved_port = 0;
+        const uint32 save = US_TO_SYN68K(&saved_port);
+        const uint32 world[] = {port, 0};
+        if (!cfp_private(&reference, 0x1be1c, clip, NELEM(clip), NULL) ||
+            !cfp_private(&reference, 0x6b4d8, &save, 1, NULL))
+            return 0;
+        const bool drawn = cfp_private(&reference, 0x6b640, world, NELEM(world), NULL) &&
+                           textension_companion_virtual(document, 0x1c, draw, NELEM(draw), NULL);
+        saved_port = CL(saved_port);
+        return cfp_private(&reference, 0x6b4f0, &saved_port, 1, NULL) && drawn;
+    }
+
+    _Alignas(8) RGBColor foreground = {0};
+    const uint32 color = US_TO_SYN68K(&foreground);
+    if (!cfp_private(&reference, 0x6b658, &color, 1, NULL))
+        return 0;
+    const bool drawn = cfp_private(&reference, 0x1be1c, clip, NELEM(clip), NULL) &&
+                       textension_companion_virtual(document, 0x1c, draw, NELEM(draw), NULL);
+    return cfp_private(&reference, 0x6b670, &color, 1, NULL) && drawn &&
+           cfp_private(&reference, 0x1cb4c, &object, 1, NULL);
+}
+
+static int carbon_textension_cl_TXNDrawInRectangle(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNDrawInRectangle", 0x4f424, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 object = call->words[0], rect = call->words[1];
+    uint32 document, port, old_x, old_y;
+    if (!textension_carbon_print_port(object, &document, &port) || !cfp_get(port + 0x28, &old_x) ||
+        !cfp_get(port + 0x24, &old_y))
+        return 0;
+
+    _Alignas(8) uint32 bounds[2] = {0}, geometry[4] = {0};
+    const uint32 bounds_address = US_TO_SYN68K(bounds);
+    const uint32 clip[] = {object, bounds_address};
+    if (rect) {
+        uint32 top_left, bottom_right;
+        if (!cfp_get(rect, &top_left) || !cfp_get(rect + 4, &bottom_right))
+            return 0;
+        bounds[0] = CL(top_left);
+        bounds[1] = CL(bottom_right);
+    }
+    else if (!cfp_private(&reference, 0x1be1c, clip, NELEM(clip), NULL))
+        return 0;
+
+    const uint32 top_left = CL(bounds[0]), bottom_right = CL(bounds[1]);
+    const uint32 top = (int16)(top_left >> 16), left = (int16)top_left;
+    const uint32 bottom = (int16)(bottom_right >> 16), right = (int16)bottom_right;
+    const uint32 capture[] = {port, US_TO_SYN68K(geometry), 1, 0};
+    const uint32 restore[] = {port, capture[1], 0, 0};
+    if (!textension_companion_virtual(port, 0xc, capture, NELEM(capture), NULL))
+        return 0;
+    const uint32 update[] = {object, top, left, bottom, right, 0};
+    const uint32 reflow[] = {object, 1, 1};
+    const uint32 draw[] = {document, bounds_address, 4};
+    const bool drawn = cfp_write(port + 0x28, left) && cfp_write(port + 0x24, top) &&
+                       cfp_private(&reference, 0x20880, update, NELEM(update), NULL) &&
+                       cfp_private(&reference, 0x1c85c, reflow, NELEM(reflow), NULL) &&
+                       textension_companion_virtual(document, 0x1c, draw, NELEM(draw), NULL);
+
+    uint32 current_document, current_port;
+    bool restored_current = textension_carbon_print_port(object, &current_document, &current_port);
+    if (restored_current) {
+        const uint32 restore_current[] = {current_port, capture[1], 0, 0};
+        restored_current =
+            textension_companion_virtual(current_port, 0x10, restore_current, NELEM(restore_current), NULL);
+    }
+    const bool restored_anchor = cfp_write(port + 0x28, old_x) && cfp_write(port + 0x24, old_y);
+    return textension_companion_virtual(port, 0x10, restore, NELEM(restore), NULL) && restored_anchor &&
+           restored_current && drawn;
+}
+
+static int carbon_textension_cl_TXNSetFrameBounds(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNSetFrameBounds", 0x164d8, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 object = call->words[0];
+    if (!object)
+        return 1;
+    uint32 document, port, view;
+    const uint32 reflow[] = {object, 1, 1};
+    if (!textension_carbon_print_port(object, &document, &port) || !cfp_write(port + 0x28, call->words[2]) ||
+        !cfp_write(port + 0x24, call->words[1]) || !cfp_private(&reference, 0x20880, call->words, 6, NULL) ||
+        !cfp_private(&reference, 0x1c85c, reflow, NELEM(reflow), NULL) ||
+        !textension_carbon_force_update(&reference, object) || !textension_companion_document(object, &document) ||
+        !cfp_get(document + 0x20, &view))
+        return 0;
+
+    _Alignas(8) uint32 position[2] = {0};
+    const uint32 measure[] = {view, US_TO_SYN68K(position)};
+    if (!cfp_private(&reference, 0x269b4, measure, NELEM(measure), NULL))
+        return 0;
+    if (position[0] || position[1])
+        return 1;
+
+    Byte selection_mode;
+    const uint32 enable[] = {document, 1};
+    if (!toolbox_utils_read_byte(document + 0x41, &selection_mode) ||
+        !cfp_private(&reference, 0x8a80, enable, NELEM(enable), NULL))
+        return 0;
+
+    const uint32 save[] = {object, US_TO_SYN68K(&position[0]), US_TO_SYN68K(&position[1])};
+    const uint32 origin[] = {object, 0, 0};
+    bool shown = false, restored_scroll = true;
+    if (cfp_private(&reference, 0x6b2c8, save, NELEM(save), NULL)) {
+        shown = cfp_private(&reference, 0x6b2f8, origin, NELEM(origin), NULL) &&
+                textension_carbon_show_selection(&reference, object, 0, 1);
+        const uint32 scroll[] = {object, CL(position[0]), CL(position[1])};
+        restored_scroll = cfp_private(&reference, 0x6b2f8, scroll, NELEM(scroll), NULL);
+    }
+
+    if (!textension_companion_document(object, &document))
+        return 0;
+    const uint32 restore[] = {document, selection_mode};
+    return cfp_private(&reference, 0x8a80, restore, NELEM(restore), NULL) && restored_scroll && shown;
+}
+
+static int carbon_textension_cl_TXNTSMCheck(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNTSMCheck", 0x142d0, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 object = call->words[0], event = call->words[1];
+    Byte key;
+    uint32 filter;
+    uint16 modifiers;
+    if (!event || !toolbox_utils_read_byte(event + 5, &key) || !toolbox_utils_read_half(event + 0xe, &modifiers) ||
+        !cfp_private(&reference, 0x14220, &event, 1, &filter))
+        return 0;
+    if (filter &&
+        ((key >= 0x1c && key <= 0x1f) || key == 1 || key == 4 || key == 11 || key == 12 || (modifiers & 0x0100)))
+        return textension_companion_result(call, 0);
+
+    uint32 active_flag, consumed = 0;
+    Byte active;
+    if (!cfp_get(textension_companion_toc(&reference) - 0x384, &active_flag) ||
+        !toolbox_utils_read_byte(active_flag, &active) ||
+        (active && !cfp_private(&reference, 0x49278, &event, 1, &consumed)))
+        return 0;
+    const uint32 update[] = {object, 1};
+    return (!consumed || !object || cfp_private(&reference, 0x2005c, update, NELEM(update), NULL)) &&
+           textension_companion_result(call, consumed != 0);
+}
+
+static int carbon_textension_cl_TXNAdjustCursor(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNAdjustCursor", 0x146fc, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 object = call->words[0], region = call->words[1];
+    if (!object || !region)
+        return 1;
+    uint32 body;
+    if (!cfp_get(region, &body))
+        return 0;
+    if (!body)
+        return 1;
+
+    const uint32 toc = textension_companion_toc(&reference);
+    uint32 window, front, floating_windows, custom = 0;
+    Byte owns_window;
+    if (!cfp_get(object + 0xa, &window) || !cfp_get(toc - 0x884, &floating_windows) ||
+        !toolbox_utils_read_byte(object + 6, &owns_window) ||
+        !cfp_private(&reference, floating_windows ? 0x6b550 : 0x6b538, NULL, 0, &front))
+        return 0;
+
+    _Alignas(8) Point mouse = {0};
+    const uint32 mouse_address = US_TO_SYN68K(&mouse);
+    const bool foreground = front == window;
+    if (foreground || !owns_window) {
+        uint32 empty = 0;
+        if (!cfp_private(&reference, 0x6b4f0, &window, 1, NULL) ||
+            !cfp_private(&reference, 0x6b568, &mouse_address, 1, NULL))
+            return 0;
+        if (owns_window) {
+            uint32 updates;
+            if (!cfp_get(window + 0x76, &updates) || !cfp_private(&reference, 0x6b580, &updates, 1, &empty))
+                return 0;
+        }
+        const uint32 packed = ((uint32)(uint16)CW(mouse.v) << 16) | (uint16)CW(mouse.h);
+        const uint32 adjust[] = {object, packed};
+        if (!empty && !cfp_private(&reference, 0x21cac, adjust, NELEM(adjust), &custom))
+            return 0;
+    }
+    if (custom) {
+        if (!cfp_private(&reference, 0x6b598, &mouse_address, 1, NULL))
+            return 0;
+        const int16 x = CW(mouse.h), y = CW(mouse.v);
+        const uint32 area[] = {region, (int16)(x - 1), (int16)(y - 1), (int16)(x + 1), (int16)(y + 1)};
+        return cfp_private(&reference, 0x6b5b0, area, NELEM(area), NULL);
+    }
+
+    uint32 globals;
+    if (!cfp_private(&reference, 0x6b5c8, NULL, 0, &globals) || !globals)
+        return 0;
+    _Alignas(8) Rect bounds = {CW(-32000), CW(-32000), CW(32000), CW(32000)};
+    const uint32 address = US_TO_SYN68K(&bounds);
+    const uint32 arrow = globals + 0x5e;
+    const uint32 area[] = {region, address};
+    if (!cfp_private(&reference, 0x6b5e0, &arrow, 1, NULL) ||
+        !cfp_private(&reference, 0x6b610, area, NELEM(area), NULL))
+        return 0;
+    if (!foreground)
+        return 1;
+
+    uint32 document, view, region_pool, scratch;
+    const uint32 second_corner = address + 4;
+    if (!textension_companion_document(object, &document) || !cfp_get(document + 0x20, &view))
+        return 0;
+    const uint32 view_bounds[] = {view, address};
+    if (!cfp_private(&reference, 0x254d8, view_bounds, NELEM(view_bounds), NULL) ||
+        !cfp_private(&reference, 0x6b598, &address, 1, NULL) ||
+        !cfp_private(&reference, 0x6b598, &second_corner, 1, NULL) || !cfp_get(toc + 0x55e4, &region_pool) ||
+        !cfp_private(&reference, 0x3d854, &region_pool, 1, &scratch) || !scratch)
+        return 0;
+    const uint32 rectangle[] = {scratch, address};
+    const uint32 difference[] = {region, scratch, region};
+    const uint32 return_region[] = {region_pool, scratch};
+    const bool adjusted = cfp_private(&reference, 0x6b610, rectangle, NELEM(rectangle), NULL) &&
+                          cfp_private(&reference, 0x6b628, difference, NELEM(difference), NULL);
+    return cfp_private(&reference, 0x3d8f8, return_region, NELEM(return_region), NULL) && adjusted;
+}
+
+static int textension_carbon_find_run_range(const ROMlib_carbon_reference* reference, uint32 object, uint32 start,
+                                            uint32 end, uint32 range[2])
+{
+    range[0] = CL(start);
+    range[1] = CL(end);
+    const uint32 output = US_TO_SYN68K(range);
+    const uint32 arguments[] = {object, output, output + 4};
+    return cfp_private(reference, 0x15040, arguments, NELEM(arguments), NULL);
+}
+
+static int carbon_textension_cl_TXNCountRunsInRange(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNCountRunsInRange", 0x19f60, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 object = call->words[0], start = call->words[1], end = call->words[2], output = call->words[3];
+    if (!object || !output || (start != UINT32_MAX && start > end))
+        return textension_companion_result(call, (int32)paramErr);
+
+    _Alignas(8) uint32 range[2];
+    uint32 document, run_table;
+    if (!textension_carbon_find_run_range(&reference, object, start, end, range) ||
+        !textension_companion_document(object, &document) || !cfp_get(document + 0x10, &run_table) ||
+        !cfp_write(output, 0))
+        return 0;
+    if (!run_table)
+        return textension_companion_result(call, 0);
+
+    const uint32 first = CL(range[0]), limit = CL(range[1]);
+    const uint32 lower[] = {run_table, first, 0};
+    const uint32 upper[] = {run_table, limit == first + 1 ? first : limit, 0x01000000};
+    uint32 first_run, last_run;
+    if (!cfp_private(&reference, 0x3bb30, lower, NELEM(lower), &first_run) ||
+        !cfp_private(&reference, 0x3bb30, upper, NELEM(upper), &last_run))
+        return 0;
+    if ((int32)last_run < (int32)first_run)
+        last_run = first_run;
+    return cfp_write(output, last_run - first_run + 1) && textension_companion_result(call, 0);
+}
+
+static int carbon_textension_cl_TXNGetIndexedRunInfoFromRange(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNGetIndexedRunInfoFromRange", 0x1a6d0, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 object = call->words[0], start = call->words[2], end = call->words[3];
+    if (!object || (start != UINT32_MAX && start > end))
+        return textension_companion_result(call, (int32)paramErr);
+
+    _Alignas(8) uint32 range[2], anchor = 0;
+    uint32 document, run, attributes_address;
+    if (!call->stack || call->stack > UINT32_MAX - 0x38 || !cfp_get(call->stack + 0x38, &attributes_address) ||
+        !textension_carbon_find_run_range(&reference, object, start, end, range) ||
+        !textension_companion_document(object, &document))
+        return 0;
+    const uint32 find[] = {document, CL(range[0]), CL(range[1]), (int16)call->words[1], US_TO_SYN68K(&anchor)};
+    if (!cfp_private(&reference, 0x1a0cc, find, NELEM(find), &run))
+        return 0;
+    if (!run)
+        return textension_companion_result(call, (int32)-0x55fb);
+
+    uint32 type, status;
+    const uint32 bounds[] = {object, CL(anchor), call->words[4], call->words[5]};
+    if (!cfp_private(&reference, 0x1a204, bounds, NELEM(bounds), NULL) ||
+        !textension_companion_virtual(run, 0xc4, &run, 1, &type) || !cfp_write(call->words[6], type))
+        return 0;
+    const uint32 attributes[] = {run, call->words[7], attributes_address, type};
+    return cfp_private(&reference, 0x1a2b8, attributes, NELEM(attributes), &status) &&
+           textension_companion_result(call, status);
+}
+
+static bool textension_carbon_navigation_key(Byte key)
+{
+    return (key >= 0x1c && key <= 0x1f) || key == 1 || key == 4 || key == 11 || key == 12;
+}
+
+static int textension_carbon_key_record(const ROMlib_carbon_reference* reference, uint32 object, uint32 event)
+{
+    uint32 document, handled;
+    const uint32 input[] = {object, event};
+    if (!cfp_private(reference, 0x6b208, input, NELEM(input), &handled))
+        return 0;
+    if (handled)
+        return 1;
+
+    _Alignas(8) Byte record[72] = {0};
+    const uint32 record_address = US_TO_SYN68K(record);
+    Byte key, current_key;
+    uint16 translated_modifiers, event_modifiers;
+    if (!toolbox_utils_read_byte(event + 5, &key) || !textension_companion_document(object, &document))
+        return 0;
+    const uint32 translate[] = {document, event, 0, record_address};
+    if (!textension_companion_virtual(document, 0x20, translate, NELEM(translate), NULL) ||
+        !toolbox_utils_read_byte(event + 5, &current_key) ||
+        !toolbox_utils_read_half(record_address + 0x44, &translated_modifiers) ||
+        !toolbox_utils_read_half(event + 0xe, &event_modifiers))
+        return 0;
+
+    const bool control = key < 0x20 && key != 13;
+    if (current_key == 9 || (!control && !(translated_modifiers & 0x0800)))
+        record[0x12] = key;
+    uint32 filter;
+    if (!cfp_private(reference, 0x14220, &event, 1, &filter))
+        return 0;
+    if (!filter || (!textension_carbon_navigation_key(key) && key != 8 && key != 0x7f && !(event_modifiers & 0x0100))) {
+        const uint16 character = CW((uint16)(int16)(int8)key);
+        memcpy(record + 0x12, &character, sizeof(character));
+    }
+
+    const uint32 insert[] = {object, record_address, event};
+    return cfp_private(reference, 0x2015c, insert, NELEM(insert), NULL);
+}
+
+static int carbon_textension_cl_TXNKeyDown(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNKeyDown", 0x14434, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 object = call->words[0], event = call->words[1];
+    if (!object || !event)
+        return 1;
+    uint32 feature;
+    Byte extended;
+    if (!cfp_get(textension_companion_toc(&reference) - 0x37c, &feature) ||
+        !toolbox_utils_read_byte(feature, &extended))
+        return 0;
+    const uint32 arguments[] = {object, event};
+    return extended ? textension_carbon_key_record(&reference, object, event)
+                    : cfp_private(&reference, 0x203d4, arguments, NELEM(arguments), NULL);
+}
+
+static int textension_carbon_click_scrollbar(const ROMlib_carbon_reference* reference, uint32 object, uint32 point)
+{
+    _Alignas(8) uint32 point_record = CL(point);
+    for (unsigned axis = 0; axis < 2; ++axis) {
+        Byte visible;
+        if (!toolbox_utils_read_byte(object + 7 + axis, &visible))
+            return 0;
+        if (!visible)
+            continue;
+        const uint32 scroll = object + 0x16 + axis * 0x20;
+        uint32 control, part;
+        if (!cfp_get(scroll + 0xe, &control))
+            return 0;
+        const uint32 test[] = {control, US_TO_SYN68K(&point_record)};
+        if (!cfp_private(reference, 0x6bb08, test, NELEM(test), &part))
+            return 0;
+        if (part) {
+            uint32 tracking;
+            if (!cfp_get(textension_companion_toc(reference) - 0x274, &tracking))
+                return 0;
+            const uint32 track[] = {scroll, point, tracking};
+            return cfp_private(reference, 0x2230c, track, NELEM(track), NULL);
+        }
+    }
+    return 1;
+}
+
+static int carbon_textension_cl_TXNClick(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNClick", 0x14620, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 object = call->words[0], event = call->words[1];
+    if (!object || !event)
+        return 1;
+
+    uint32 point, document, view, window, inside;
+    _Alignas(8) Rect bounds = {0};
+    _Alignas(8) uint32 saved_port = 0;
+    if (!cfp_get(event + 0xa, &point) || !textension_companion_document(object, &document) ||
+        !cfp_get(document + 0x20, &view) || !cfp_get(object + 0xa, &window))
+        return 0;
+    _Alignas(8) uint32 local_point = CL(point);
+    const uint32 local_address = US_TO_SYN68K(&local_point);
+    const uint32 rectangle[] = {view, US_TO_SYN68K(&bounds)};
+    const uint32 save = US_TO_SYN68K(&saved_port);
+    if (!cfp_private(&reference, 0x6baf0, &local_address, 1, NULL) ||
+        !cfp_private(&reference, 0x254d8, rectangle, NELEM(rectangle), NULL) ||
+        !cfp_private(&reference, 0x6b4d8, &save, 1, NULL))
+        return 0;
+
+    const uint32 restore = CL(saved_port);
+    const uint32 test[] = {CL(local_point), rectangle[1]};
+    bool ok = (!window || cfp_private(&reference, 0x6b4f0, &window, 1, NULL)) &&
+              cfp_private(&reference, 0x6bad8, test, NELEM(test), &inside);
+    if (ok && !inside)
+        ok = textension_carbon_click_scrollbar(&reference, object, test[0]);
+    if (ok && inside) {
+        Byte drag_enabled;
+        uint32 dragged = 0;
+        ok = toolbox_utils_read_byte(object + 0xa6, &drag_enabled);
+        if (ok && drag_enabled) {
+            _Alignas(8) Byte changed = 0;
+            const uint32 drag[] = {object + 0xbc, event, US_TO_SYN68K(&changed)};
+            ok = cfp_private(&reference, 0x33334, drag, NELEM(drag), &dragged);
+            if (ok && changed) {
+                uint32 edits, drags;
+                const uint32 reflow[] = {object, 0, 1};
+                ok = cfp_private(&reference, 0x1ddbc, &object, 1, NULL) && cfp_get(object + 0xf6, &edits) &&
+                     cfp_get(object + 0xfe, &drags) && cfp_write(object + 0xf6, edits + 1) &&
+                     cfp_write(object + 0xfe, drags + 1) &&
+                     cfp_private(&reference, 0x1c85c, reflow, NELEM(reflow), NULL);
+            }
+        }
+        if (ok && dragged)
+            return 1;
+        if (ok) {
+            _Alignas(8) Byte flags[2] = {0};
+            const uint32 select[] = {document, event, US_TO_SYN68K(flags),
+                                     textension_companion_toc(&reference) + 0x1318, object};
+            ok = textension_companion_virtual(document, 0x38, select, NELEM(select), NULL);
+        }
+    }
+    return cfp_private(&reference, 0x6b4f0, &restore, 1, NULL) && ok;
+}
+
+static int carbon_textension_cl_TXNDragReceiver(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNDragReceiver", 0x149c4, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 window = call->words[2], drag = call->words[3];
+    const uint32 target = call->words[0] + 0xbc;
+    const uint32 receive[] = {target, drag, (Byte)call->words[4]};
+    uint32 status = 0;
+    if (!textension_companion_virtual(target, 8, receive, NELEM(receive), &status))
+        return 0;
+    if (status)
+        return textension_companion_result(call, status);
+
+    _Alignas(8) uint32 flags = 0;
+    const uint32 attributes[] = {drag, US_TO_SYN68K(&flags)};
+    if (!cfp_private(&reference, 0x6bda8, attributes, NELEM(attributes), NULL))
+        return 0;
+    if (CL(flags) & 4) {
+        uint32 front;
+        if (!cfp_private(&reference, 0x6b538, NULL, 0, &front) ||
+            (front != window && !cfp_private(&reference, 0x6bdc0, &window, 1, NULL)))
+            return 0;
+    }
+    return textension_companion_result(call, 0);
+}
+
+static int carbon_textension_cl_TXNPsuedoUnicodeKeyDown(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = textension_carbon_reference("TXNPsuedoUnicodeKeyDown", 0x1b438, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 object = call->words[0], original = call->words[1], text = call->words[2], size = call->words[3];
+    uint32 feature, document;
+    Byte enabled;
+    if (!object)
+        return textension_companion_result(call, (int32)paramErr);
+    if (!cfp_get(textension_companion_toc(&reference) - 0x37c, &feature) || !toolbox_utils_read_byte(feature, &enabled))
+        return 0;
+    if (enabled != 1)
+        return textension_companion_result(call, (int32)paramErr);
+
+    _Alignas(8) Byte event[16] = {0}, key_record[72] = {0};
+    const uint32 event_address = US_TO_SYN68K(event);
+    if (original) {
+        if (!cfp_move(event_address, original, sizeof(event)))
+            return 0;
+    }
+    else {
+        uint16 key;
+        const uint32 fetch[] = {0, event_address};
+        if (!toolbox_utils_read_half(text, &key) || !cfp_private(&reference, 0x6b730, fetch, NELEM(fetch), NULL) ||
+            !toolbox_utils_write_half(event_address, 3) || !cfp_write(event_address + 2, key))
+            return 0;
+    }
+
+    uint32 filter;
+    uint16 modifiers;
+    if (!cfp_private(&reference, 0x14220, &event_address, 1, &filter) ||
+        !toolbox_utils_read_half(event_address + 0xe, &modifiers))
+        return 0;
+    const Byte key = event[5];
+    if (filter && (textension_carbon_navigation_key(key) || (modifiers & 0x0100)))
+        return textension_carbon_key_record(&reference, object, event_address) && textension_companion_result(call, 0);
+
+    const uint32 record = US_TO_SYN68K(key_record);
+    if (!textension_companion_document(object, &document))
+        return 0;
+    const uint32 translate[] = {document, event_address, 0, record};
+    if (!textension_companion_virtual(document, 0x20, translate, NELEM(translate), NULL) ||
+        !toolbox_utils_read_half(record + 0x44, &modifiers))
+        return 0;
+    if (modifiers & 0x0800) {
+        Byte active;
+        uint32 flag;
+        if (!cfp_get(textension_companion_toc(&reference) - 0x384, &flag) || !toolbox_utils_read_byte(flag, &active))
+            return 0;
+        if (active) {
+            _Alignas(8) uint32 range[2] = {0};
+            const uint32 lookup[] = {document, US_TO_SYN68K(range), US_TO_SYN68K(range + 1)};
+            uint32 composing;
+            if (!cfp_private(&reference, 0x49344, lookup, NELEM(lookup), &composing))
+                return 0;
+            if (composing) {
+                _Alignas(8) uint32 source[] = {0, CL(text), CL(size / 2)};
+                _Alignas(8) Byte converted[32] = {0};
+                const uint32 convert[] = {US_TO_SYN68K(converted), US_TO_SYN68K(source)};
+                const uint32 refresh[] = {document, CL(range[0]), CL(range[0]), convert[0], 0};
+                uint32 status;
+                return cfp_private(&reference, 0x2e6ac, convert, NELEM(convert), NULL) &&
+                       cfp_private(&reference, 0x22820, &object, 1, NULL) &&
+                       cfp_private(&reference, 0x49650, refresh, NELEM(refresh), &status) &&
+                       textension_companion_result(call, status);
+            }
+        }
+    }
+
+    if (modifiers && size > 0x32)
+        return textension_companion_result(call, 0);
+    if (modifiers) {
+        const uint32 buffer = record + 0x12;
+        uint16 units;
+        if (!toolbox_utils_read_half(record + 0x10, &units))
+            return 0;
+        if (key < 0x20 && key != 9 && key != 13)
+            key_record[0x12] = key;
+        else if (key == 0x7f) {
+            if (!toolbox_utils_read_byte(text + 2, &key_record[0x12]))
+                return 0;
+        }
+        else if ((int16)units < 2) {
+            if (!toolbox_utils_write_half(record + 0x10, size / 2) || (size && !cfp_move(buffer, text, size)))
+                return 0;
+        }
+        else {
+            if (units > 25)
+                return 0;
+            uint16 second = 0;
+            if (size >= 3 && !toolbox_utils_read_half(text + 2, &second))
+                return 0;
+            if (size >= 3 && (second == 13 || second == 10) && size <= (uint32)units * 2) {
+                const uint32 prefix = (uint32)units * 2 - size;
+                uint16 first;
+                if (!cfp_move(buffer + size - 2, buffer + 1, prefix) || !toolbox_utils_read_half(text, &first) ||
+                    !toolbox_utils_write_half(buffer, first) || !cfp_move(buffer + prefix, text + 4, size - 2))
+                    return 0;
+            }
+            else if (!cfp_move(buffer + 2, buffer + 1, (uint32)units * 2 - 2) ||
+                     (size && !cfp_move(buffer, text, size)))
+                return 0;
+        }
+        if (!toolbox_utils_write_half(record + 0x44, modifiers | 0x10))
+            return 0;
+    }
+    const uint32 insert[] = {object, record, event_address};
+    return cfp_private(&reference, 0x2015c, insert, NELEM(insert), NULL) && textension_companion_result(call, 0);
 }
 
 #endif

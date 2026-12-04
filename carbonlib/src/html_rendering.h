@@ -54,8 +54,7 @@ static int carbon_HRSetEmbeddingControl(ROMlib_carbon_ppc_frame* call)
     if (have_wrapper) {
         uint32_t slot, target;
         const Byte* initialized = NULL;
-        if (wrapper.toc && wrapper.toc_offset < wrapper.toc_size &&
-            wrapper.toc_size - wrapper.toc_offset > 0x7ea8) {
+        if (wrapper.toc && wrapper.toc_size > 0x7ea8) {
             initialized = ROMlib_carbon_try_guest_memory(US_TO_SYN68K(wrapper.toc) + 0x7ea8, 1, 0);
         }
         if (!initialized || !*initialized || wrapper.code_offset != 0x2cd7c ||
@@ -83,8 +82,10 @@ static int carbon_HRSetEmbeddingControl(ROMlib_carbon_ppc_frame* call)
 
 static bool carbon_html_profile(const ROMlib_carbon_reference* reference, uint32_t offset)
 {
+    /* The loader reports the available extent starting at the TOC, so the
+       offsets in this profile are relative to that extent. */
     return reference->code_offset == offset && reference->code_size == 337592 && reference->toc &&
-           reference->toc_offset < reference->toc_size && reference->toc_size - reference->toc_offset > 0x73c4;
+           reference->toc_offset == 0x8000 && reference->toc_size == 0x7b9e;
 }
 
 static int carbon_html_lookup(const ROMlib_carbon_reference* ref, uint32_t handle, uint32_t* entry)

@@ -654,14 +654,23 @@ static int carbon_ats_glue_ComputeQDStyle__8ATSStyleFP15StrikeTransform(ROMlib_c
     return ats_glue_compute_qd_style(&reference, call);
 }
 
+static int ats_glue_cl_compute_attributes(const ROMlib_carbon_reference* reference, ROMlib_carbon_ppc_frame* caller,
+                                          uint32 style);
+
 static int ats_glue_attributes(const ROMlib_carbon_reference* reference, uint32 style, uint32* attributes)
 {
     const bool carbon = reference->code_size == 0x3424;
     const uint32 field = style + (carbon ? 0x98 : 0x94);
     if (!cfp_get(field, attributes))
         return 0;
-    return *attributes ||
-           (cfp_private(reference, carbon ? 0x12bc : 0xf4c, &style, 1, NULL) && cfp_get(field, attributes));
+    if (*attributes)
+        return 1;
+    if (carbon) {
+        ROMlib_carbon_ppc_frame frame_args = {0};
+        frame_args.words[0] = style;
+        return ats_glue_cl_compute_attributes(reference, &frame_args, style) && cfp_get(field, attributes);
+    }
+    return cfp_private(reference, 0xf4c, &style, 1, NULL) && cfp_get(field, attributes);
 }
 
 static int carbon_ats_glue_GetAttributes__8ATSStyleFv(ROMlib_carbon_ppc_frame* call)
@@ -1565,6 +1574,307 @@ static int carbon_ats_glue_cl___ne__8ATSStyleFR8ATSStyle(ROMlib_carbon_ppc_frame
         return 0;
     call->words[0] = !left || !right || left_checksum != right_checksum;
     return 1;
+}
+
+static int ats_glue_add_attribute(const ROMlib_carbon_reference* reference, uint32 group, uint32 tag, uint32 length,
+                                  uint32 source, uint32* output)
+{
+    uint32 value;
+    const uint32 args[] = {group, tag, length, source};
+    if (!cfp_private(reference, reference->code_size == 0x3424 ? 0x3110 : 0x2c98, args, NELEM(args), &value) || !value)
+        return 0;
+    if (output)
+        *output = value;
+    return 1;
+}
+
+static int ats_glue_prepare_group(const ROMlib_carbon_reference* reference, uint32 group, uint32 kind)
+{
+    const uint32 args[] = {group, kind};
+    return cfp_private(reference, reference->code_size == 0x3424 ? 0x30f8 : 0x2c80, args, NELEM(args), NULL);
+}
+
+static uint64_t ats_glue_attribute_span(uint32 size)
+{
+    return 8 + (((uint64_t)size + 3) & ~UINT64_C(3));
+}
+
+static int ats_glue_ATSNewStrikeDescription(ROMlib_carbon_ppc_frame* call, bool carbon)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = carbon ? ats_glue_carbon_reference("ATSNewStrikeDescription", 0x4f0, call, &reference)
+                                   : ats_glue_companion_reference("ATSNewStrikeDescription", 0x4f0, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 zone = call->words[0], font = call->words[2], variations = call->words[3];
+    const uint32 variation_data = call->words[4], transform = call->words[5], overrides = call->words[6];
+    uint32 scaler = CL(call->words[1]), strike = 0;
+    call->words[0] = 0;
+    if (!scaler) {
+        uint32 object;
+        if (!cfp_private(&reference, carbon ? 0x3020 : 0x2ba8, &font, 1, &object))
+            return 0;
+        if (!object)
+            return 1;
+
+        uint32 format = 0, status = 0;
+        uint32 request[] = {0, US_TO_SYN68K(&scaler)};
+        bool ready = cfp_private(&reference, carbon ? 0x3038 : 0x2bc0, &object, 1, &format);
+        if (ready) {
+            request[0] = format;
+            ready = cfp_private(&reference, carbon ? 0x3050 : 0x2bd8, request, NELEM(request), &status);
+        }
+        if (!cfp_private(&reference, carbon ? 0x3068 : 0x2bf0, &object, 1, NULL) || !ready)
+            return 0;
+        if (status)
+            return 1;
+    }
+
+    const uint32 kinds[] = {TICK("sclr"), TICK("font"), TICK("tran"), TICK("vari")};
+    const uint32 sizes[] = {4, 4, 0x3c, variations <= UINT32_MAX / 8 ? variations * 8 : 0};
+    const uint32 encoded_font = CL(font);
+    const uint32 inputs[] = {US_TO_SYN68K(&scaler), US_TO_SYN68K(&encoded_font), transform, variation_data};
+    bool supplied[4] = {0};
+    uint64_t capacity = 16 + ats_glue_attribute_span(4) * 2 + ats_glue_attribute_span(0x3c);
+    _Alignas(8) uint32 iteration[4] = {0}, tag_word = 0, size_word = 0;
+    const uint32 iterator = US_TO_SYN68K(iteration);
+    const uint32 start[] = {overrides, iterator};
+    const uint32 advance[] = {iterator, US_TO_SYN68K(&tag_word), US_TO_SYN68K(&size_word)};
+    uint32 count = 0;
+    if (overrides) {
+        if (!cfp_private(&reference, carbon ? 0x3098 : 0x2c20, start, NELEM(start), &count))
+            return 0;
+        for (uint32 index = 0; index < count; ++index) {
+            if (!cfp_private(&reference, carbon ? 0x30b0 : 0x2c38, advance, NELEM(advance), NULL))
+                return 0;
+            const uint32 tag = CL(tag_word);
+            for (unsigned slot = 0; slot < NELEM(kinds); ++slot)
+                if (tag == kinds[slot])
+                    supplied[slot] = true;
+            if (tag != kinds[0] && tag != kinds[1] && tag != kinds[2])
+                capacity += ats_glue_attribute_span(CL(size_word));
+            if (capacity > INT32_MAX)
+                return 1;
+        }
+    }
+    if (variations && !supplied[3]) {
+        if (!sizes[3])
+            return 1;
+        capacity += ats_glue_attribute_span(sizes[3]);
+    }
+    if (capacity > INT32_MAX)
+        return 1;
+    const uint32 alloc[] = {zone, (uint32)capacity, 0};
+    if (!cfp_private(&reference, carbon ? 0x30e0 : 0x2c68, alloc, NELEM(alloc), &strike))
+        return 0;
+    if (!strike)
+        return 1;
+
+    bool ready = ats_glue_prepare_group(&reference, strike, TICK("strk"));
+    for (unsigned slot = 0; ready && slot < NELEM(kinds); ++slot)
+        if (!supplied[slot] && (slot < 3 || variations))
+            ready = ats_glue_add_attribute(&reference, strike, kinds[slot], sizes[slot], inputs[slot], NULL);
+    if (ready && count) {
+        uint32 second_count;
+        ready = cfp_private(&reference, carbon ? 0x3098 : 0x2c20, start, NELEM(start), &second_count) &&
+                second_count == count;
+        for (uint32 index = 0; ready && index < count; ++index) {
+            uint32 value;
+            ready = cfp_private(&reference, carbon ? 0x30b0 : 0x2c38, advance, NELEM(advance), &value) &&
+                    ats_glue_add_attribute(&reference, strike, CL(tag_word), CL(size_word), value, NULL);
+        }
+    }
+    if (!ready || !cfp_private(&reference, carbon ? 0x3128 : 0x2cb0, &strike, 1, NULL)) {
+        ats_glue_free(&reference, strike);
+        return 0;
+    }
+    call->words[0] = strike;
+    return 1;
+}
+
+static int ats_glue_ATSAllocNewGlyphRecs(ROMlib_carbon_ppc_frame* call, bool carbon)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = carbon ? ats_glue_carbon_reference("ATSAllocNewGlyphRecs", 0x384, call, &reference)
+                                   : ats_glue_companion_reference("ATSAllocNewGlyphRecs", 0x384, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 text = call->words[0], runs = call->words[1], stride = call->words[2], zone = call->words[3];
+    const uint32 output = call->words[4];
+    call->words[0] = 5;
+    if (!text || !runs || stride < 0x1c || !zone || !output)
+        return 1;
+    uint32 count;
+    if (runs > UINT32_MAX - 4 || !cfp_get(runs, &count) || count > (UINT32_MAX - runs - 4) / 8 ||
+        (count && !ROMlib_carbon_try_guest_memory(runs + 4, count * 8, 0)) ||
+        !ROMlib_carbon_try_guest_memory(output, 0x1c, 1))
+        return 0;
+
+    uint32 position = text;
+    uint64_t total = 0;
+    for (uint32 index = 0; index < count; ++index) {
+        const uint32 entry = runs + 4 + index * 8;
+        uint32 bytes, style, attributes, glyphs;
+        if (!cfp_get(entry, &bytes) || !cfp_get(entry + 4, &style) || bytes > UINT32_MAX - position ||
+            !ats_glue_virtual(call, carbon ? 0x100 : 0xfc, &style, 1, &attributes) || !attributes)
+            return 0;
+        const uint32 measure[] = {position, bytes, attributes};
+        if (!cfp_private(&reference, 0, measure, NELEM(measure), &glyphs))
+            return 0;
+        position += bytes;
+        total += glyphs;
+        if (total > INT32_MAX / stride) {
+            call->words[0] = 3;
+            return 1;
+        }
+    }
+    const uint32 args[] = {zone, (uint32)total * stride, 1};
+    uint32 records;
+    if (!cfp_private(&reference, carbon ? 0x30e0 : 0x2c68, args, NELEM(args), &records) ||
+        !cfp_write(output + 0xc, records))
+        return 0;
+    if (!records) {
+        call->words[0] = 3;
+        return 1;
+    }
+    if (!cfp_write(output, (uint32)total) || !cfp_write(output + 8, stride)) {
+        ats_glue_free(&reference, records);
+        cfp_write(output + 0xc, 0);
+        return 0;
+    }
+    const uint32 populate[] = {text, runs, output};
+    uint32 status;
+    if (!cfp_private(&reference, 0x2b4, populate, NELEM(populate), &status) || !cfp_write(output + 0x18, 0)) {
+        ats_glue_free(&reference, records);
+        cfp_write(output + 0xc, 0);
+        return 0;
+    }
+    if (status && !cfp_private(&reference, carbon ? 0x3140 : 0x2cc8, &output, 1, NULL))
+        return 0;
+    call->words[0] = status;
+    return 1;
+}
+
+static int carbon_ats_glue_ATSNewStrikeDescription(ROMlib_carbon_ppc_frame* call)
+{
+    return ats_glue_ATSNewStrikeDescription(call, false);
+}
+
+static int carbon_ats_glue_cl_ATSNewStrikeDescription(ROMlib_carbon_ppc_frame* call)
+{
+    return ats_glue_ATSNewStrikeDescription(call, true);
+}
+
+static int carbon_ats_glue_ATSAllocNewGlyphRecs(ROMlib_carbon_ppc_frame* call)
+{
+    return ats_glue_ATSAllocNewGlyphRecs(call, false);
+}
+
+static int carbon_ats_glue_cl_ATSAllocNewGlyphRecs(ROMlib_carbon_ppc_frame* call)
+{
+    return ats_glue_ATSAllocNewGlyphRecs(call, true);
+}
+
+static int ats_glue_cl_compute_attributes(const ROMlib_carbon_reference* reference, ROMlib_carbon_ppc_frame* caller,
+                                          uint32 style)
+{
+    if (!cfp_private(reference, 0x108c, &style, 1, NULL))
+        return 0;
+    Byte quickdraw;
+    uint16 override_count;
+    uint32 size, features, variations, available, color, run_flags, priority, font, alternate, after_shift;
+    if (!toolbox_utils_read_byte(style + 0x65, &quickdraw) || !toolbox_utils_read_half(style + 0x66, &override_count) ||
+        !cfp_get(style + 8, &size) || !cfp_get(style + 0x40, &font) || !cfp_get(style + 0x44, &alternate) ||
+        !cfp_get(style + 0x68, &run_flags) || !cfp_get(style + 0x70, &after_shift) ||
+        !cfp_get(style + 0x94, &priority) || !cfp_get(style + 0x9c, &available) || !cfp_get(style + 0xa0, &color) ||
+        !cfp_get(style + 0xa4, &features) || !cfp_get(style + 0xac, &variations))
+        return 0;
+    if (features > INT32_MAX / 4 || variations > INT32_MAX / 8 || available > INT32_MAX / 8)
+        return 0;
+    if (available < variations && !cfp_write(style + 0x9c, variations))
+        return 0;
+    const uint32 multiply[] = {((quickdraw & 0x40) != 0 ? 0x10000 : 0) - ((quickdraw & 0x20) != 0 ? 0x10000 : 0), size};
+    uint32 shift;
+    if (!cfp_private(reference, 0x3230, multiply, NELEM(multiply), &shift))
+        return 0;
+    const uint32 divide[] = {shift, 0xc0000};
+    if (!cfp_private(reference, 0x3248, divide, NELEM(divide), &shift))
+        return 0;
+
+    const uint64_t strike_size = 16 + ats_glue_attribute_span(4) * 2 + ats_glue_attribute_span(0x3c) +
+                                 ats_glue_attribute_span((available < variations ? variations : available) * 8);
+    const bool colored = (color & 4) != 0;
+    uint64_t layout_size = 16 + ats_glue_attribute_span(0xc) + ats_glue_attribute_span(1) + ats_glue_attribute_span(4) +
+                           ats_glue_attribute_span(0x1c) + ats_glue_attribute_span(8) + ats_glue_attribute_span(0x1e) +
+                           (colored ? ats_glue_attribute_span(6) : 0);
+    if (features)
+        layout_size += ats_glue_attribute_span(features * 4);
+    if (run_flags)
+        layout_size += ats_glue_attribute_span(4);
+    if (override_count)
+        layout_size += ats_glue_attribute_span((uint32)override_count * 0x16);
+    if (priority)
+        layout_size += ats_glue_attribute_span(0x50);
+    if (strike_size + layout_size + 8 > INT32_MAX)
+        return 0;
+
+    uint32 group;
+    if (!ats_glue_allocate(reference, (uint32)(layout_size + strike_size + 8), false, &group) ||
+        !cfp_write(style + 0x98, group))
+        return 0;
+    if (!group)
+        return 1;
+    _Alignas(8) Byte transform[0x3c], metrics[0x20] = {0};
+    const uint32 transform_args[] = {style, US_TO_SYN68K(transform)};
+    uint32 strike = 0, array;
+    bool ok = ats_glue_prepare_group(reference, group, TICK("LLsl")) &&
+              ats_glue_virtual(caller, 0x1c, transform_args, NELEM(transform_args), NULL) &&
+              ats_glue_add_attribute(reference, group, TICK("strk"), (uint32)strike_size, 0, &strike) &&
+              cfp_clear(strike, (uint32)strike_size) && ats_glue_prepare_group(reference, strike, TICK("strk")) &&
+              ats_glue_add_attribute(reference, strike, TICK("sclr"), 4, style + 0x48, NULL) &&
+              ats_glue_add_attribute(reference, strike, TICK("font"), 4, style + (alternate ? 0x44 : 0x40), NULL) &&
+              ats_glue_add_attribute(reference, strike, TICK("tran"), 0x3c, transform_args[1], NULL);
+    if (ok && variations)
+        ok = cfp_get(style + 0xb0, &array) &&
+             ats_glue_add_attribute(reference, strike, TICK("vari"), variations * 8, array, NULL);
+    ok = ok && cfp_private(reference, 0x3128, &strike, 1, NULL) &&
+         ats_glue_add_attribute(reference, group, TICK("enco"), 0xc, style + 0x52, NULL) &&
+         (!colored || ats_glue_add_attribute(reference, group, TICK("tcol"), 6, style + 0x5e, NULL)) &&
+         ats_glue_add_attribute(reference, group, TICK("qdsl"), 1, style + 0x65, NULL) &&
+         ats_glue_add_attribute(reference, group, TICK("cmap"), 4, style + 0x4e, NULL);
+    if (ok && features)
+        ok = cfp_get(style + 0xa8, &array) &&
+             ats_glue_add_attribute(reference, group, TICK("LLrf"), features * 4, array, NULL);
+    if (ok && run_flags)
+        ok = ats_glue_add_attribute(reference, group, TICK("LLrc"), 4, style + 0x68, NULL);
+    if (ok && override_count)
+        ok = cfp_get(style + 0x90, &array) &&
+             ats_glue_add_attribute(reference, group, TICK("LLjo"), (uint32)override_count * 0x16, array, NULL);
+    if (ok && priority)
+        ok = ats_glue_add_attribute(reference, group, TICK("LLpo"), 0x50, priority, NULL);
+    if (ok && cfp_write(style + 0x70, after_shift + shift)) {
+        ok = ats_glue_add_attribute(reference, group, TICK("LLpf"), 0x1c, style + 0x6c, NULL);
+        ok = cfp_write(style + 0x70, after_shift) && ok;
+    }
+    else
+        ok = false;
+    const uint32 measure[] = {strike, US_TO_SYN68K(metrics), (run_flags >> 30) & 1, alternate ? alternate : font};
+    if (ok && cfp_private(reference, 0x85c, measure, NELEM(measure), NULL) &&
+        ats_glue_add_attribute(reference, group, TICK("LLjf"), 8, style + 0x88, NULL) &&
+        cfp_private(reference, 0x3128, &group, 1, NULL))
+        return 1;
+    ats_glue_free(reference, group);
+    cfp_write(style + 0x98, 0);
+    return 0;
+}
+
+static int carbon_ats_glue_cl_ComputeAttributes__8ATSStyleFv(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_glue_carbon_reference("ComputeAttributes__8ATSStyleFv", 0x12bc, call, &reference);
+    return disposition == 1 ? ats_glue_cl_compute_attributes(&reference, call, call->words[0]) : disposition == 2;
 }
 
 #endif
