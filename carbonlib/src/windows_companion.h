@@ -345,20 +345,6 @@ static int carbon_win_SetWindowIdealUserState(ROMlib_carbon_ppc_frame* call)
     return windows_companion_ideal_state("SetWindowIdealUserState", 0xfea8, true, call);
 }
 
-static int carbon_win_InternalMonitorDesktopListChanged(ROMlib_carbon_ppc_frame* call)
-{
-    ROMlib_carbon_reference reference;
-    const int disposition = windows_companion_reference("InternalMonitorDesktopListChanged", 0x19244, call, &reference);
-    if (disposition != 1)
-        return disposition == 2;
-    uint32 zone, system_zone;
-    if (!cfp_private(&reference, 0x1aa10, NULL, 0, &zone) || !cfp_private(&reference, 0x1aa28, NULL, 0, &system_zone) ||
-        !cfp_private(&reference, 0x1aa40, &system_zone, 1, NULL))
-        return 0;
-    const int updated = cfp_private(&reference, 0x14fd4, NULL, 0, NULL);
-    return cfp_private(&reference, 0x1aa40, &zone, 1, NULL) && updated;
-}
-
 static int windows_companion_bounds(const ROMlib_carbon_reference* reference, uint32 window, uint32 part, uint32 output,
                                     uint32* result)
 {
