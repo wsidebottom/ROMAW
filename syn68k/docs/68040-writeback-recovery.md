@@ -387,10 +387,9 @@ normal page-crossing bus behavior.
 
 ## Remaining work
 
-Further active-stack/double-fault variants and compound descriptor-push
-continuations after consumed MOVE16 source reads remain open. Ordinary MOVE16
-line abort, PD cleanup, source-push recovery and retry now use the physical line
-bus.
+Further active-stack and double-fault variants remain open. MOVE16 line abort,
+PD cleanup, source-push recovery and retry use the physical line bus.
+Destination descriptor pushes are checked before an external MOVE16 source burst.
 A compound locked push after a partial CAS.L write retains the physical
 line in PD and the pending operand in WB2. The guest drains both, then RTE
 continues at the next instruction or delivers the entry trace through CT.
