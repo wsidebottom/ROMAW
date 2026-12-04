@@ -5,7 +5,7 @@
 
   Classes:   None.
 
-  Functions: ROMlib_command_line_help, romaw_dir_fopen, romaw_dir_remove, parse_drive_opt
+  Functions: ROMlib_command_line_help, ROMlib_run_m68k_command, romaw_dir_fopen, romaw_dir_remove, parse_drive_opt
 
   Origin:    Existing repository source in executor/src/runtime; original attribution and provenance comments are
              preserved below.
@@ -61,6 +61,7 @@
 #include "rsys/cquick.h"
 #include "rsys/tesave.h"
 #include "rsys/mman.h"
+#include "rsys/m68k_system.h"
 #include "rsys/osutil.h"
 #include "rsys/menu.h"
 #include "rsys/pstuff.h"
@@ -310,6 +311,8 @@ static option_t common_opts[] = {
 #if defined(SYN68K)
     {"24bit", "force 24-bit Macintosh addressing", opt_no_arg, NULL},
     {"32bit", "force 32-bit Macintosh addressing", opt_no_arg, NULL},
+    {"m68k-system", "boot a mapped 68040 from a physical RAM image", opt_sep, NULL},
+    {"m68k-steps", "limit mapped 68040 instructions and exception entries", opt_sep, NULL},
     {"notnative", "don't use native code in syn68k", opt_no_arg, NULL},
 #endif
 
@@ -891,6 +894,25 @@ const char* ROMlib_command_line_help(void)
     register_command_line_options();
     return opt_help_message();
 }
+
+#if defined(SYN68K)
+int ROMlib_run_m68k_command(int argc, char** argv)
+{
+    opt_init();
+    opt_database_t* db = opt_alloc_db();
+    program_name = argv[0];
+    boolean_t bad = opt_parse(db, common_opts, NELEM(common_opts), &argc, argv);
+    char* image = NULL;
+    int steps = 10000000;
+    opt_val(db, "m68k-system", &image);
+    opt_int_val(db, "m68k-steps", &steps, &bad);
+    if (bad || !image || steps <= 0 || argc != 1) {
+        fprintf(stderr, "The 68040 system mode requires a RAM image and a positive step budget.\n");
+        return 1;
+    }
+    return ROMlib_run_m68k_system(image, (unsigned)steps, !opt_val(db, "notnative", NULL));
+}
+#endif
 
 A2(PUBLIC, int, main, int, argc, char**, argv)
 {

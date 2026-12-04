@@ -32,6 +32,19 @@ FPSP support. The bounded MMU interfaces have mapped stepping and continuation
 work, but do not enable paging throughout ROMAW's Toolbox/host-pointer paths.
 The owning MMU document records the remaining restart and integration limits.
 
+The Windows executable can boot a standalone RAM board with
+`ROMAW.exe -m68k-system IMAGE`. The raw image begins at physical address zero,
+contains the big-endian ISP and PC reset vectors, and defines the size of RAM.
+The guest owns its page tables and exception handlers. A guest `STOP` ends the
+run. Use `-m68k-steps N` to change the default budget of 10 million steps.
+Use `-notnative` for checked execution and `SYN68K_AOT_CACHE` to persist generated
+blocks across launches. This board has RAM and the CPU's on-chip components. The classic
+Toolbox uses its separate application runtime.
+
+Run `bash system/tests/check-runtime.sh m68k-system /path/to/ROMAW.exe` to
+check reset, nonidentity instruction fetches, FPU execution and guest RTE after
+repairing a nonresident data page.
+
 Synppc separates the flat application adapter from the experimental `-ppc-system`
 architectural path. Its interpreter, JIT and AOT share guest state contracts;
 checked fault/device/embedding boundaries remain part of native execution.

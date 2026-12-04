@@ -17,7 +17,15 @@ check=${1:---list}
 if [ "$#" -gt 0 ]; then shift; fi
 case "$check" in
   --list | list)
-    printf '%s\n' '24bit-memory' 'application-instance' 'browser-compat' 'callback-width' 'config-prefs' 'cooperative-context' 'ecf-unit' 'guest-abi' 'guest-pointer' 'mactcp' 'mactcp-guest' 'mactcp-ppc' 'afp-guest' 'afp-shared-guest' 'quit' 'robustness' 'native-preferences' 'sdl-preferences' 'syserr'
+    printf '%s\n' '24bit-memory' 'application-instance' 'browser-compat' 'callback-width' 'config-prefs' 'cooperative-context' 'ecf-unit' 'guest-abi' 'guest-pointer' 'm68k-system' 'mactcp' 'mactcp-guest' 'mactcp-ppc' 'afp-guest' 'afp-shared-guest' 'quit' 'robustness' 'native-preferences' 'sdl-preferences' 'syserr'
+    ;;
+  m68k-system)
+    (
+      set -euo pipefail
+      root=$(cd "$(dirname "$0")/../.." && pwd)
+      romaw=$(realpath "${1:-${ROMAW_TEST_EXE:-$root/windows-binaries/bin/ROMAW.exe}}")
+      python3 "$root/system/tests/m68k-system-test.py" "$romaw" "$root/build/m68k-system-test"
+    )
     ;;
   afp-guest | afp-shared-guest)
     (

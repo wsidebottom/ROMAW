@@ -30,6 +30,7 @@
 #include "generated/build_version.h"
 #include "rsys/application_instance.h"
 #include "rsys/desktop.h"
+#include "rsys/m68k_system.h"
 
 #include "SDL/SDL.h"
 
@@ -37,14 +38,14 @@ extern int romaw_finder_main(void);
 extern int romaw_finder_open(void);
 
 /* Decide before SDL or the emulator can write startup diagnostics. */
-static int debug_output_requested(int argc, char** argv)
+static int command_option_requested(int argc, char** argv, const char* option)
 {
     int i;
 
     for (i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--") == 0)
             break;
-        if (strcmp(argv[i], "-debug") == 0)
+        if (strcmp(argv[i], option) == 0)
             return 1;
     }
     return 0;
@@ -75,6 +76,23 @@ static void setup_output(int debug)
     setbuf(stderr, NULL);
 }
 
+static int valid_output_handle(HANDLE output)
+{
+    return output && output != INVALID_HANDLE_VALUE && GetFileType(output) != FILE_TYPE_UNKNOWN;
+}
+
+static void setup_system_output(void)
+{
+    int stdout_connected = valid_output_handle(GetStdHandle(STD_OUTPUT_HANDLE));
+    int stderr_connected = valid_output_handle(GetStdHandle(STD_ERROR_HANDLE));
+    if (!stdout_connected || !stderr_connected)
+        AttachConsole(ATTACH_PARENT_PROCESS);
+    if (!stdout_connected)
+        freopen("CONOUT$", "w", stdout);
+    if (!stderr_connected)
+        freopen("CONOUT$", "w", stderr);
+}
+
 /* Preserve redirected stdout; otherwise write to the invoking terminal. */
 static int print_output(const char* text)
 {
@@ -83,7 +101,7 @@ static int print_output(const char* text)
     size_t remaining = strlen(text);
     int result = 0;
 
-    if (!output || output == INVALID_HANDLE_VALUE || GetFileType(output) == FILE_TYPE_UNKNOWN) {
+    if (!valid_output_handle(output)) {
         if (!AttachConsole(ATTACH_PARENT_PROCESS))
             return 0;
         console =
@@ -120,6 +138,10 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR szCmdLine, int sw)
         return print_output(ROMlib_command_line_help());
     if (ROMlib_version_requested(argc, argv))
         return print_output(ROMAW_VERSION "\n");
+    if (command_option_requested(argc, argv, "-m68k-system")) {
+        setup_system_output();
+        return ROMlib_run_m68k_command(argc, argv);
+    }
     if (ROMlib_mount_instance_forward(argc, argv))
         return 0;
 
@@ -164,7 +186,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR szCmdLine, int sw)
         if (h)
             FreeLibrary(h);
     }
-    setup_output(debug_output_requested(argc, argv));
+    setup_output(command_option_requested(argc, argv, "-debug"));
 
     /* Get the class name from argv[0] */
     /* Basename... */

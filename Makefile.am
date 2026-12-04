@@ -190,7 +190,7 @@ res_sources += finder/guest/runtime.c finder/guest/runtime.h finder/guest/finder
 
 runtime_sources = runtime/gestalt.c runtime/globals.c runtime/launch.c runtime/main.c runtime/desktop.c \
   runtime/prefspacing.c runtime/configprefs.c runtime/user_profile.cpp runtime/segment.c runtime/romlib_stubs.c \
-  runtime/version.c runtime/shutdown.c runtime/process.c runtime/checkpoint.c runtime/cleanup.c \
+  runtime/version.c runtime/shutdown.c runtime/process.c runtime/checkpoint.c runtime/cleanup.c runtime/m68k_system.c \
   runtime/emutrap.c runtime/emutraptables.c runtime/emustubs.c runtime/romaw.c runtime/cooperative.c runtime/check_structs.c
 
 option_sources = options/option.c options/ecf.c options/parseopt.c options/parsenum.c options/paramline.c options/parse.y
@@ -213,7 +213,7 @@ file_sources += files/disk.c files/diskinit.c files/stdfile.c files/alias.c file
   files/filetypemap.c files/filetypedb.cpp files/application_registry.c files/desktop_database.cpp files/lockrange.c files/mkvol/mkvol.c
 hfs_sources += hfs/diskimage.c
 
-include_sources = include/rsys/component.h \
+include_sources = include/rsys/component.h include/rsys/m68k_system.h \
   include/rsys/systemnotify.h \
   include/rsys/systemwindow.h \
   include/rsys/layers.h include/hintemplate.h \
