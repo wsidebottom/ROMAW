@@ -380,7 +380,8 @@ static void moveout_frame_tests(void)
 {
     static const struct {
         unsigned format, exponent;
-    } integers[] = {{0, 0x401e}, {4, 0x400e}, {6, 0x4006}};
+        uint32_t sign_extended;
+    } integers[] = {{0, 0x401e, 0x80000000}, {4, 0x400e, 0xffff8000}, {6, 0x4006, 0xffffff80}};
 
     for (unsigned i = 0; i < sizeof integers / sizeof *integers; ++i) {
         syn68k_fpu_reset();
@@ -394,8 +395,11 @@ static void moveout_frame_tests(void)
         RUN(0, 0xf310);
         assert(READUL(0x7000) == 0x41600000 && READUW(0x7040) == command);
         assert(READUB(0x7048) == 4 && READUB(0x7049) == 0x10);
-        assert(READUW(0x7018) == (0x8000 | integers[i].exponent));
-        assert(READUL(0x701c) == 0x80000000);
+        assert(READUL(0x7018) == 0xc0000000 && READUL(0x701c) == UINT32_MAX);
+        assert(READUL(0x7020) == integers[i].sign_extended);
+        assert(READUL(0x704c) == 0xc0000000 && READUL(0x7050) == UINT32_MAX);
+        assert(READUL(0x7054) == integers[i].sign_extended);
+        assert(READUW(0x7058) == (0x8000 | integers[i].exponent) && READUL(0x705c) == 0x80000000);
         RUN(0, 0xf350);
         assert(cpu_state.fpu.pending_vector == 52);
     }
