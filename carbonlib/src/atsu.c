@@ -5,7 +5,7 @@
 
   Classes:   None.
 
-  Functions: ROMlib_carbon_atsu.
+  Functions: ROMlib_carbon_atsu, ROMlib_carbon_atsu_style_archive_extent.
 
   Origin:    CarbonLib 1.4 ATSUnicodeLib.CL and ATSGlue.CL records and
              Universal Interfaces 3.4.2 ATSUnicode.h.
@@ -2226,7 +2226,7 @@ static int glyph_path_callbacks(enum ats_operation op, const char* name, const R
 }
 
 /* Version 0 stores a 16-byte header, tagged values, feature pairs and axis pairs. */
-static int style_archive_extent(const Byte* data, size_t length, uint32_t* largest_value)
+int ROMlib_carbon_atsu_style_archive_extent(const Byte* data, size_t length, uint32_t* largest_value)
 {
     if (length < 16 || atsu_read(data, 4))
         return 0;
@@ -2345,7 +2345,7 @@ static int style_serialization(enum ats_operation op, const char* name, const RO
     }
     else if (ok) {
         uint32_t largest;
-        if (style_archive_extent(data, length, &largest))
+        if (ROMlib_carbon_atsu_style_archive_extent(data, length, &largest))
             ok = restore_style_archive(ref, args[0], data, largest, &status);
         else
             status = -8800;
@@ -2738,6 +2738,7 @@ static int grow_glyph_vector(const char* name, const ROMlib_carbon_reference* re
 static int style_transform(const ROMlib_carbon_reference* ref, ROMlib_carbon_ppc_frame* call, int setting)
 {
     enum { transform_size = 36, missing_transform = -8796 };
+
     const uint32_t matrix_address = call->words[setting ? 0 : 1];
     const uint32_t group = call->words[setting ? 1 : 0];
     if (!matrix_address)
@@ -2836,6 +2837,7 @@ static int apply_layout_pass(enum ats_operation operation, const char* name, ROM
         morph_options = 0x1c,
         positioning_options = 0x20
     };
+
     _Alignas(16) unsigned char state[0x68] = {0};
     const uint32_t state_address = US_TO_SYN68K(state);
     const uint32_t cache = atsu_read(vector + 0x18, 4);
@@ -2929,6 +2931,7 @@ static int layout_glyph_vector(const ROMlib_carbon_reference* ref, ROMlib_carbon
         return atsu_result(call, noErr);
 
     enum { reduced_options = 0x40000000, prepared_for_layout = 0x08000000 };
+
     unsigned char* vector = ROMlib_carbon_guest_memory(args[0], 0x54, 1);
     if (!vector)
         return 0;
@@ -3046,6 +3049,7 @@ static int calculate_bidi_levels(const char* name, const ROMlib_carbon_reference
         return 0;
 
     enum { implicit_left_to_right = 0x10000000 };
+
     const uint32_t flags = atsu_read(vector + 0x14, 4);
     if (levels) {
         if (!cfp_move(levels, levels + (offset - start), count))
@@ -3102,6 +3106,7 @@ int ROMlib_carbon_atsu(enum ats_operation operation, const char* name, uint32_t 
         return grow_glyph_vector(name, &ref, call);
     if (operation == ats_clear_glyph_vector) {
         enum { glyph_vector_size = 0x54 };
+
         const uint32_t address = call->words[0];
         if (!address)
             return atsu_result(call, paramErr);

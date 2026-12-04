@@ -2527,4 +2527,47 @@ static int carbon_nqd_NQDOpColor(ROMlib_carbon_ppc_frame* call)
     return nqd_companion_write_color(call, C_OpColor);
 }
 
+static int carbon_nqd_SaveTempMemState(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = nqd_companion_reference("SaveTempMemState", 0x8e14, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+
+    uint32 record;
+    const uint32 slot = US_TO_SYN68K(ref.toc) + 0x1b0c;
+    return call->words[0] && cfp_get(slot, &record) && record && cfp_move(call->words[0], record, 16);
+}
+
+static int carbon_nqd_RestoreTempMemState(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = nqd_companion_reference("RestoreTempMemState", 0x8d68, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 saved = call->words[0];
+    const uint32 slot = US_TO_SYN68K(ref.toc) + 0x1b0c;
+    uint32 current, identity, used, capacity;
+    if (!saved || !cfp_get(saved, &identity) || !cfp_get(saved + 8, &used) || !cfp_get(saved + 0xc, &capacity) ||
+        !cfp_get(slot, &current) || !current)
+        return 0;
+    for (unsigned i = 0; current && i < UINT16_MAX; ++i) {
+        uint32 candidate, next;
+        if (!cfp_get(current, &candidate) || !cfp_get(current + 4, &next))
+            return 0;
+        if (candidate == identity || !next)
+            return cfp_write(current + 0xc, capacity) && cfp_write(current + 8, used) && cfp_write(slot, current);
+        uint32 handle;
+        if (!cfp_private(&ref, 0x3d80c, &current, 1, &handle))
+            return 0;
+        if (handle && !cfp_private(&ref, 0x3d68c, &handle, 1, NULL))
+            return 0;
+        if (!cfp_write(slot, next))
+            return 0;
+        current = next;
+    }
+    return 0;
+}
+
 #endif

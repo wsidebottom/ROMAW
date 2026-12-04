@@ -477,4 +477,228 @@ static int carbon_text_services___NewCServiceWindow(ROMlib_carbon_ppc_frame* cal
     return text_services_companion_new_service_window(call, "__NewCServiceWindow", 0xb698, 0x16a40);
 }
 
+static int text_services_result(ROMlib_carbon_ppc_frame* call, int32 status)
+{
+    call->words[0] = status;
+    return 1;
+}
+
+static int carbon_text_services_TSMRegisterSMNotification(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = text_services_companion_reference("TSMRegisterSMNotification", 0xa9a4, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    return cfp_write(US_TO_SYN68K(ref.toc) + 0x220, call->words[0]);
+}
+
+static int text_services_suspend_script(const ROMlib_carbon_reference* ref, uint32* document)
+{
+    uint32 saved = 0, suspended;
+    const uint32 output = US_TO_SYN68K(&saved);
+    if (!cfp_private(ref, 0x9de4, &output, 1, &suspended))
+        return 0;
+    *document = suspended ? CL(saved) : 0;
+    return 1;
+}
+
+static int text_services_restore_script(uint32 document)
+{
+    uint32 record;
+    return !document || (cfp_get(document, &record) && record && toolbox_utils_write_half(record + 0x18, UINT16_MAX));
+}
+
+static int carbon_text_services___SetDefaultInputMethod(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = text_services_companion_reference("__SetDefaultInputMethod", 0xa480, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 method[] = {call->words[0], call->words[1], 0};
+    uint32 document, status;
+    if (!text_services_suspend_script(&ref, &document))
+        return 0;
+    const bool changed = cfp_private(&ref, 0xa0b8, method, NELEM(method), &status);
+    if (!text_services_restore_script(document) || !changed)
+        return 0;
+    if (!status) {
+        uint16 script;
+        uint32 active;
+        if (!toolbox_utils_read_half(method[1], &script))
+            return 0;
+        const uint32 script_code = (int16)script;
+        if (!cfp_private(&ref, 0x676c, &script_code, 1, &active) ||
+            (active && !cfp_private(&ref, 0x9c70, &script_code, 1, NULL)))
+            return 0;
+    }
+    return text_services_result(call, status);
+}
+
+static int carbon_text_services___SetTextServiceLanguage(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = text_services_companion_reference("__SetTextServiceLanguage", 0xabf8, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 selection = call->words[0];
+    if (!selection || !ROMlib_carbon_guest_memory(selection, 4, 0))
+        return text_services_result(call, paramErr);
+    uint32 globals = 0;
+    uint16 old_script = 0, script;
+    uint32 process, services, document, status;
+    if (!text_services_companion_process(&process) || !text_services_companion_globals(process, &services))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+    const uint32 prepare_args[] = {US_TO_SYN68K(&globals), US_TO_SYN68K(&old_script), services};
+    if (!cfp_private(&ref, 0xa9b0, prepare_args, NELEM(prepare_args), NULL) ||
+        !text_services_suspend_script(&ref, &document))
+        return 0;
+    const bool changed = cfp_private(&ref, 0x9e4c, &selection, 1, &status);
+    if (!text_services_restore_script(document) || !changed || !toolbox_utils_read_half(selection, &script))
+        return 0;
+
+    const uint32 script_code = (int16)script;
+    if (!status) {
+        uint32 active;
+        if (!cfp_private(&ref, 0x676c, &script_code, 1, &active) ||
+            (active && !cfp_private(&ref, 0xab74, NULL, 0, NULL)))
+            return 0;
+    }
+    if (script != CW(old_script)) {
+        Byte* cursor_flags = ROMlib_carbon_guest_memory(CL(globals) + 0x5e, 1, 1);
+        if (!cursor_flags)
+            return 0;
+        *cursor_flags &= (Byte)~3;
+    }
+    return text_services_result(call, status);
+}
+
+static int carbon_text_services___GetDefaultInputMethod(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = text_services_companion_reference("__GetDefaultInputMethod", 0xa524, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 output = call->words[0], language = call->words[1];
+    if (!output || !language || !ROMlib_carbon_guest_memory(output, 4, 1))
+        return text_services_result(call, paramErr);
+    uint32 invalid;
+    uint16 script;
+    if (!cfp_private(&ref, 0x6d60, &language, 1, &invalid))
+        return 0;
+    if (invalid)
+        return text_services_result(call, paramErr);
+    if (!toolbox_utils_read_half(language, &script))
+        return 0;
+    const uint32 script_code = (int16)script;
+    uint32 cached, component;
+    if (!cfp_private(&ref, 0x569c, &script_code, 1, &cached))
+        return 0;
+    if (cached)
+        return cfp_private(&ref, 0x59e4, &script_code, 1, &component) && cfp_write(output, component) &&
+               text_services_result(call, noErr);
+
+    _Alignas(8) uint32 description[5] = {0};
+    const uint32 address = US_TO_SYN68K(description);
+    const uint32 lookup[] = {address, language};
+    uint32 missing;
+    if (!cfp_private(&ref, 0x93cc, lookup, NELEM(lookup), &missing))
+        return 0;
+    const uint32 find[] = {0, address};
+    if (!missing) {
+        if (description[0] == CL(TICK("????")) && description[1] == CL(TICK("????")))
+            return cfp_write(output, 0) && text_services_result(call, -2524);
+        description[4] = CL(0x7fff);
+        if (!cfp_private(&ref, 0x16818, find, NELEM(find), &component) || !cfp_write(output, component))
+            return 0;
+        if (component) {
+            const uint32 cache[] = {script_code, component};
+            return cfp_private(&ref, 0x5984, cache, NELEM(cache), NULL) && cfp_private(&ref, 0x5ad4, NULL, 0, NULL) &&
+                   text_services_result(call, noErr);
+        }
+    }
+
+    uint32 flags;
+    if (!cfp_private(&ref, 0x959c, &language, 1, &flags))
+        return 0;
+    description[0] = CL(TICK("tsvc"));
+    description[1] = CL(TICK("inpm"));
+    description[2] = 0;
+    description[3] = CL(flags);
+    description[4] = CL(0x7fff);
+    if (!cfp_private(&ref, 0x16818, find, NELEM(find), &component) || !cfp_write(output, component))
+        return 0;
+    if (!component)
+        return text_services_result(call, -2501);
+    const uint32 install[] = {component, language};
+    return cfp_private(&ref, 0x98e0, install, NELEM(install), &call->words[0]);
+}
+
+static int carbon_text_services___TSMSetCursor(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = text_services_companion_reference("__TSMSetCursor", 0x47a4, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 point = call->words[0];
+    uint32 process, globals, handle, status;
+    if (!text_services_companion_process(&process) || !text_services_companion_globals(process, &globals) ||
+        !cfp_private(&ref, 0x7090, &point, 1, NULL) || !cfp_get(globals + 0x10, &handle) ||
+        !cfp_private(&ref, 0x6fb4, &handle, 1, &status))
+        return 0;
+    if (status || !handle)
+        return text_services_result(call, 0);
+
+    uint32 record;
+    Byte active;
+    uint16 script;
+    if (!cfp_get(handle, &record) || !record || !toolbox_utils_read_byte(record + 0x12, &active) ||
+        !toolbox_utils_read_half(globals + 6, &script))
+        return 0;
+    if (!active)
+        return text_services_result(call, 0);
+    const uint32 owner[] = {(int16)script, record + 0xa};
+    if (!cfp_private(&ref, 0x88d4, owner, NELEM(owner), &status))
+        return 0;
+    if (status) {
+        const uint32 service[] = {(int16)script, record};
+        uint32 component;
+        if (!cfp_private(&ref, 0x5fe8, service, NELEM(service), &component))
+            return 0;
+        if (component) {
+            Byte* flags = ROMlib_carbon_guest_memory(globals + 0x5e, 1, 1);
+            if (!flags || !cfp_private(&ref, 0x16758, NULL, 0, NULL))
+                return 0;
+            *flags &= (Byte)~1;
+            const uint32 cursor[] = {component, point};
+            const bool dispatched = cfp_private(&ref, 0x167d0, cursor, NELEM(cursor), &status);
+            if (dispatched)
+                *flags = (*flags & (Byte)~1) | (status != 0);
+            if (!cfp_private(&ref, 0x16788, NULL, 0, NULL) || !dispatched)
+                return 0;
+            if (status)
+                return text_services_result(call, 1);
+        }
+    }
+    uint32 old_state;
+    if (!cfp_private(&ref, 0x167a0, &handle, 1, &old_state) || !cfp_private(&ref, 0x16698, &handle, 1, NULL))
+        return 0;
+    uint32 list;
+    uint16 count;
+    bool completed =
+        cfp_get(handle, &record) && record && cfp_get(record + 6, &list) && toolbox_utils_read_half(record + 4, &count);
+    status = 0;
+    for (int i = 0; completed && list && !status && i < (int16)count; ++i) {
+        uint32 cursor[] = {0, point};
+        completed = cfp_get(list + 8, &cursor[0]) && cfp_private(&ref, 0x167d0, cursor, NELEM(cursor), &status) &&
+                    (status || cfp_get(list, &list));
+    }
+    const uint32 restore[] = {handle, old_state};
+    const bool restored = cfp_private(&ref, 0x167b8, restore, NELEM(restore), NULL);
+    return completed && restored && text_services_result(call, status != 0);
+}
+
 #endif

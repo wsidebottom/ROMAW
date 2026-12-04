@@ -5,7 +5,7 @@
 
   Classes:   None.
 
-  Functions: Declares the ATSUI frame dispatcher.
+  Functions: Declares the ATSUI frame dispatcher and style archive validation.
 
   Origin:    CarbonLib 1.4 ATSUnicodeLib.CL and ATSGlue.CL fragments, and
              Universal Interfaces 3.4.2 ATSUnicode.h.
@@ -148,5 +148,7 @@ enum ats_operation {
 
 int ROMlib_carbon_atsu(enum ats_operation operation, const char* name, uint32_t reference_offset,
                        ROMlib_carbon_ppc_frame* call);
+
+int ROMlib_carbon_atsu_style_archive_extent(const unsigned char* data, size_t length, uint32_t* largest_value);
 
 #endif

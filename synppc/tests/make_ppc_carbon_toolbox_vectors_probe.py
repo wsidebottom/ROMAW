@@ -20802,6 +20802,9 @@ def appearance_state_operations(probe):
 
 
 ADDITIONAL_COMPANION_IMPORTS = {
+    "FontManager": ("fs_OpenFonts",),
+    "FMSharedCaches": ("FindTablesInNFNT",),
+    "LayoutCore": ("LLCFreeGlyphRecs", "LLCGetBaselineDeltas"),
     "ATSSupport": (
         "M3x3Normalize",
         "M3x3Inverse",
@@ -20837,6 +20840,14 @@ ADDITIONAL_COMPANION_IMPORTS = {
         "TXNSetTypeAttributes",
         "TXNSetFontDefaults",
     ),
+    "Languages": (
+        "LNGGetProcessRegion",
+        "LNGGetProcessScript",
+        "LNGGetDefaultLanguage",
+        "LNGGetRegionFolderName",
+        "LNGAddRegion",
+        "LNGRemoveRegion",
+    ),
     "ATSUnicodeLib": (
         "ATSUCreateMemorySetting",
         "ATSUDisposeMemorySetting",
@@ -20860,6 +20871,15 @@ ADDITIONAL_COMPANION_IMPORTS = {
         "ATSUGetFontIDs",
         "ATSUCountFontNames",
         "ATSUCountFontVariations",
+        "ATSUGetAllFontFeatures",
+        "ATSUGetFontFeature",
+        "ATSUGetAllFontVariations",
+        "ATSUGetFontVariationValue",
+        "ATSUSetVariations",
+        "ATSUClearFontVariations",
+        "ATSUCalculateBaselineDeltas",
+        "ATSUSetFontFallbacks",
+        "ATSUGetFontFallbacks",
     ),
 }
 
@@ -20954,6 +20974,27 @@ def companion_arithmetic_operations(probe):
     dispatch("ATSUnicodeLib", "ATSUFontCount", 0)
     p.expect(-50, "classic ATS requires a font count output")
 
+    scaler, scaler_offset = raw(bytes([0xA5]) * 36)
+    requirements, requirements_offset = raw(bytes([0xA5]) * 32)
+    dispatch("FontManager", "fs_OpenFonts", scaler, requirements)
+    p.expect(0, "classic font scaler opens caller-owned storage")
+    expect_words(scaler_offset, (0,) * 9, "classic font scaler clears its input record")
+    expect_words(
+        requirements_offset,
+        (0x33C, 0x404, 0x834, 0, 0, 0, 0, 0),
+        "classic font scaler reports per-block memory requirements",
+    )
+
+    nfnt, _ = raw(struct.pack(">9H", 0, 32, 126, 0, 0, 0, 0, 0, 128) + bytes(512))
+    table, table_offset = raw(bytes([0xA5]) * 4)
+    dispatch("FMSharedCaches", "FindTablesInNFNT", nfnt, 0, 0, table)
+    expect_words(table_offset, (0,), "classic NFNT without a height table clears its output")
+
+    dispatch("LayoutCore", "LLCFreeGlyphRecs", 0)
+    p.expect(0, "classic layout disposal accepts an empty glyph record")
+    dispatch("LayoutCore", "LLCGetBaselineDeltas", 0, 0, 0)
+    p.expect(-10, "classic baseline lookup checks required records")
+
     style_output, style_offset = raw(bytes(4))
     dispatch("ATSUnicodeLib", "ATSUCreateStyle", style_output)
     # A System profile without the default font returns an error and an owned style.
@@ -20971,6 +21012,28 @@ def companion_arithmetic_operations(probe):
     dispatch("ATSUnicodeLib", "ATSUGetStyleRefCon", style, atsu_setting)
     p.expect(0, "classic ATS gets the style reference constant")
     expect_words(setting_offset, (0x10203040,), "classic ATS style reference constant round trip")
+    dispatch("ATSUnicodeLib", "ATSUGetAllFontFeatures", style, 0, 0, 0, atsu_setting)
+    p.expect(0, "classic ATS enumerates an empty feature list")
+    expect_words(setting_offset, (0,), "classic ATS reports no features on a new style")
+    dispatch("ATSUnicodeLib", "ATSUGetFontFeature", style, 0, 0, 0)
+    p.expect(-50, "classic ATS rejects an ordinal outside the style feature list")
+    dispatch("ATSUnicodeLib", "ATSUGetAllFontVariations", style, 0, 0, 0, atsu_setting)
+    p.expect(0, "classic ATS enumerates an empty variation list")
+    expect_words(setting_offset, (0,), "classic ATS reports no variations on a new style")
+    axis, _ = raw(b"wght")
+    value, _ = raw(struct.pack(">I", 2 << 16))
+    dispatch("ATSUnicodeLib", "ATSUSetVariations", style, 1, axis, value)
+    p.expect(0, "classic ATS stores a named variation on the style")
+    dispatch("ATSUnicodeLib", "ATSUGetFontVariationValue", style, int.from_bytes(b"wght", "big"), atsu_setting)
+    p.expect(0, "classic ATS reads a stored variation by axis")
+    expect_words(setting_offset, (2 << 16,), "classic ATS preserves the variation value")
+    dispatch("ATSUnicodeLib", "ATSUClearFontVariations", style, 1, axis)
+    p.expect(0, "classic ATS clears the requested variation")
+    dispatch("ATSUnicodeLib", "ATSUGetFontVariationValue", style, int.from_bytes(b"wght", "big"), atsu_setting)
+    p.expect(-0x2261, "classic ATS reports a missing variation after clearing it")
+    expect_words(setting_offset, (0,), "classic ATS zeros the missing variation output")
+    dispatch("ATSUnicodeLib", "ATSUCalculateBaselineDeltas", style, 32, atsu_setting)
+    p.expect(-50, "classic ATS rejects a baseline index outside the 32-class table")
     dispatch("ATSUnicodeLib", "ATSUDisposeStyle", style)
     p.expect(0, "classic ATS disposes a style")
 
@@ -21041,6 +21104,23 @@ def companion_arithmetic_operations(probe):
     p.equal("classic ATS reports names for a valid font")
     dispatch("ATSUnicodeLib", "ATSUCountFontVariations", -1, atsu_setting)
     p.expect(-0x225c, "classic ATS reports an invalid font ID when querying variations")
+    dispatch("ATSUnicodeLib", "ATSUSetFontFallbacks", 0, 0, 4)
+    p.expect(-50, "classic ATS rejects a fallback matching method outside the enumeration")
+    dispatch("ATSUnicodeLib", "ATSUGetFontFallbacks", 0, 0, 0, atsu_setting)
+    p.expect(0, "classic ATS reports the number of configured fallback fonts")
+
+    dispatch("Languages", "LNGGetProcessRegion", 0)
+    p.expect(-50, "Languages requires an output for the current process region")
+    dispatch("Languages", "LNGGetProcessScript", 0, 0, 0)
+    p.expect(-50, "Languages requires a process serial number")
+    dispatch("Languages", "LNGGetDefaultLanguage", -1)
+    p.expect(0, "Languages maps a negative script to the default language")
+    dispatch("Languages", "LNGGetRegionFolderName", -1, 0)
+    p.expect(-50, "Languages rejects a negative region when looking up its folder")
+    dispatch("Languages", "LNGAddRegion", 0, -1, 0)
+    p.expect(-50, "Languages rejects a negative region insertion index")
+    dispatch("Languages", "LNGRemoveRegion", -1)
+    p.expect(-50, "Languages rejects a negative region in the removal list")
 
     leap_day, _ = raw(struct.pack(">14h", 0, 2400, 2, 29, 12, 34, 56, 0, 0, 0, 0, 0, 0, 0))
     dates("__LongDateToSeconds", leap_day, seconds)

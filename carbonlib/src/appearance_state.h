@@ -3818,6 +3818,36 @@ static int carbon_SetTheme(ROMlib_carbon_ppc_frame* call)
     return appearance_set_scenario("SetTheme", 0x7ce8, call);
 }
 
+static int carbon_AreThemeSoundsPlaying(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_load_reference("AppearanceLib", "AreThemeSoundsPlaying", &ref))
+        return 0;
+    if (!appearance_reference_layout(&ref, 0x168f8))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    const uint32 state = US_TO_SYN68K(ref.toc) + 0x4464;
+    Byte active;
+    if (!cfp_private(&ref, 0x15be4, NULL, 0, NULL) || !toolbox_utils_read_byte(state + 0x13d, &active))
+        return 0;
+    const uint32 type = call->words[0];
+    if (!type || !active)
+        return appearance_client_result(call, active);
+    for (unsigned slot = 0; slot < 7; ++slot) {
+        uint32 event, event_type;
+        Byte finished;
+        if (!cfp_get(state + 0x10 + 4 * slot, &event))
+            return 0;
+        if (!event)
+            continue;
+        if (!toolbox_utils_read_byte(event + 0x3d, &finished) || (!finished && !cfp_get(event + 0x2c, &event_type)))
+            return 0;
+        if (!finished && type == event_type)
+            return appearance_client_result(call, 1);
+    }
+    return appearance_client_result(call, 0);
+}
+
 static int carbon_IsValidAppearanceFileType(ROMlib_carbon_ppc_frame* call)
 {
     ROMlib_carbon_reference ref;

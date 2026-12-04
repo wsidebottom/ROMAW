@@ -3113,6 +3113,48 @@ static int carbon_GetMenuItemCommandID(ROMlib_carbon_ppc_frame* call)
            menu_result(call, status);
 }
 
+static int appearance_reference_layout(const ROMlib_carbon_reference* reference, uint32_t offset);
+
+static int appearance_menu_item_refcon2(ROMlib_carbon_ppc_frame* call, bool write)
+{
+    enum { menu_dispatch_vector = 0x0e94, menu_dispatch_slot = 0x25 };
+
+    const char* name = write ? "SetMenuItemRefCon2" : "GetMenuItemRefCon2";
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_load_reference("AppearanceLib", name, &ref))
+        return 0;
+    if (!appearance_reference_layout(&ref, write ? 0x39a34 : 0x39a78))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+
+    uint32 vector;
+    if (!cfp_get(menu_dispatch_vector, &vector))
+        return 0;
+    const int16 item = call->words[1];
+    if (vector && vector != (uint32)(uintptr_t)toolstuff[menu_dispatch_slot].orig) {
+        const ROMlib_carbon_ppc_frame args = {.words = {call->words[0], item, call->words[2]}};
+        uint32 status;
+        return ROMlib_carbon_call_toolbox_vector(menu_dispatch_vector, 0x3ba8, write ? 0x511 : 0x512, &args, &status) &&
+               menu_result(call, (int16)status);
+    }
+    const MenuHandle menu = carbon_menu_handle(call->words[0]);
+    if (!menu || item < 1 || item > ROMlib_menu_item_count(menu))
+        return menu_result(call, paramErr);
+    if (write)
+        return menu_result(call, ROMlib_set_menu_item_refcon2(menu, item, call->words[2]));
+    uint32* output = call->words[2] ? ROMlib_carbon_guest_memory(call->words[2], sizeof *output, 1) : NULL;
+    return menu_result(call, ROMlib_get_menu_item_refcon2(menu, item, output));
+}
+
+static int carbon_appearance_SetMenuItemRefCon2(ROMlib_carbon_ppc_frame* call)
+{
+    return appearance_menu_item_refcon2(call, true);
+}
+
+static int carbon_appearance_GetMenuItemRefCon2(ROMlib_carbon_ppc_frame* call)
+{
+    return appearance_menu_item_refcon2(call, false);
+}
+
 static int carbon_GetMenuItemPencilGlyph(ROMlib_carbon_ppc_frame* call)
 {
     enum { menu_dispatch_vector = 0x0e94, menu_dispatch_slot = 0x25 };

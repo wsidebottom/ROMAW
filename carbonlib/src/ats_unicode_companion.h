@@ -15,6 +15,8 @@
 #ifndef ROMAW_CARBON_ATS_UNICODE_COMPANION_H
 #define ROMAW_CARBON_ATS_UNICODE_COMPANION_H
 
+#include "atsu.h"
+
 static int ats_unicode_companion_reference(const char* name, uint32 offset, ROMlib_carbon_ppc_frame* call,
                                            ROMlib_carbon_reference* reference)
 {
@@ -2140,5 +2142,434 @@ ATS_UNICODE_LAYOUT_ENTRY(ATSUGetSoftLineBreaks, 0x2700, 0x164e4, 6, 1, 2)
 ATS_UNICODE_LAYOUT_ENTRY(ATSUClearSoftLineBreaks, 0x27e8, 0x16600, 3, 1, 2)
 ATS_UNICODE_LAYOUT_ENTRY(ATSUMatchFontsToText, 0x28c0, 0x14ec0, 6, 1, 2)
 #undef ATS_UNICODE_LAYOUT_ENTRY
+
+static int ats_unicode_style_settings(uint32 style, bool variation, uint32* count, const uint8** records)
+{
+    uint32 raw_count = 0, raw_address = 0;
+    const uint32 query[] = {style, US_TO_SYN68K(&raw_count), US_TO_SYN68K(&raw_address)};
+    if (!ats_unicode_virtual(style, variation ? 0x90 : 0x98, query, NELEM(query), NULL))
+        return 0;
+    *count = CL(raw_count);
+    const uint32 stride = variation ? 8 : 4;
+    if (*count > UINT32_MAX / stride)
+        return 0;
+    *records = *count ? ROMlib_carbon_guest_memory(CL(raw_address), *count * stride, 0) : NULL;
+    return !*count || *records;
+}
+
+static int ats_unicode_read_style_settings(const char* name, uint32 entry, bool variation, bool all,
+                                           ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_unicode_companion_reference(name, entry, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32* args = call->words;
+    if (variation && !all && !args[2])
+        return ats_unicode_result(call, paramErr);
+    const int32 status = ats_unicode_style_status(args[0]);
+    if (status)
+        return ats_unicode_result(call, status);
+    uint32 count;
+    const uint8* bytes;
+    if (!ats_unicode_style_settings(args[0], variation, &count, &bytes))
+        return 0;
+    if (!all && variation) {
+        for (uint32 i = 0; i < count; ++i) {
+            if (ats_unicode_sfnt_word(bytes + i * 8) == args[1])
+                return cfp_write(args[2], ats_unicode_sfnt_word(bytes + i * 8 + 4)) && ats_unicode_result(call, noErr);
+        }
+        return cfp_write(args[2], 0) && ats_unicode_result(call, -0x2261);
+    }
+    const uint32 width = variation ? 4 : 2, stride = 2 * width;
+    if (!all) {
+        if (args[1] >= count)
+            return ats_unicode_result(call, paramErr);
+        const uint8* pair = bytes + args[1] * stride;
+        return ats_unicode_font_copy(args[2], pair, width) && ats_unicode_font_copy(args[3], pair + width, width) &&
+               ats_unicode_result(call, noErr);
+    }
+    if (!ats_unicode_font_output(args[4], count))
+        return 0;
+    const uint32 copied = args[1] < count ? args[1] : count;
+    if (copied) {
+        uint8* first = args[2] ? ROMlib_carbon_guest_memory(args[2], copied * width, 1) : NULL;
+        uint8* second = args[3] ? ROMlib_carbon_guest_memory(args[3], copied * width, 1) : NULL;
+        if ((args[2] && !first) || (args[3] && !second))
+            return 0;
+        for (uint32 i = 0; i < copied; ++i) {
+            const uint8* pair = bytes + i * stride;
+            if (first)
+                memmove(first + i * width, pair, width);
+            if (second)
+                memmove(second + i * width, pair + width, width);
+        }
+    }
+    return ats_unicode_result(call, noErr);
+}
+
+static int carbon_ats_unicode_ATSUGetFontFeature(ROMlib_carbon_ppc_frame* call)
+{
+    return ats_unicode_read_style_settings("ATSUGetFontFeature", 0x3690, false, false, call);
+}
+
+static int carbon_ats_unicode_ATSUGetAllFontFeatures(ROMlib_carbon_ppc_frame* call)
+{
+    return ats_unicode_read_style_settings("ATSUGetAllFontFeatures", 0x3718, false, true, call);
+}
+
+static int carbon_ats_unicode_ATSUGetFontVariationValue(ROMlib_carbon_ppc_frame* call)
+{
+    return ats_unicode_read_style_settings("ATSUGetFontVariationValue", 0x38d8, true, false, call);
+}
+
+static int carbon_ats_unicode_ATSUGetAllFontVariations(ROMlib_carbon_ppc_frame* call)
+{
+    return ats_unicode_read_style_settings("ATSUGetAllFontVariations", 0x3968, true, true, call);
+}
+
+static int ats_unicode_set_style_settings(const char* name, uint32 entry, bool variation, ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_unicode_companion_reference(name, entry, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32* args = call->words;
+    const uint32 count = args[1], width = variation ? 4 : 2;
+    if (!args[2] || !args[3])
+        return ats_unicode_result(call, paramErr);
+    const int32 status = ats_unicode_style_status(args[0]);
+    if (status)
+        return ats_unicode_result(call, status);
+    if (!count)
+        return ats_unicode_result(call, noErr);
+    if (count > UINT32_MAX / width || (!variation && count > UINT16_MAX))
+        return ats_unicode_result(call, paramErr);
+    const uint8* first = ROMlib_carbon_guest_memory(args[2], count * width, 0);
+    const uint8* second = ROMlib_carbon_guest_memory(args[3], count * width, 0);
+    if (!first || !second)
+        return 0;
+    uint32 result = noErr;
+    for (uint32 i = 0; i < count; ++i) {
+        if (variation) {
+            uint32 pair[2];
+            memcpy(&pair[0], first + i * width, width);
+            memcpy(&pair[1], second + i * width, width);
+            const uint32 set[] = {args[0], US_TO_SYN68K(pair)};
+            if (!cfp_private(&reference, 0xc0a8, set, NELEM(set), &result))
+                return 0;
+            if (result)
+                break;
+        }
+        else {
+            const uint32 set[] = {args[0], ats_unicode_sfnt_short(first + i * width),
+                                  ats_unicode_sfnt_short(second + i * width)};
+            if (!cfp_private(&reference, 0xbc80, set, NELEM(set), &result))
+                return 0;
+        }
+    }
+    return (!variation || ats_unicode_bump_style(&reference, args[0])) && ats_unicode_result(call, result);
+}
+
+static int carbon_ats_unicode_ATSUSetFontFeatures(ROMlib_carbon_ppc_frame* call)
+{
+    return ats_unicode_set_style_settings("ATSUSetFontFeatures", 0x35e8, false, call);
+}
+
+static int carbon_ats_unicode_ATSUSetVariations(ROMlib_carbon_ppc_frame* call)
+{
+    return ats_unicode_set_style_settings("ATSUSetVariations", 0x3830, true, call);
+}
+
+static int ats_unicode_remove_style_setting(const ROMlib_carbon_reference* reference, uint32 style, uint32 key,
+                                            bool variation)
+{
+    const uint32 field = variation ? 0xa4 : 0x9c, stride = variation ? 8 : 4;
+    uint32 count, address;
+    if (!cfp_get(style + field, &count) || count > UINT32_MAX / stride)
+        return 0;
+    if (!count)
+        return 1;
+    if (!cfp_get(style + field + 4, &address))
+        return 0;
+    uint8* bytes = ROMlib_carbon_guest_memory(address, count * stride, 1);
+    if (!bytes)
+        return 0;
+    for (uint32 i = 0; i < count; ++i) {
+        uint8* record = bytes + stride * i;
+        if (ats_unicode_sfnt_word(record) != key)
+            continue;
+        if (count == 1) {
+            const uint32 clear[] = {style, 0, 0};
+            return ats_unicode_virtual(style, variation ? 0x40 : 0x48, clear, NELEM(clear), NULL);
+        }
+        memmove(record, record + stride, (count - i - 1) * stride);
+        return cfp_write(style + field, count - 1) && cfp_private(reference, 0x1a220, &style, 1, NULL);
+    }
+    return 1;
+}
+
+static int ats_unicode_clear_style_settings(const char* name, uint32 entry, bool variation,
+                                            ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_unicode_companion_reference(name, entry, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32* args = call->words;
+    const uint32 style = args[0], count = args[1], width = variation ? 4 : 2;
+    int32 status = ats_unicode_style_status(style);
+    if (status)
+        return ats_unicode_result(call, status);
+    if (count == UINT32_MAX) {
+        const uint32 clear[] = {style, 0, 0};
+        if (!ats_unicode_virtual(style, variation ? 0x40 : 0x48, clear, NELEM(clear), NULL))
+            return 0;
+    }
+    else if (!variation && (!args[2] || !args[3] || count > UINT16_MAX))
+        status = paramErr;
+    else if (count && args[2]) {
+        if (count > UINT32_MAX / width)
+            return ats_unicode_result(call, paramErr);
+        const uint8* keys = ROMlib_carbon_guest_memory(args[2], count * width, 0);
+        const uint8* selectors = !variation ? ROMlib_carbon_guest_memory(args[3], count * width, 0) : NULL;
+        if (!keys || (!variation && !selectors))
+            return 0;
+        for (uint32 i = 0; i < count; ++i) {
+            const uint32 key = variation ? ats_unicode_sfnt_word(keys + i * width)
+                                         : ((uint32)ats_unicode_sfnt_short(keys + i * width) << 16) |
+                                               ats_unicode_sfnt_short(selectors + i * width);
+            if (!ats_unicode_remove_style_setting(&reference, style, key, variation))
+                return 0;
+        }
+    }
+    return ats_unicode_bump_style(&reference, style) && ats_unicode_result(call, status);
+}
+
+static int carbon_ats_unicode_ATSUClearFontFeatures(ROMlib_carbon_ppc_frame* call)
+{
+    return ats_unicode_clear_style_settings("ATSUClearFontFeatures", 0x37a8, false, call);
+}
+
+static int carbon_ats_unicode_ATSUClearFontVariations(ROMlib_carbon_ppc_frame* call)
+{
+    return ats_unicode_clear_style_settings("ATSUClearFontVariations", 0x39f8, true, call);
+}
+
+static int ats_unicode_style_handle(const char* name, uint32 entry, bool copy, ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_unicode_companion_reference(name, entry, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 style = call->words[0], address = call->words[1];
+    uint32 data_address;
+    if (!address || !cfp_get(address, &data_address) || !data_address)
+        return ats_unicode_result(call, paramErr);
+    const int32 style_error = ats_unicode_style_status(style);
+    if (style_error)
+        return ats_unicode_result(call, style_error);
+
+    Handle handle = (Handle)SYN68K_TO_US(address);
+    if (copy) {
+        uint32 required;
+        if (!cfp_private(&reference, 0xaefc, &style, 1, &required))
+            return 0;
+        if (required < 16 || required > INT32_MAX)
+            return ats_unicode_result(call, memFullErr);
+        SetHandleSize(handle, required);
+        const OSErr error = MemError();
+        if (error)
+            return ats_unicode_result(call, error);
+    }
+    const Size size = GetHandleSize(handle);
+    if (size < 16)
+        return ats_unicode_result(call, -0x2260);
+    const SignedByte state = HGetState(handle);
+    HLock(handle);
+    const OSErr lock_error = MemError();
+    if (lock_error)
+        return ats_unicode_result(call, lock_error);
+
+    uint32 status = noErr, required;
+    int ok = cfp_get(address, &data_address);
+    const uint8* bytes = ok ? ROMlib_carbon_guest_memory(data_address, size, copy) : NULL;
+    ok = bytes != NULL;
+    if (ok) {
+        if (!copy && !ROMlib_carbon_atsu_style_archive_extent(bytes, size, &required))
+            status = -0x2260;
+        else {
+            uint32 cursor = CL(data_address);
+            const uint32 transfer[] = {style, US_TO_SYN68K(&cursor)};
+            ok = cfp_private(&reference, copy ? 0xb0fc : 0xc29c, transfer, NELEM(transfer), &status);
+        }
+    }
+    HSetState(handle, state);
+    return ok && ats_unicode_result(call, status);
+}
+
+static int carbon_ats_unicode_ATSUCopyToHandle(ROMlib_carbon_ppc_frame* call)
+{
+    return ats_unicode_style_handle("ATSUCopyToHandle", 0x3a78, true, call);
+}
+
+static int carbon_ats_unicode_ATSUPasteFromHandle(ROMlib_carbon_ppc_frame* call)
+{
+    return ats_unicode_style_handle("ATSUPasteFromHandle", 0x3b5c, false, call);
+}
+
+static int carbon_ats_unicode_ATSUCalculateBaselineDeltas(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_unicode_companion_reference("ATSUCalculateBaselineDeltas", 0x32a4, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32* args = call->words;
+    if (!args[2] || args[1] >= 32)
+        return ats_unicode_result(call, paramErr);
+    const int32 status = ats_unicode_style_status(args[0]);
+    if (status)
+        return ats_unicode_result(call, status);
+    uint32 attributes, result;
+    if (!ats_unicode_virtual(args[0], 0xfc, args, 1, &attributes))
+        return 0;
+    const uint32 query[] = {attributes, args[1], args[2]};
+    return cfp_private(&reference, 0x19f50, query, NELEM(query), &result) &&
+           ats_unicode_result(call, result ? -0x2261 : noErr);
+}
+
+static int carbon_ats_unicode_ATSUGetGlyphBounds(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_unicode_companion_reference("ATSUGetGlyphBounds", 0x3a8, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32* args = call->words;
+    const uint16 edge = args[5];
+    if (edge > 2)
+        return ats_unicode_result(call, paramErr);
+    uint32 actual_count;
+    if (!call->stack || call->stack > UINT32_MAX - 0x38 || !cfp_get(call->stack + 0x38, &actual_count))
+        return 0;
+    int32 status;
+    if (!ats_unicode_lock_layout(&reference, args[0], true, &status))
+        return 0;
+    if (status)
+        return ats_unicode_result(call, status);
+    uint32 bounds[] = {args[0], args[3], args[4], args[1], args[2], edge, args[6], args[7], actual_count};
+    int ok = ats_unicode_layout_range(args[0], &bounds[1], &bounds[2], &status);
+    if (ok && !status) {
+        uint32 result;
+        ok = cfp_private(&reference, 0x13228, bounds, NELEM(bounds), &result);
+        if (ok)
+            status = result;
+    }
+    return ats_unicode_unlock_layout(&reference, args[0]) && ok && ats_unicode_result(call, status);
+}
+
+static int ats_unicode_merge_style(const char* name, uint32 entry, bool underwrite, ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_unicode_companion_reference(name, entry, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 source = call->words[0], target = call->words[1];
+    const int32 source_error = ats_unicode_style_status(source);
+    const int32 target_error = source_error ? source_error : ats_unicode_style_status(target);
+    if (target_error)
+        return ats_unicode_result(call, target_error);
+
+    uint32 features, variations, collection, flags;
+    Byte controls;
+    if (!cfp_get(source + 0x9c, &features) || !cfp_get(source + 0xa4, &variations) ||
+        !cfp_get(source + 0xb6, &collection) || !cfp_get(source + 0xbc, &flags) ||
+        !toolbox_utils_read_byte(source + 0xba, &controls))
+        return 0;
+    if (!(features | variations | collection | flags | controls))
+        return ats_unicode_result(call, noErr);
+    if (!underwrite) {
+        const uint32 merge[] = {target, source};
+        return cfp_private(&reference, 0xc664, merge, NELEM(merge), NULL) && ats_unicode_result(call, noErr);
+    }
+
+    _Alignas(16) Byte temporary[0xc8] = {0};
+    const uint32 merged = US_TO_SYN68K(temporary);
+    const uint32 copy[] = {merged, source};
+    if (!cfp_private(&reference, 0x8198, copy, NELEM(copy), NULL))
+        return 0;
+    const uint32 preserve[] = {merged, target};
+    const uint32 assign[] = {target, merged};
+    const int ok = cfp_private(&reference, 0xc664, preserve, NELEM(preserve), NULL) &&
+                   cfp_private(&reference, 0x8438, assign, NELEM(assign), NULL) &&
+                   ats_unicode_bump_style(&reference, target);
+    return cfp_private(&reference, 0x8270, &merged, 1, NULL) && ok && ats_unicode_result(call, noErr);
+}
+
+static int carbon_ats_unicode_ATSUOverwriteAttributes(ROMlib_carbon_ppc_frame* call)
+{
+    return ats_unicode_merge_style("ATSUOverwriteAttributes", 0x2fe8, false, call);
+}
+
+static int carbon_ats_unicode_ATSUUnderwriteAttributes(ROMlib_carbon_ppc_frame* call)
+{
+    return ats_unicode_merge_style("ATSUUnderwriteAttributes", 0x30a0, true, call);
+}
+
+static int carbon_ats_unicode_ATSUSetFontFallbacks(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_unicode_companion_reference("ATSUSetFontFallbacks", 0x3ff0, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    uint32 count = call->words[0];
+    const uint32 source = call->words[1], toc = US_TO_SYN68K(reference.toc);
+    uint16 method = call->words[2];
+    if (method > 3 || (count && !source) || count > INT32_MAX / 4)
+        return ats_unicode_result(call, paramErr);
+    if (!count && method >= 2)
+        method -= 2;
+    if (method < 2)
+        count = 0;
+
+    const uint8* fonts = count ? ROMlib_carbon_guest_memory(source, count * 4, 0) : NULL;
+    if (count && !fonts)
+        return 0;
+    for (uint32 i = 0; i < count; ++i) {
+        const uint32 id = ats_unicode_sfnt_word(fonts + 4 * i);
+        uint32 font;
+        if (!cfp_private(&reference, 0x19f68, &id, 1, &font))
+            return 0;
+        if (!font)
+            return ats_unicode_result(call, paramErr);
+        if (!cfp_private(&reference, 0x19f80, &font, 1, NULL))
+            return 0;
+    }
+
+    uint32 previous, method_address;
+    if (!cfp_get(toc + 0x58c, &previous) || !cfp_get(toc - 0xc8, &method_address) ||
+        !ROMlib_carbon_guest_memory(method_address, 2, 1))
+        return 0;
+    uint32 replacement = 0;
+    if (count) {
+        const uint32 allocate[] = {count * 4, 0};
+        if (!cfp_private(&reference, 0x5e10, allocate, NELEM(allocate), &replacement))
+            return 0;
+        if (!replacement)
+            return ats_unicode_result(call, memFullErr);
+        if (!ats_unicode_font_copy(replacement, fonts, count * 4)) {
+            cfp_private(&reference, 0x59bc, &replacement, 1, NULL);
+            return 0;
+        }
+    }
+    if (!cfp_private(&reference, 0x18d3c, NULL, 0, NULL)) {
+        if (replacement)
+            cfp_private(&reference, 0x59bc, &replacement, 1, NULL);
+        return 0;
+    }
+    if (!cfp_write(toc + 0x58c, replacement) || !cfp_write(toc + 0x588, count) ||
+        !toolbox_utils_write_half(method_address, method))
+        return 0;
+    return (!previous || cfp_private(&reference, 0x59bc, &previous, 1, NULL)) && ats_unicode_result(call, noErr);
+}
 
 #endif
