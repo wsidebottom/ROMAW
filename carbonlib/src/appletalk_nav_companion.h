@@ -824,4 +824,242 @@ static int carbon_appletalk_nav_ParseAppleTalkURL(ROMlib_carbon_ppc_frame* call)
     return appletalk_result(call, status);
 }
 
+enum { appletalk_afp_unavailable = -2804 };
+
+static int appletalk_create_shared_volumes(ROMlib_carbon_ppc_frame* call, const char* name, uint32 offset,
+                                           bool callback)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = appletalk_nav_companion_reference(name, offset, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    uint32 entry;
+    if (!cfp_get(US_TO_SYN68K(ref.toc) + 0x1c, &entry))
+        return 0;
+    if (!entry)
+        return appletalk_result(call, appletalk_afp_unavailable);
+    if (!call->stack || call->stack > UINT32_MAX - 0x44)
+        return 0;
+
+    uint32 args[12] = {call->words[1], call->words[0], call->words[2], call->words[3], call->words[4], 0, 0, 0};
+    if (callback) {
+        memcpy(args + 5, call->words + 5, 3 * sizeof *args);
+        for (unsigned index = 0; index < 4; ++index)
+            if (!cfp_get(call->stack + 0x38 + index * 4, &args[8 + index]))
+                return 0;
+    }
+    else {
+        args[7] = call->words[5];
+        args[8] = call->words[6];
+        args[9] = call->words[7];
+        if (!cfp_get(call->stack + 0x38, &args[10]) || !cfp_get(call->stack + 0x3c, &args[11]))
+            return 0;
+    }
+    uint32 result;
+    return cfp_private(&ref, 0x7160, args, NELEM(args), &result) && appletalk_result(call, result);
+}
+
+static int carbon_appletalk_nav_ATCreateSharedVolumesEnumeratorCB(ROMlib_carbon_ppc_frame* call)
+{
+    return appletalk_create_shared_volumes(call, "ATCreateSharedVolumesEnumeratorCB", 0x20, true);
+}
+
+static int carbon_appletalk_nav_ATCreateSharedVolumesEnumerator(ROMlib_carbon_ppc_frame* call)
+{
+    return appletalk_create_shared_volumes(call, "ATCreateSharedVolumesEnumerator", 0x8c, false);
+}
+
+static int carbon_appletalk_nav_ATDeleteSharedVolumesEnumerator(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = appletalk_nav_companion_reference("ATDeleteSharedVolumesEnumerator", 0x1d4, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    uint32 entry, result;
+    if (!cfp_get(US_TO_SYN68K(ref.toc) + 0x20, &entry))
+        return 0;
+    if (!entry)
+        return appletalk_result(call, appletalk_afp_unavailable);
+    return cfp_private(&ref, 0x70b8, call->words, 1, &result) && appletalk_result(call, result);
+}
+
+static int appletalk_sort_or_cancel(ROMlib_carbon_ppc_frame* call, const char* name, uint32 offset, bool zones,
+                                    bool cancel)
+{
+    ROMlib_carbon_reference ref;
+    int disposition = appletalk_nav_companion_reference(name, offset, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 object = call->words[0];
+    if (!object)
+        return appletalk_result(call, appletalk_bad_enumerator);
+    uint32 state;
+    disposition = appletalk_enum_state(&ref, object, zones, call, &state);
+    if (disposition != 1)
+        return disposition == 2;
+    if (zones || cancel) {
+        if (!cfp_private(&ref, cancel ? 0xa14 : 0x3f80, &state, 1, NULL))
+            return 0;
+    }
+    else {
+        uint32 items, count;
+        if (!cfp_get(state + 0xb68, &items) || !cfp_get(state + 0xb78, &count))
+            return 0;
+        const uint32 sort[] = {items, count, 0x20};
+        if (!cfp_private(&ref, 0x3650, sort, NELEM(sort), NULL))
+            return 0;
+    }
+    return appletalk_result(call, noErr);
+}
+
+static int carbon_appletalk_nav_ATSortZones(ROMlib_carbon_ppc_frame* call)
+{
+    return appletalk_sort_or_cancel(call, "ATSortZones", 0x16f0, true, false);
+}
+
+static int carbon_appletalk_nav_ATSortNBPEntities(ROMlib_carbon_ppc_frame* call)
+{
+    return appletalk_sort_or_cancel(call, "ATSortNBPEntities", 0x196c, false, false);
+}
+
+static int carbon_appletalk_nav_ATCancelNBPEntitiesLookup(ROMlib_carbon_ppc_frame* call)
+{
+    return appletalk_sort_or_cancel(call, "ATCancelNBPEntitiesLookup", 0x19b8, false, true);
+}
+
+static int carbon_appletalk_nav_ATStartNBPEntitiesLookup(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    int disposition = appletalk_nav_companion_reference("ATStartNBPEntitiesLookup", 0x187c, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 object = call->words[0];
+    if (!object)
+        return appletalk_result(call, appletalk_bad_enumerator);
+    uint32 state;
+    disposition = appletalk_enum_state(&ref, object, false, call, &state);
+    if (disposition != 1)
+        return disposition == 2;
+    const Byte* requested_type = call->words[3] ? appletalk_pascal_string(call->words[3]) : NULL;
+    Str255 type = "\001=";
+    if (call->words[3]) {
+        if (!requested_type)
+            return 0;
+        memcpy(type, requested_type, requested_type[0] + 1);
+    }
+    uint32 local_mode;
+    if (!cfp_get(US_TO_SYN68K(ref.toc) + 0x10c, &local_mode))
+        return 0;
+    if ((Byte)call->words[6] && !cfp_private(&ref, 0x774, &state, 1, NULL))
+        return 0;
+    const uint32 type_address = US_TO_SYN68K(type);
+    const uint32 zone_address = call->words[2];
+    uint32 result;
+    if (call->words[1] != local_mode) {
+        const uint32 args[] = {state, call->words[1], zone_address, type_address, call->words[4], call->words[5]};
+        return cfp_private(&ref, 0x650, args, NELEM(args), &result) && appletalk_result(call, result);
+    }
+    if (!cfp_native_frame(carbon_appletalk_nav_ATNetworkHasZones, NULL, 0, &result))
+        return 0;
+    if (!result) {
+        const Byte* zone = appletalk_pascal_string(zone_address);
+        if (!zone)
+            return 0;
+        if (zone[0] != 1 || zone[1] != '*')
+            return appletalk_result(call, noErr);
+    }
+    const uint32 args[] = {state, call->words[4], call->words[5], type_address, zone_address};
+    return cfp_private(&ref, 0x480, args, NELEM(args), &result) && appletalk_result(call, result);
+}
+
+static int carbon_appletalk_nav_ATLibraryVersion(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = appletalk_nav_companion_reference("ATLibraryVersion", 0x1dec, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    _Alignas(4) Byte version[0x20a] = {0};
+    _Alignas(4) Byte resource_scope[8] = {0};
+    const uint32 scope = US_TO_SYN68K(resource_scope);
+    if (!cfp_private(&ref, 0x33f4, &scope, 1, NULL))
+        return 0;
+    const uint32 load[] = {US_TO_SYN68K(version), 1, UINT32_MAX, 1};
+    const bool loaded = cfp_private(&ref, 0x302c, load, NELEM(load), NULL);
+    const uint32 dispose[] = {scope, UINT32_MAX};
+    uint32 version_number;
+    return cfp_private(&ref, 0x34ac, dispose, NELEM(dispose), NULL) && loaded &&
+           cfp_get(load[0] + 0x206, &version_number) && appletalk_result(call, version_number);
+}
+
+static int carbon_appletalk_nav_DisposeAppleTalkURL(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = appletalk_nav_companion_reference("DisposeAppleTalkURL", 0x1f4c, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 url = call->words[0];
+    if (!url)
+        return 1;
+    uint32 flags;
+    if (url < 4 || !cfp_get(url - 4, &flags) || !cfp_write(url - 4, 0u - flags))
+        return 0;
+    if (flags)
+        return 1;
+    uint32 handle;
+    const uint32 block = url - 4;
+    return cfp_private(&ref, 0x7088, &block, 1, &handle) && cfp_private(&ref, 0x70a0, &handle, 1, NULL);
+}
+
+static int carbon_appletalk_nav_NavigationAPIInit(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = appletalk_nav_companion_reference("NavigationAPIInit", 0x28b0, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    uint32 result;
+    return cfp_private(&ref, 0x6bb8, NULL, 0, NULL) && cfp_private(&ref, 0x330c, call->words, 1, NULL) &&
+           cfp_native_frame(carbon_appletalk_nav_ATInitNavigationAPI, NULL, 0, &result) &&
+           appletalk_result(call, result);
+}
+
+static int carbon_appletalk_nav_NavigationAPITerm(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = appletalk_nav_companion_reference("NavigationAPITerm", 0x28e8, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    uint32 result;
+    return cfp_private(&ref, 0x336c, NULL, 0, NULL) &&
+           cfp_native_frame(carbon_appletalk_nav_ATCloseNavigationAPI, NULL, 0, NULL) &&
+           cfp_private(&ref, 0x6c04, NULL, 0, &result) && appletalk_result(call, result);
+}
+
+static int carbon_appletalk_nav_IsLocalAFPURL(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = appletalk_nav_companion_reference("IsLocalAFPURL", 0x4bd0, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    uint32 local, valid;
+    const uint32 address = call->words[0];
+    if (!cfp_private(&ref, 0x3908, NULL, 0, &local) || !cfp_private(&ref, 0x7568, &address, 1, &valid))
+        return 0;
+    if (!(Byte)valid)
+        return appletalk_result(call, 0);
+    uint32 available, url_length, name_length;
+    if (!local || !cfp_get(local, &available))
+        return 0;
+    if (!available)
+        return appletalk_result(call, 0);
+    const Byte* url = appletalk_c_string(address, &url_length);
+    const Byte* name = appletalk_c_string(local + 4, &name_length);
+    if (!url || !name)
+        return 0;
+    const char* match = strstr((const char*)url, (const char*)name);
+    if (match)
+        return appletalk_result(call, match[name_length] < '0' || match[name_length] > '9');
+    name = appletalk_c_string(local + 0x14, &name_length);
+    return name && appletalk_result(call, name_length && strstr((const char*)url, (const char*)name));
+}
+
 #endif

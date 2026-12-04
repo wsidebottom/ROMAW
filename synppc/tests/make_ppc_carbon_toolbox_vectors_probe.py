@@ -20802,8 +20802,17 @@ def appearance_state_operations(probe):
 
 
 ADDITIONAL_COMPANION_IMPORTS = {
-    "Navigation Real": ("GetBoundsNavigationPanel", "GetScanStateNavigationPanel"),
-    "AppleTalk Navigation Real": ("DecodeURLStr", "FindHostInURL", "IsHTTPURL"),
+    "Navigation Real": ("GetBoundsNavigationPanel", "GetScanStateNavigationPanel", "__NavGetDefaultDialogOptions"),
+    "AppleTalk Navigation Real": (
+        "DecodeURLStr",
+        "FindHostInURL",
+        "IsHTTPURL",
+        "ATSortZones",
+        "ATSortNBPEntities",
+        "ATCancelNBPEntitiesLookup",
+    ),
+    "Memory Manager": ("MMMove", "MMGetHeap"),
+    "OFAServices": ("OFAStartStreaming", "OFACreateStreamingTask", "OFAEndStreaming"),
     "Translation": (
         "GetTranslatorMgrGlobalsLocation",
         "GetTranslationManagerStatus",
@@ -21179,6 +21188,55 @@ def companion_navigation_operations(probe):
     p.call("DecodeURLStr", library=library)
     probe.arguments((probe.slot(offset),), 0)
     p.expect(0x03612062, "classic Pascal URL decoding compacts percent escapes")
+
+
+    options, options_offset = fixture_pointer_and_offset(probe, bytes([0xA5]) * 0x612)
+    check("Navigation Real", "__NavGetDefaultDialogOptions", (options,), 0, "classic Navigation fills option defaults")
+    probe.arguments((probe.slot(options_offset),), 0)
+    p.expect(0, "classic Navigation initializes the options version")
+    probe.arguments((probe.slot(options_offset + 4),), 0)
+    p.expect(0x00E4FFFF, "classic Navigation initializes flags and the horizontal origin")
+
+    for name in ("ATSortZones", "ATSortNBPEntities", "ATCancelNBPEntitiesLookup"):
+        check("AppleTalk Navigation Real", name, (0,), 2, "classic AppleTalk requires an enumerator")
+
+
+def companion_heap_scaler_operations(probe):
+    p = probe.p
+
+    def call(library, name, *arguments):
+        probe.arguments(arguments, 0)
+        p.call(name, library=library)
+
+    memory = "Memory Manager"
+    buffer, offset = fixture_pointer_and_offset(probe, b"abcdef\x00\x00")
+    call(memory, "MMMove", probe.ptr(offset + 1), buffer, 5)
+    probe.arguments((probe.slot(offset),), 0)
+    p.expect(0x61616263, "Memory Manager moves overlapping bytes in the correct direction")
+    probe.arguments((probe.slot(offset + 4),), 0)
+    p.expect(0x64650000, "Memory Manager copies the complete overlapping range")
+    call(memory, "MMGetHeap", 0)
+    p.expect(0, "Memory Manager returns no owner for a null block")
+
+    ofa = "OFAServices"
+    stream, stream_offset = fixture_pointer_and_offset(probe, bytes(24))
+    holder, holder_offset = fixture_pointer_and_offset(probe, bytes(4))
+    probe.arguments((stream, holder), 0)
+    p.emit(0x90640000)
+    call(ofa, "OFAStartStreaming", holder)
+    p.expect(0, "OFA starts an idle stream")
+    call(ofa, "OFAStartStreaming", holder)
+    p.expect(9, "OFA rejects starting an active stream")
+    call(ofa, "OFACreateStreamingTask", holder, 0x12345678, 0x90ABCDEF)
+    p.expect(0, "OFA associates a task with a started stream")
+    probe.arguments((probe.slot(stream_offset + 4),), 0)
+    p.expect(0x12345678, "OFA preserves the streaming task callback")
+    call(ofa, "OFAEndStreaming", probe.ptr(holder_offset), -50)
+    p.expect(-50, "OFA returns the streaming completion status")
+    probe.arguments((probe.slot(stream_offset),), 0)
+    p.expect(0, "OFA returns the stream to idle")
+    probe.arguments((probe.slot(stream_offset + 0x14),), 0)
+    p.expect(-50, "OFA retains the streaming completion status")
 
 
 def companion_script_operations(probe):
@@ -22814,6 +22872,7 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
             probe.section("Script variables and script runs", lambda: companion_script_operations(probe))
             probe.section("Classic Translation manager state", lambda: companion_translation_operations(probe))
             probe.section("Classic Navigation panel and URL handling", lambda: companion_navigation_operations(probe))
+            probe.section("Classic heap and scaler streaming", lambda: companion_heap_scaler_operations(probe))
             probe.section("Classic Textension object state", lambda: classic_textension_state_operations(probe))
     if file_entries:
         probe.section("File Manager parameter-block trap dispatch", lambda: file_parameter_blocks(probe, file_entries))

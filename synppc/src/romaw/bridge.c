@@ -731,6 +731,7 @@ PRIVATE OSErr ppc_register_system_members(ppc_context* ctx, FSSpecPtr spec)
         const char* name;
     } members[] = {
         /* Registration prepends members. Load these after the existing Toolbox prerequisites. */
+        {1, "Memory Manager"}, {52, "OFAServices"},
         {52, "Translation"}, {64, "Navigation Real"}, {64, "AppleTalk Navigation Real"},
         {64, "Textension"}, {1, "ScriptUtils"}, {1, "Resources"},      {52, "TextServices"},  {52, "MemoryMgr"},
         {52, "IconUtils"},  {52, "ATSGlue"},    {64, "Languages"},     {64, "StringCompare"}, {64, "DateTimeUtils"},
