@@ -730,6 +730,8 @@ PRIVATE OSErr ppc_register_system_members(ppc_context* ctx, FSSpecPtr spec)
         INTEGER resource_id;
         const char* name;
     } members[] = {
+        /* Registration prepends members. Load these after the existing Toolbox prerequisites. */
+        {52, "Translation"}, {64, "Navigation Real"}, {64, "AppleTalk Navigation Real"},
         {64, "Textension"}, {1, "ScriptUtils"}, {1, "Resources"},      {52, "TextServices"},  {52, "MemoryMgr"},
         {52, "IconUtils"},  {52, "ATSGlue"},    {64, "Languages"},     {64, "StringCompare"}, {64, "DateTimeUtils"},
         {64, "TextUtils"},  {52, "LayoutCore"}, {52, "ATSUnicodeLib"},
@@ -2628,6 +2630,21 @@ PRIVATE Handle ppc_top_resource_map(void)
     return (Handle)MR(TopMapHndl);
 }
 
+static void ppc_set_top_resource_map(Handle map)
+{
+    HIDDEN_RAW_SET(TopMapHndl_H, RM(map));
+}
+
+static INTEGER ppc_lm_get_cur_map(void)
+{
+    return CW(CurMap);
+}
+
+static void ppc_lm_set_cur_map(INTEGER map)
+{
+    CurMap = CW(map);
+}
+
 static Handle ppc_lm_get_da_strings(INTEGER index)
 {
     return (unsigned)index < NELEM(DAStrings_H) ? HIDDEN_NATIVE(DAStrings_H[index]) : NULL;
@@ -3920,6 +3937,9 @@ PRIVATE const ppc_native_import native_imports[] = {
     {"LMGetDragPattern", ppc_lm_get_drag_pattern, M1(0, 5)},
     {"LMSetDragPattern", ppc_lm_set_drag_pattern, M1(0, 5)},
     {"LMGetTopMapHndl", ppc_top_resource_map, M0(5)},
+    {"LMSetTopMapHndl", ppc_set_top_resource_map, M1(0, 5)},
+    {"LMGetCurMap", ppc_lm_get_cur_map, M0(2)},
+    {"LMSetCurMap", ppc_lm_set_cur_map, M1(0, 2)},
     {"LMGetDAStrings", ppc_lm_get_da_strings, M1(5, 2)},
     {"LMSetDAStrings", ppc_lm_set_da_strings, M2(0, 5, 2)},
     {"LMGetCurApRefNum", ppc_cur_ap_ref, M0(2)},

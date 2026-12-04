@@ -20802,6 +20802,14 @@ def appearance_state_operations(probe):
 
 
 ADDITIONAL_COMPANION_IMPORTS = {
+    "Navigation Real": ("GetBoundsNavigationPanel", "GetScanStateNavigationPanel"),
+    "AppleTalk Navigation Real": ("DecodeURLStr", "FindHostInURL", "IsHTTPURL"),
+    "Translation": (
+        "GetTranslatorMgrGlobalsLocation",
+        "GetTranslationManagerStatus",
+        "IsOpenableTypeListValid",
+        "UpdateTranslationProgress",
+    ),
     "FontManager": ("fs_OpenFonts",),
     "FMSharedCaches": ("FindTablesInNFNT",),
     "LayoutCore": ("LLCFreeGlyphRecs", "LLCGetBaselineDeltas"),
@@ -21126,6 +21134,51 @@ def companion_arithmetic_operations(probe):
     dates("__LongDateToSeconds", leap_day, seconds)
     dates("__LongSecondsToDate", seconds, record)
     expect_words(record_base, (2400, 0x0002001D, 0x000C0022, 0x00380003), "Gregorian leap-century round trip")
+
+
+def companion_translation_operations(probe):
+    p = probe.p
+
+    def dispatch(name, *arguments):
+        probe.arguments(arguments, 0)
+        p.call(name, library="Translation")
+
+    dispatch("GetTranslatorMgrGlobalsLocation")
+    p.nonzero("Translation exposes its live globals pointer slot")
+    dispatch("GetTranslationManagerStatus", 0)
+    p.expect(-50, "Translation requires an output for the current manager status")
+    dispatch("IsOpenableTypeListValid", 0x7472616E, -1)
+    p.expect(0, "Translation invalidates cached type lists for translator documents")
+    dispatch("UpdateTranslationProgress", 0, 0, 0)
+    p.expect(-50, "Translation requires a progress dialog before updating it")
+
+
+def companion_navigation_operations(probe):
+    p = probe.p
+
+    def check(library, name, arguments, expected, label):
+        probe.arguments(arguments, 0)
+        p.call(name, library=library)
+        p.expect(expected, label)
+
+    rect, rect_offset = fixture_pointer_and_offset(probe, bytes(8))
+    panel, _ = fixture_pointer_and_offset(probe, bytes(0x1C0) + struct.pack(">4h", 10, 20, 30, 40))
+    check("Navigation Real", "GetBoundsNavigationPanel", (panel, rect), 0x000A0014, "classic panel copies its bounds")
+    probe.arguments((probe.slot(rect_offset + 4),), 0)
+    p.expect(0x001E0028, "classic panel copies the bottom and right bounds")
+    check("Navigation Real", "GetScanStateNavigationPanel", (0, rect), -50, "classic scan state requires a panel")
+
+    library = "AppleTalk Navigation Real"
+    url, _ = fixture_pointer_and_offset(probe, b"HTTPS://local.example/path\x00")
+    check(library, "IsHTTPURL", (url,), 1, "classic URL parsing accepts the secure HTTP scheme")
+    check(library, "FindHostInURL", (url, rect, probe.ptr(rect_offset + 4)), 1, "classic URL parsing locates a host")
+    probe.arguments((probe.slot(rect_offset + 4),), 0)
+    p.expect(13, "classic URL parsing counts host bytes")
+    encoded, offset = fixture_pointer_and_offset(probe, b"\x05a%20b\x00\x00")
+    probe.arguments((encoded,), 0)
+    p.call("DecodeURLStr", library=library)
+    probe.arguments((probe.slot(offset),), 0)
+    p.expect(0x03612062, "classic Pascal URL decoding compacts percent escapes")
 
 
 def companion_script_operations(probe):
@@ -22759,6 +22812,8 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
         if not original_only:
             probe.section("ATS matrices and signed long dates", lambda: companion_arithmetic_operations(probe))
             probe.section("Script variables and script runs", lambda: companion_script_operations(probe))
+            probe.section("Classic Translation manager state", lambda: companion_translation_operations(probe))
+            probe.section("Classic Navigation panel and URL handling", lambda: companion_navigation_operations(probe))
             probe.section("Classic Textension object state", lambda: classic_textension_state_operations(probe))
     if file_entries:
         probe.section("File Manager parameter-block trap dispatch", lambda: file_parameter_blocks(probe, file_entries))
