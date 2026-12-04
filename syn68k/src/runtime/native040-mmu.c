@@ -294,6 +294,19 @@ __attribute__((used, noinline)) Syn68kMMU040Access native040_bus_move16(Syn68kMM
     return syn68k_mmu040_move16(native040_bind_memory(&frame, &bound), address, fc, writing, bytes);
 }
 
+__attribute__((used, noinline)) Syn68kMMU040Access native040_bus_move16_pair(Syn68kMMU040Memory* memory,
+                                                                             uint32_t source, uint32_t destination,
+                                                                             unsigned fc, unsigned char bytes[16],
+                                                                             Syn68kMMU040Access* read_access)
+{
+    Syn68kNative040MMU frame = {.memory = memory};
+    if (memory && memory->native)
+        frame.ram = memory->native->ram;
+    NativeMemory bound;
+    return syn68k_mmu040_move16_pair(native040_bind_memory(&frame, &bound), source, destination, fc, bytes,
+                                     read_access);
+}
+
 __attribute__((used, noinline)) Syn68kCache040Snoop native040_bus_snoop(Syn68kMMU040Memory* memory, uint32_t physical,
                                                                         unsigned control, unsigned transfer_type,
                                                                         unsigned size, int writing,

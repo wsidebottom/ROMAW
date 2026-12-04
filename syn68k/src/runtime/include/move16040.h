@@ -50,53 +50,20 @@ static uint32 move16(uint32 pc, unsigned opcode, Syn68kEAContext* context, Syn68
     }
     /* Each burst starts at the longword selected by its own EA and wraps
        within the line. Keep holding-register slots in memory-address order. */
-    uint32 line[4];
-    unsigned char bytes[16];
-    unsigned read_cached = 0;
-    uint32 source_physical = 0;
     if (mapped) {
+        unsigned char bytes[16];
+        Syn68kMMU040Access read_access;
         unsigned fc = cpu_state.sr & SR_SUPERVISOR_BIT ? 5 : 1;
-        context->access = syn68k_mmu040_move16(context->memory, source, fc, 0, bytes);
+        context->access = syn68k_mmu040_move16_pair(context->memory, source, destination, fc, bytes, &read_access);
         if (context->access.translation.fault != MMU040_OK || context->access.bus_error) {
-            context->error = 2;
-            context->fault_address = context->access.logical;
-        }
-        else {
-            source_physical = context->access.translation.physical;
-            read_cached = context->access.cache.completed == 16 && !context->access.cache.cycle.burst;
-            for (unsigned word = 0; word < 4; ++word)
-                line[word] = (uint32)bytes[word * 4] << 24 | (uint32)bytes[word * 4 + 1] << 16 |
-                             (uint32)bytes[word * 4 + 2] << 8 | bytes[word * 4 + 3];
-        }
-    }
-    else
-        for (unsigned i = 0; i < 4; ++i) {
-            unsigned word = ((source >> 2) + i) & 3;
-            line[word] = syn68k_ea_read_memory(context, source_line + word * 4, 4);
-            if (context->error)
-                break;
-        }
-    if (context->error) {
-        uint32 next = integer_exception(step, context, 2, pc, context->fault_address, 7);
-        if (step && mapped)
-            step->move16 = (Syn68kMOVE16Writeback){.address = source & ~3u,
-                                                   .next = pc + length,
-                                                   .source = source,
-                                                   .destination = destination,
-                                                   .command = (opcode & 63) | (other << 6),
-                                                   .state = 5};
-        return next;
-    }
-    if (mapped) {
-        unsigned fc = cpu_state.sr & SR_SUPERVISOR_BIT ? 5 : 1;
-        context->access = syn68k_mmu040_move16(context->memory, destination, fc, 1, bytes);
-        if (context->access.translation.fault != MMU040_OK || context->access.bus_error) {
+            int read_cached = read_access.cache.completed == 16 && !read_access.cache.cycle.burst;
             context->error = 2;
             context->fault_address = context->access.logical;
             /* UMAD item 6: a write-protected same-register MOVE16 loses its
                dirty cached source even though the write never reaches memory. */
             if (mode == 4 && reg == other && read_cached &&
                 context->access.translation.fault == MMU040_WRITE_PROTECTED && context->memory->cache) {
+                uint32 source_physical = read_access.translation.physical;
                 Syn68kCache040* cache = context->memory->cache->state;
                 if (!cache->active)
                     for (unsigned way = 0; way < 4; ++way) {
@@ -105,34 +72,48 @@ static uint32 move16(uint32 pc, unsigned opcode, Syn68kEAContext* context, Syn68
                             entry->valid = 0;
                     }
             }
-        }
-    }
-    else
-        for (unsigned i = 0; i < 4; ++i) {
-            unsigned word = ((destination >> 2) + i) & 3;
-            syn68k_ea_write_memory(context, destination_line + word * 4, 4, line[word]);
-            if (context->error)
-                break;
-        }
-    if (context->error) {
-        uint32 next = integer_exception(step, context, 2, pc, context->fault_address, 7);
-        if (step && mapped) {
-            step->move16 = (Syn68kMOVE16Writeback){.address = destination & ~3u,
+            uint32 next = integer_exception(step, context, 2, pc, context->fault_address, 7);
+            if (!step)
+                return next;
+            if (context->access.writing && !read_access.completed) {
+                /* The descriptor push interrupted the instruction before its
+                   source burst. PD belongs solely to the pushed cache line. */
+                step->cache_restart = 1;
+                return next;
+            }
+            unsigned fault_state =
+                !context->access.writing                                                                           ? 5
+                : read_cached && context->access.cache_table && context->access.cache.fault == CACHE040_PUSH_FAULT ? 7
+                                                                                                                   : 1;
+            step->move16 = (Syn68kMOVE16Writeback){.address = (context->access.writing ? destination : source) & ~3u,
                                                    .next = pc + length,
                                                    .source = source,
                                                    .destination = destination,
                                                    .command = (opcode & 63) | (other << 6),
-                                                   .state = read_cached && context->access.cache_table &&
-                                                                    context->access.cache.fault == CACHE040_PUSH_FAULT
-                                                                ? 7
-                                                                : 1};
-            for (unsigned j = 0; j < 4; ++j)
-                step->move16.data[j] = line[j];
+                                                   .state = fault_state};
+            if (context->access.writing)
+                for (unsigned word = 0; word < 4; ++word)
+                    step->move16.data[word] = (uint32)bytes[word * 4] << 24 | (uint32)bytes[word * 4 + 1] << 16 |
+                                              (uint32)bytes[word * 4 + 2] << 8 | bytes[word * 4 + 3];
+            return next;
         }
-        return next;
     }
-    if (!mapped)
+    else {
+        uint32 line[4];
+        for (unsigned i = 0; i < 4; ++i) {
+            unsigned word = ((source >> 2) + i) & 3;
+            line[word] = syn68k_ea_read_memory(context, source_line + word * 4, 4);
+            if (context->error)
+                return integer_exception(step, context, 2, pc, context->fault_address, 7);
+        }
+        for (unsigned i = 0; i < 4; ++i) {
+            unsigned word = ((destination >> 2) + i) & 3;
+            syn68k_ea_write_memory(context, destination_line + word * 4, 4, line[word]);
+            if (context->error)
+                return integer_exception(step, context, 2, pc, context->fault_address, 7);
+        }
         syn68k_invalidate_checked_write(destination_line, 16);
+    }
     if (mode == 4) {
         EM_AREG(reg) = source + 16;
         EM_AREG(other) = destination + 16;

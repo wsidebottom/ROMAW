@@ -5,7 +5,7 @@
 
   Classes:   None.
 
-  Functions: syn68k_cache040_access, syn68k_cache040_snoop, syn68k_cache040_move16,
+  Functions: syn68k_cache040_access, syn68k_cache040_snoop, syn68k_cache040_move16, syn68k_cache040_move16_hit,
              syn68k_cache040_maintain
 
   Origin:    Existing repository cache implementation, extended with physical snoop support.
@@ -56,8 +56,8 @@ static int read_bus(const Syn68kCache040Bus* bus, uint32_t address, unsigned cha
                     const Syn68kCache040Cycle* cycle, unsigned* inhibit)
 {
     if (!bus->read_cycle)
-        return !!bus->read(bus->opaque, address, bytes, size, cycle->attributes, cycle->fc, cycle->burst,
-                         cycle->beat, cycle->way, inhibit);
+        return !!bus->read(bus->opaque, address, bytes, size, cycle->attributes, cycle->fc, cycle->burst, cycle->beat,
+                           cycle->way, inhibit);
     int status;
     do {
         *inhibit = 0;
@@ -70,8 +70,8 @@ static int write_bus(const Syn68kCache040Bus* bus, uint32_t address, const unsig
                      const Syn68kCache040Cycle* cycle)
 {
     if (!bus->write_cycle)
-        return !!bus->write(bus->opaque, address, bytes, size, cycle->attributes, cycle->fc, cycle->burst,
-                          cycle->beat, cycle->way);
+        return !!bus->write(bus->opaque, address, bytes, size, cycle->attributes, cycle->fc, cycle->burst, cycle->beat,
+                            cycle->way);
     int status;
     do
         status = bus->write_cycle(bus->opaque, address, bytes, size, cycle);
@@ -340,6 +340,11 @@ Syn68kCache040Access syn68k_cache040_transfer(Syn68kCache040* cache, const Syn68
     cache->traffic = CACHE040_NORMAL;
     cache->active = 0;
     return result;
+}
+
+int syn68k_cache040_move16_hit(Syn68kCache040* cache, uint32_t address, uint32_t attributes, uint32_t cacr)
+{
+    return cache && (cacr & 0x80000000u) && ((attributes >> 5) & 3) < 2 && lookup(cache, 0, address);
 }
 
 Syn68kCache040Access syn68k_cache040_move16(Syn68kCache040* cache, const Syn68kCache040Bus* bus, uint32_t address,

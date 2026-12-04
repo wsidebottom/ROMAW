@@ -72,6 +72,7 @@ typedef struct Syn68kCache040 {
 
 /* Extended responses from the physical read_cycle and write_cycle callbacks. */
 enum { CACHE040_CYCLE_RETRY = -1, CACHE040_CYCLE_INHIBIT_BURST = -2 };
+
 /* Whole-beat callbacks. burst is zero for scalar transfers, 16 for a line;
    beat is its transfer index and way identifies the selected data cache line.
    A first-read-beat inhibit response prevents allocation without truncating
@@ -157,6 +158,7 @@ Syn68kCache040Access syn68k_cache040_access(Syn68kCache040*, const Syn68kCache04
 Syn68kCache040Access syn68k_cache040_transfer(Syn68kCache040*, const Syn68kCache040Bus*, uint32_t address, unsigned fc,
                                               unsigned size, int writing, uint32_t value, uint32_t attributes,
                                               uint32_t cacr, int no_allocate, enum Syn68kCache040Traffic traffic);
+int syn68k_cache040_move16_hit(Syn68kCache040*, uint32_t address, uint32_t attributes, uint32_t cacr);
 /* One nonallocating MOVE16 half. Low EA bits 1:0 are ignored; bits 3:2
    select the first longword of the wrapped burst. bytes are in memory order.
    Reads publish only after the entire line succeeds; writes latch all input

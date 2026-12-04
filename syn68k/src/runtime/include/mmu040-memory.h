@@ -119,6 +119,8 @@ typedef struct Syn68kMMU040Native {
     void (*flat_write)(uint32_t address, unsigned size);
     Syn68kMMU040Access (*move16)(Syn68kMMU040Memory*, uint32_t, unsigned, int, unsigned char[16]);
     Syn68kCache040Snoop (*snoop)(Syn68kMMU040Memory*, uint32_t, unsigned, unsigned, unsigned, int, unsigned char[16]);
+    Syn68kMMU040Access (*move16_pair)(Syn68kMMU040Memory*, uint32_t, uint32_t, unsigned, unsigned char[16],
+                                      Syn68kMMU040Access*);
 } Syn68kMMU040Native;
 
 /* Byte, word and longword operands; addresses wrap modulo 2^32. Chunks stop at
@@ -149,6 +151,10 @@ Syn68kMMU040Access syn68k_mmu040_move16(Syn68kMMU040Memory*, uint32_t logical, u
    This consumes an accepted external transaction; it never invokes descriptor
    or operand callbacks. Both physical tag banks obey their snoop transitions.
    The embedding supplies the memory response when intervention is clear. */
+/* Execute both halves. read_access records source progress even when the
+   returned fault is a destination descriptor push before the source burst. */
+Syn68kMMU040Access syn68k_mmu040_move16_pair(Syn68kMMU040Memory*, uint32_t source, uint32_t destination, unsigned fc,
+                                             unsigned char bytes[16], Syn68kMMU040Access* read_access);
 Syn68kCache040Snoop syn68k_mmu040_snoop(Syn68kMMU040Memory*, uint32_t physical, unsigned control,
                                         unsigned transfer_type, unsigned size, int writing, unsigned char bytes[16]);
 /* Cache-aware translation/PTEST without an operand transfer. Ordinary PTEST

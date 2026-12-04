@@ -1,3 +1,13 @@
+/*+===================================================================
+  File:      mapped-move16-descriptor-push-test.c
+
+  Summary:   Verify MOVE16 descriptor pushes, source bus ordering, and guest PD cleanup.
+  Classes:   This C source declares no classes.
+  Functions: main runs the mapped MOVE16 suite; __wrap_syn68k_mmu040_translate and
+             __wrap_syn68k_cache040_move16 count checked translation and line transfers.
+  Origin:    ROMAW mapped cache and MOVE16 regressions.
+  Copyright and Legal notices: See the original SPDX notice below.
+===================================================================+*/
 /* SPDX-License-Identifier: MIT */
 /* Cached-source MOVE16, destination descriptor pushes and guest PD cleanup. */
 #define main cached_cpu_probe_unused
@@ -334,13 +344,18 @@ static void descriptor_case(unsigned mode, unsigned page, unsigned cm, unsigned 
         ++cases;
         return;
     }
-    if (run.reason != SYN68K_MAPPED_EXCEPTION || run.step.vector != 2 || run.step.move16.state != 8) {
-        fprintf(stderr, "descriptor push mode=%u page=%u cm=%u hit=%u form=%u sw=%u dw=%u user=%u "
-                        "trace=%u dirty=%u fault=%u mutate=%u vector=%u state=%u\n",
-                mode,page,cm,hit,form,sw,dw,user,trace,dirty,fault,mutate,run.step.vector,run.step.move16.state);
+    int bus_source = !hit || cm >= 2;
+    if (run.reason != SYN68K_MAPPED_EXCEPTION || run.step.vector != 2 ||
+        run.step.move16.state != (bus_source ? 0u : 8u) || run.step.cache_restart != (unsigned)bus_source ||
+        source_count) {
+        fprintf(stderr,
+                "descriptor push mode=%u page=%u cm=%u hit=%u form=%u sw=%u dw=%u user=%u "
+                "trace=%u dirty=%u fault=%u mutate=%u vector=%u state=%u source_beats=%u\n",
+                mode, page, cm, hit, form, sw, dw, user, trace, dirty, fault, mutate, run.step.vector,
+                run.step.move16.state, source_count);
         abort();
     }
-    assert(!run.step.cache_restart && !source_count && !dest_count && push_count == fault + 1 && !locked_updates);
+    assert(!dest_count && push_count == fault + 1 && !locked_updates);
     assert(cpu.pc == 0x8000 && EM_A0 == initial_a0 && EM_A1 == destination && live_sr() == expected_sr);
     assert(EM_A2 == (mutate ? 0x12345678u : 0) && EM_D5 == (mutate ? 0x55667788u : 0));
     assert(cpu_state.fpu.null_state == !mutate);
@@ -355,8 +370,8 @@ static void descriptor_case(unsigned mode, unsigned page, unsigned cm, unsigned 
     unsigned sp = EM_A7;
     assert(visible(sp, 2) == expected_sr && visible(sp + 2, 4) == 0x8000 && visible(sp + 6, 2) == 0x7008);
     assert(visible(sp + 12, 2) == (0x200 | (push_size == 16 ? 0x60 : 0)) && !visible(sp + 14, 2));
-    assert(visible(sp + 16, 2) == (0xe8 | (user ? 1 : 5)) && !visible(sp + 18, 2));
-    assert(visible(sp + 20, 4) == push_address && visible(sp + 32, 4) == (destination & ~3u) &&
+    assert(visible(sp + 16, 2) == (bus_source ? 0u : (0xe8 | (user ? 1u : 5u))) && !visible(sp + 18, 2));
+    assert(visible(sp + 20, 4) == push_address && visible(sp + 32, 4) == (bus_source ? 0u : destination & ~3u) &&
            visible(sp + 40, 4) == push_address);
     for (unsigned i = 0; i < 4; ++i)
         assert(visible(sp + 44 + i * 4, 4) == descriptor[i]);
@@ -375,15 +390,18 @@ static void descriptor_case(unsigned mode, unsigned page, unsigned cm, unsigned 
     assert(EM_A1 == (form == 4 ? destination + 16 : destination) && EM_D2 == 0xaabbccdd);
     assert(EM_A2 == (mutate ? 0x12345678u : 0) && EM_D5 == (mutate ? 0x55667788u : 0));
     assert(live_sr() == expected_sr && cpu_state.fpu.null_state == !mutate);
-    assert(!source_count && dest_count == 4 && push_count == fault + 1 && !locked_updates);
+    assert(source_count == (bus_source ? 4u : 0) && dest_count == 4 && push_count == fault + 1 && !locked_updates);
     assert(get(0x3000, 4) == ((descriptor[0] & ~4u) | 0x18));
     for (unsigned i = 0; i < 16; ++i)
-        assert(ram[destination_physical + i] == 0x41 + i);
+        assert(ram[destination_physical + i] == (bus_source ? 1u : 0x41u) + i);
     for (unsigned i = 0; i < 4; ++i) {
         unsigned word = ((destination >> 2) + i) & 3;
         assert(observed[1][i] == destination_physical + word * 4 && functions[1][i] == (user ? 1u : 5u));
     }
-    assert(resident(0, 0xc000) && resident(0, 0xc000)->dirty == (hit == 2 ? 15u : 0u));
+    if (bus_source)
+        assert(!resident(0, 0xc000));
+    else
+        assert(resident(0, 0xc000) && resident(0, 0xc000)->dirty == (hit == 2 ? 15u : 0u));
     if (mode == 2)
         assert(model_calls == model_before);
     ++cases;
@@ -435,6 +453,17 @@ int main(int argc, char** argv)
                             for (unsigned trace = 0; trace < 4; ++trace)
                                 for (unsigned state = 1; state < 4; ++state)
                                     descriptor_case(mode,page,cm,hit,form,2,1,user,trace,15,0,0,0,state);
+    /* Descriptor pushes with an external source leave no pending MOVE16 WB2.
+       Cacheable misses and inhibited sources both read exactly once after RTE. */
+    for (unsigned mode = 0; mode < 3; ++mode)
+        for (unsigned page = 0; page < 2; ++page)
+            for (unsigned cm = 0; cm < 4; ++cm)
+                for (unsigned hit = 0; hit < (cm < 2 ? 1u : 2u); ++hit)
+                    for (unsigned form = 0; form < 5; ++form)
+                        for (unsigned user = 0; user < 2; ++user)
+                            for (unsigned trace = 0; trace < 4; ++trace)
+                                for (unsigned fault = 0; fault < 4; ++fault)
+                                    descriptor_case(mode, page, cm, hit, form, 2, 1, user, trace, 15, fault, 0, 0, 0);
     /* MOVE16 continuation uses the closed memory image, rather than a persisted
        instruction body. Also exercise the shared mapped-code cache in this bus. */
     unsigned matrix_cases = cases;

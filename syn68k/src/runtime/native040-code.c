@@ -129,8 +129,9 @@ Syn68kNative040Entry syn68k_native040_entry(enum Syn68kNative040Operation operat
                                 native040_cache_snoop_offset,
                                 native040_bus_snoop_offset,
                                 native040_rte_offset,
-                                  native040_restore_writeback_offset,
-                                  native040_integer_ea_offset};
+                                native040_restore_writeback_offset,
+                                native040_integer_ea_offset,
+                                native040_bus_move16_pair_offset};
     _Static_assert(sizeof offsets / sizeof *offsets == NATIVE040_COUNT, "native root table");
     if ((unsigned)operation >= NATIVE040_COUNT || offsets[operation] >= sizeof native040_code)
         return NULL;
@@ -154,7 +155,8 @@ int syn68k_native040_memory(Syn68kMMU040Memory* memory, Syn68kMMU040Native* stor
     Syn68kNative040Entry write_rmw = syn68k_native040_entry(NATIVE040_BUS_WRITE_RMW);
     Syn68kNative040Entry move16 = syn68k_native040_entry(NATIVE040_BUS_MOVE16);
     Syn68kNative040Entry snoop = syn68k_native040_entry(NATIVE040_BUS_SNOOP);
-    if (!read || !write || !write_rmw || !move16 || !snoop)
+    Syn68kNative040Entry move16_pair = syn68k_native040_entry(NATIVE040_BUS_MOVE16_PAIR);
+    if (!read || !write || !write_rmw || !move16 || !move16_pair || !snoop)
         return 0;
     Syn68kMMU040Native entries = {
         .read =
@@ -165,6 +167,8 @@ int syn68k_native040_memory(Syn68kMMU040Memory* memory, Syn68kMMU040Native* stor
         .ram = ram,
         .move16 =
             (Syn68kMMU040Access(*)(Syn68kMMU040Memory*, uint32_t, unsigned, int, unsigned char[16]))(uintptr_t)move16,
+        .move16_pair = (Syn68kMMU040Access(*)(Syn68kMMU040Memory*, uint32_t, uint32_t, unsigned, unsigned char[16],
+                                              Syn68kMMU040Access*))(uintptr_t)move16_pair,
         .snoop = (Syn68kCache040Snoop(*)(Syn68kMMU040Memory*, uint32_t, unsigned, unsigned, unsigned, int,
                                          unsigned char[16]))(uintptr_t)snoop};
     *storage = entries;

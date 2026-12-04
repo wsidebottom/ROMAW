@@ -437,8 +437,15 @@ and all 66 staged/current binary hashes match the preceding full grouped
 validation and ROMAW rebuild. The follow-up audit is
 `build/68040-move16-valid-descriptor-output/source-audit.json`.
 
-Source cache misses and cache-inhibited source reads followed by a destination
-descriptor push remain outside the certified continuation. The valid protected
-descriptor setup reproduces that unsupported delivery after four source bus
-reads, independently of the prohibited U/M combination. The captured source
-must not be represented as a safely replayable cached-source WB2.
+For a cache miss or a cache-inhibited source, the paired MOVE16 transfer
+translates the source first and checks destination descriptors before starting
+the external source burst. A physical push failure at that point uses a plain
+format-7 push frame. PD holds the dirty descriptor data and the stacked PC
+allows RTE to retry the complete instruction. The guest reads the source
+line once after cleanup. The ordering implements the restart constraint in
+MC68040 UM Table 8-6 footnote b.
+
+Ordinary destination translation faults still allow the source to be read,
+so the MOVE16 write-fault frame can carry the sampled line in PD. A source
+bus fault takes precedence over those destination diagnostics. The existing
+cached-source case uses a pending MOVE16 WB2 with descriptor data in PD.

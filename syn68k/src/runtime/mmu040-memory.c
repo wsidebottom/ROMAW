@@ -412,13 +412,9 @@ Syn68kMMU040Access syn68k_mmu040_write_rmw(Syn68kMMU040Memory* memory, uint32_t 
     return transfer(memory, logical, fc, size, 1, 1, &value);
 }
 
-Syn68kMMU040Access syn68k_mmu040_move16(Syn68kMMU040Memory* memory, uint32_t logical, unsigned fc, int writing,
-                                        unsigned char bytes[16])
+static Syn68kMMU040Access move16_translate(Syn68kMMU040Memory* memory, uint32_t logical, unsigned fc, int writing,
+                                           const unsigned char bytes[16], unsigned char held[16])
 {
-#if !defined(SYN68K_NATIVE040_TEMPLATE)
-    if (memory && memory->native && memory->native->move16)
-        return memory->native->move16(memory, logical, fc, writing, bytes);
-#endif
     uint32_t first = logical & ~3u;
     Syn68kMMU040Access result = {.logical = first, .request = first, .fc = fc, .size = 4, .writing = !!writing};
     result.translation.fault = MMU040_BAD_REQUEST;
@@ -427,27 +423,36 @@ Syn68kMMU040Access syn68k_mmu040_move16(Syn68kMMU040Memory* memory, uint32_t log
         (memory->cache && (memory->cache->state->active || memory->cache->traffic != CACHE040_NORMAL)) ||
         (memory->native && memory->native->flat) || (!memory->cache && (writing ? !memory->write : !memory->read)))
         return result;
-    unsigned char held[16];
-    if (writing) {
+    if (writing && held)
         for (unsigned i = 0; i < 16; ++i)
             held[i] = bytes[i];
-        result.value = (uint32_t)held[(first & 15)] << 24 | (uint32_t)held[(first & 15) + 1] << 16 |
-                       (uint32_t)held[(first & 15) + 2] << 8 | held[(first & 15) + 3];
-        if (memory->native && memory->native->write_attempted)
-            *memory->native->write_attempted = 1;
+    if (writing && held && memory->native && memory->native->write_attempted)
+        *memory->native->write_attempted = 1;
+    result = syn68k_mmu040_memory_translate(memory, first, fc, writing, 0);
+    result.size = 4;
+    return result;
+}
+
+static Syn68kMMU040Access move16_transfer(Syn68kMMU040Memory* memory, Syn68kMMU040Access result,
+                                          unsigned char bytes[16])
+{
+    unsigned writing = result.writing;
+    uint32_t first = result.logical;
+    unsigned char held[16];
+    if (writing && result.translation.fault != MMU040_BAD_REQUEST) {
+        for (unsigned i = 0; i < 16; ++i)
+            held[i] = bytes[i];
+        unsigned word = first & 15;
+        result.value = (uint32_t)held[word] << 24 | (uint32_t)held[word + 1] << 16 | (uint32_t)held[word + 2] << 8 |
+                       held[word + 3];
     }
-    Syn68kMMU040Access translated = syn68k_mmu040_memory_translate(memory, first, fc, writing, 0);
-    result.translation = translated.translation;
-    result.cache = translated.cache;
-    result.cache_table = translated.cache_table;
-    result.cache_exception = translated.cache_exception;
     if (result.translation.fault != MMU040_OK)
         return result;
     CacheMemory binding = {.memory = memory};
     Syn68kCache040Bus bus = cache_bus(&binding);
     result.cache =
-        syn68k_cache040_move16(memory->cache ? memory->cache->state : 0, &bus, result.translation.physical, fc, writing,
-                               held, result.translation.attributes, memory->cache ? *memory->cache->cacr : 0);
+        syn68k_cache040_move16(memory->cache ? memory->cache->state : 0, &bus, result.translation.physical, result.fc,
+                               writing, held, result.translation.attributes, memory->cache ? *memory->cache->cacr : 0);
     if (result.cache.fault) {
         result.cache_exception = 1;
         if (result.cache.fault == CACHE040_BAD_REQUEST) {
@@ -471,6 +476,52 @@ Syn68kMMU040Access syn68k_mmu040_move16(Syn68kMMU040Memory* memory, uint32_t log
             bytes[i] = held[i];
     result.size = result.completed = 16;
     return result;
+}
+
+Syn68kMMU040Access syn68k_mmu040_move16(Syn68kMMU040Memory* memory, uint32_t logical, unsigned fc, int writing,
+                                        unsigned char bytes[16])
+{
+#if !defined(SYN68K_NATIVE040_TEMPLATE)
+    if (memory && memory->native && memory->native->move16)
+        return memory->native->move16(memory, logical, fc, writing, bytes);
+#endif
+    /* Latch caller data before descriptor callbacks. */
+    unsigned char held[16];
+    Syn68kMMU040Access access = move16_translate(memory, logical, fc, writing, bytes, held);
+    return move16_transfer(memory, access, writing == 1 ? held : bytes);
+}
+
+Syn68kMMU040Access syn68k_mmu040_move16_pair(Syn68kMMU040Memory* memory, uint32_t source, uint32_t destination,
+                                             unsigned fc, unsigned char bytes[16], Syn68kMMU040Access* read_access)
+{
+#if !defined(SYN68K_NATIVE040_TEMPLATE)
+    if (memory && memory->native && memory->native->move16_pair)
+        return memory->native->move16_pair(memory, source, destination, fc, bytes, read_access);
+#endif
+    *read_access = move16_translate(memory, source, fc, 0, bytes, NULL);
+    if (read_access->translation.fault != MMU040_OK)
+        return *read_access;
+
+    const Syn68kMMU040Cache* cache = memory->cache;
+    int early = cache && !syn68k_cache040_move16_hit(cache->state, read_access->translation.physical,
+                                                     read_access->translation.attributes, *cache->cacr);
+    Syn68kMMU040Access write_access;
+    if (early) {
+        /* A descriptor push owns PD0–PD3. Discover that failure before
+           consuming any source bus beats, so RTE can replay the instruction. */
+        write_access = move16_translate(memory, destination, fc, 1, bytes, NULL);
+        if (write_access.cache_table && write_access.cache.fault == CACHE040_PUSH_FAULT)
+            return write_access;
+    }
+
+    *read_access = move16_transfer(memory, *read_access, bytes);
+    if (read_access->translation.fault != MMU040_OK || read_access->bus_error)
+        return *read_access;
+    if (!early)
+        write_access = move16_translate(memory, destination, fc, 1, bytes, NULL);
+    if (memory->native && memory->native->write_attempted)
+        *memory->native->write_attempted = 1;
+    return move16_transfer(memory, write_access, bytes);
 }
 
 Syn68kCache040Snoop syn68k_mmu040_snoop(Syn68kMMU040Memory* memory, uint32_t physical, unsigned control,

@@ -77,6 +77,7 @@ ROOTS = (
     "rte",
     "restore_writeback",
     "integer_ea",
+    "bus_move16_pair",
 )
 
 
