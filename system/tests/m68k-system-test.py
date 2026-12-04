@@ -109,6 +109,22 @@ def fpu_board():
             words.extend((0x0CB9, bits >> 16, bits & 0xFFFF, 0, 0xA000 + offset))
             fail_branches.append(len(words))
             words.extend((0x6600, 0))
+    words.extend((0x41F9, 0, 0xA100))
+    for index, stage in enumerate((0, 2)):
+        frame = 0xB100 + 100 * index
+        struct.pack_into(">I", data, frame, 0x41600000)
+        data[frame + 8] = 0xFE  # FPSP continuation.
+        struct.pack_into(">H", data, frame + 0x40, 0x0022)  # FADD ETEMP to FPTEMP.
+        data[frame + 0x48] = stage
+        struct.pack_into(">HHQHHQ", data, frame + 0x4C, 0x4000, 0, 1 << 63, 0x3FFF, 0, 1 << 63)
+        struct.pack_into(">HHQ", data, frame + 0x18, 0x3FFF, 0, 1 << 63)
+        struct.pack_into(">H", data, frame + 0x34, 0x0012)  # E3 writeback to FP0.
+        words.extend((0xF23C, 0x9000, 0, 0x4000))  # Enable SNAN.
+        words.extend((0xF23C, 0x8800, 0, 0x4008))  # Saved FPSR has stale SNAN.
+        words.extend((0xF358, 0xF200, 0x6000))  # FRESTORE (A0)+ and FMOVE.L FP0,D0.
+        words.extend((0x0C80, 0, 3))
+        fail_branches.append(len(words))
+        words.extend((0x6600, 0))
     words.extend((0x4E72, 0x2700))
     failure = len(words)
     words.extend((0x4E72, 0x2700))
@@ -214,7 +230,7 @@ def main():
         bad_reset.write_bytes(bad_data)
         assert "68040 reset failed at $00008001" in launch("reset-fault", board=bad_reset, expected=1)
     print(
-        "ROMAW mapped 68040 boot, FPU special values, paging, guest RTE and Toolbox strings passed in checked, JIT and cold/warm AOT modes."
+        "ROMAW mapped 68040 boot, FPU special values and continuation, paging, guest RTE and Toolbox strings passed in checked, JIT and cold/warm AOT modes."
     )
 
 
