@@ -20368,6 +20368,8 @@ TOOLBOX_UTILS_CHECKS = (
 
 STDLIB_COMPANION_CHECKS = (
     "atoi",
+    "fgetc",
+    "getc",
     "isalnum",
     "isalpha",
     "iscntrl",
@@ -20375,13 +20377,17 @@ STDLIB_COMPANION_CHECKS = (
     "isprint",
     "isspace",
     "isxdigit",
+    "mblen",
     "memcmp",
     "rand",
     "srand",
     "strlen",
     "strncmp",
     "strspn",
+    "strtol",
+    "strtoul",
     "tolower",
+    "ungetc",
 )
 
 
@@ -20390,7 +20396,27 @@ def stdlib_companion_operations(probe):
     other = probe.far_raw(b"Ab9\x81\0")
     prefix = probe.far_raw(b"Ab9\0")
     decimal = probe.far_raw(b"\t-4294967297 rest\0")
+
+    hexadecimal = probe.far_raw(b"  -0x11Z\0")
+    overflow = probe.far_raw(b"4294967296\0")
+    octal = probe.far_raw(b"0108\0")
+    stream = probe.far_raw(bytes(24))
+    bytes_in_stream = probe.far_raw(bytes(4))
+
+    def write(offset, value):
+        probe.arguments([probe.ptr(offset), value], 0)
+        probe.p.emit(0x90830000)
+
+    def read(offset):
+        probe.arguments([probe.ptr(offset)], 0)
+        probe.p.emit(0x80630000)
+
     for side in (0, 1):
+        write(bytes_in_stream[1], 0x41620000)
+        write(stream[1], 2)
+        write(stream[1] + 4, bytes_in_stream)
+        write(stream[1] + 8, bytes_in_stream)
+        write(stream[1] + 0x10, 0x00020001)
         for name, arguments, expected in (
             ("isalnum", [ord("a")], 2),
             ("isalpha", [0x141], 1),
@@ -20416,6 +20442,23 @@ def stdlib_companion_operations(probe):
         probe.p.expect(16838, "StdCLib rand reads the saved PEF seed")
         probe.call("rand", [], side)
         probe.p.expect(5758, "StdCLib rand advances the saved PEF seed")
+        for name, arguments, expected in (
+            ("mblen", [sample, 0], -1),
+            ("mblen", [sample, 2], 1),
+            ("strtol", [hexadecimal, 0, 0], -17),
+            ("strtol", [overflow, 0, 10], 0x7FFFFFFF),
+            ("strtoul", [overflow, 0, 10], -1),
+            ("strtoul", [octal, 0, 0], 8),
+            ("strtoul", [octal, 0, 1], 0),
+            ("fgetc", [stream], ord("A")),
+            ("ungetc", [0xCF, stream], 0xCF),
+            ("getc", [stream], 0xCF),
+            ("fgetc", [stream], ord("b")),
+        ):
+            probe.call(name, arguments, side)
+            probe.p.expect(expected, "StdCLib " + name)
+        read(stream[1])
+        probe.p.expect(0, "StdCLib character reads consume the buffered count")
 
 
 COMPANION_TOOLBOX_LIBRARIES = {

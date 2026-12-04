@@ -678,4 +678,60 @@ static int carbon_list__eLUpdate(ROMlib_carbon_ppc_frame* call)
     return cfp_private(&reference, 0x4048, &list, 1, NULL);
 }
 
+static int carbon_list__eLNew(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = lists_companion_reference("_eLNew", 0x3134, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    uint32 scrollbar;
+    if (!ROMlib_carbon_frame_word(call, 8, &scrollbar))
+        return 0;
+    _Alignas(4) uint32 cell = CL(call->words[2]), definition[2] = {0}, output = 0;
+    const uint32 find[] = {call->words[3], US_TO_SYN68K(definition), US_TO_SYN68K(definition + 1)};
+    if (!cfp_private(&reference, 0x2ac0, find, NELEM(find), NULL))
+        return 0;
+    const uint32 create[] = {call->words[0],
+                             call->words[1],
+                             US_TO_SYN68K(&cell),
+                             CL(definition[0]),
+                             CL(definition[1]),
+                             call->words[4],
+                             call->words[5],
+                             call->words[6],
+                             call->words[7],
+                             (Byte)scrollbar,
+                             0,
+                             0,
+                             US_TO_SYN68K(&output)};
+    if (!cfp_private(&reference, 0x3244, create, NELEM(create), NULL))
+        return 0;
+    call->words[0] = CL(output);
+    return 1;
+}
+
+static int carbon_list_TextListCellDrawProc(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = lists_companion_reference("TextListCellDrawProc", 0x5828, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const int16 message = (int16)call->words[0];
+    const uint32 list = call->words[6];
+    if (message == 0) {
+        _Alignas(4) uint16 info[4] = {0};
+        const uint32 address = US_TO_SYN68K(info);
+        if (!cfp_private(&reference, 0x5b98, &address, 1, NULL))
+            return 0;
+        const uint32 inset = (uint32)CW(info[0]) << 16 | 4;
+        uint32 record;
+        return cfp_get(list, &record) && cfp_write(record + 0xc, inset);
+    }
+    if (message != 1 && message != 2)
+        return 1;
+    _Alignas(4) uint32 cell = CL(call->words[3]);
+    const uint32 draw[] = {list, US_TO_SYN68K(&cell), call->words[2], call->words[4], call->words[5], call->words[1]};
+    return cfp_private(&reference, message == 1 ? 0x5914 : 0x5b1c, draw, NELEM(draw), NULL);
+}
+
 #endif

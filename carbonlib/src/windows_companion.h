@@ -782,4 +782,124 @@ static int carbon_win_UnregisterWindowNotificationProc(ROMlib_carbon_ppc_frame* 
     return windows_companion_notification("UnregisterWindowNotificationProc", 0x13950, false, call);
 }
 
+static int carbon_win_SetWindowBounds(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = windows_companion_reference("SetWindowBounds", 0xee64, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 window = call->words[0], region = call->words[1], bounds = call->words[2];
+    const uint16 part = (uint16)region;
+    call->words[0] = (uint32)paramErr;
+    if (!bounds || (part != 0x20 && part != 0x21))
+        return 1;
+
+    uint16 input[4];
+    for (unsigned i = 0; i < NELEM(input); ++i)
+        if (!toolbox_utils_read_half(bounds + 2 * i, &input[i]))
+            return 0;
+    int32 top = (int16)input[0], left = (int16)input[1];
+    int32 height = (int16)input[2] - top, width = (int16)input[3] - left;
+    uint32 empty;
+    if (!cfp_private(&reference, 0x1b628, &bounds, 1, &empty))
+        return 0;
+    if ((Byte)empty)
+        return 1;
+
+    uint32 auxiliary;
+    if (!windows_companion_aux(&reference, window, &auxiliary))
+        return 0;
+    if (!auxiliary) {
+        call->words[0] = (uint32)-0x15e0;
+        return 1;
+    }
+
+    _Alignas(4) Rect existing, content;
+    if (!windows_companion_bounds(&reference, window, region, US_TO_SYN68K(&existing), &call->words[0]))
+        return 0;
+    if (call->words[0])
+        return 1;
+    const uint32 get_content[] = {window, US_TO_SYN68K(&content)};
+    if (!cfp_private(&reference, 0x14588, get_content, NELEM(get_content), NULL))
+        return 0;
+    const int32 content_top = (int16)CW(content.top), content_left = (int16)CW(content.left);
+    const int32 content_height = (int16)CW(content.bottom) - content_top;
+    const int32 content_width = (int16)CW(content.right) - content_left;
+    if (part == 0x20) {
+        const int32 top_border = content_top - (int16)CW(existing.top);
+        const int32 left_border = content_left - (int16)CW(existing.left);
+        top += top_border;
+        left += left_border;
+        height -= top_border + (int16)CW(existing.bottom) - (int16)CW(content.bottom);
+        width -= left_border + (int16)CW(existing.right) - (int16)CW(content.right);
+    }
+    const bool resize = (int16)height != content_height || (int16)width != content_width;
+    const uint32 apply[] = {auxiliary, (uint32)left, (uint32)top, (uint32)height, (uint32)width, 0, resize};
+    return cfp_private(&reference, 0x10c70, apply, NELEM(apply), NULL);
+}
+
+static int carbon_win_MoveWindowStructure(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = windows_companion_reference("MoveWindowStructure", 0x10b34, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 window = call->words[0];
+    const uint32 left = call->words[1], top = call->words[2];
+    uint32 auxiliary;
+    if (!windows_companion_aux(&reference, window, &auxiliary))
+        return 0;
+    if (!auxiliary) {
+        call->words[0] = (uint32)-0x15e0;
+        return 1;
+    }
+    if (!cfp_private(&reference, 0x8bec, NULL, 0, NULL))
+        return 0;
+    _Alignas(4) Rect structure, content;
+    uint32 status;
+    if (!windows_companion_bounds(&reference, window, 0x20, US_TO_SYN68K(&structure), &status) ||
+        !windows_companion_bounds(&reference, window, 0x21, US_TO_SYN68K(&content), &status))
+        return 0;
+    const uint32 apply[] = {auxiliary,
+                            left + (int16)CW(content.left) - (int16)CW(structure.left),
+                            top + (int16)CW(content.top) - (int16)CW(structure.top),
+                            0,
+                            0,
+                            0,
+                            0};
+    call->words[0] = noErr;
+    return cfp_private(&reference, 0x10c70, apply, NELEM(apply), NULL);
+}
+
+static int carbon_win_ResizeWindow(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = windows_companion_reference("ResizeWindow", 0xf450, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 window = call->words[0], output = call->words[3];
+    if (!cfp_private(&reference, 0x8bec, NULL, 0, NULL))
+        return 0;
+    uint32 auxiliary;
+    if (!windows_companion_aux(&reference, window, &auxiliary))
+        return 0;
+    if (!auxiliary || !output) {
+        call->words[0] = 0;
+        return 1;
+    }
+    _Alignas(4) uint32 point = CL(call->words[1]);
+    const uint32 track[] = {window, 12, US_TO_SYN68K(&point), call->words[2], output};
+    if (!cfp_private(&reference, 0xf038, track, NELEM(track), &call->words[0]))
+        return 0;
+    if (!(Byte)call->words[0])
+        return 1;
+    uint16 bounds[4];
+    for (unsigned i = 0; i < NELEM(bounds); ++i)
+        if (!toolbox_utils_read_half(output + 2 * i, &bounds[i]))
+            return 0;
+    const uint32 resize[] = {window, (uint32)((int16)bounds[3] - (int16)bounds[1]),
+                             (uint32)((int16)bounds[2] - (int16)bounds[0]), 1};
+    return cfp_private(&reference, 0x1c3f0, resize, NELEM(resize), NULL);
+}
+
 #endif
