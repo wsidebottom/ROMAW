@@ -214,6 +214,8 @@ static void calculate(unsigned operation)
     floatx80 source = {native_fpu->source.high, native_fpu->source.low};
     floatx80 target = {native_fpu->target.high, native_fpu->target.low};
     FPUdivision result = {0};
+    /* Flat native instructions reuse the invocation packet. */
+    native_fpu->signaling = 0;
     if (operation == 0x38 || operation == 0x3a) {
         int source_nan = (source.high & 0x7fff) == 0x7fff && (source.low << 1);
         int target_nan = (target.high & 0x7fff) == 0x7fff && (target.low << 1);
@@ -305,6 +307,7 @@ static void integer_destination(unsigned width)
 {
     floatx80 rounded, source = {native_fpu->source.high, native_fpu->source.low};
     native_fpu->status = 0;
+    native_fpu->signaling = floatx80_is_signaling_nan(source);
     native_fpu->bits = (int64)fpu_integer_destination(source, width, &rounded);
     native_fpu->result = (Syn68kNative040Float){rounded.high, rounded.low};
 }
