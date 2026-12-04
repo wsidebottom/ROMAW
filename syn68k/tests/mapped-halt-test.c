@@ -855,10 +855,8 @@ static void ordinary_handler_prefetch(unsigned mode)
                 native.ram = (Syn68kNative040RAM){0};
             unsigned vector = irq ? 25 : 4;
             put(vector * 4, 4, 0x8100);
-            put(2 * 4, 4, 0x8200);
             put(0x8100, 2, 0x7001); /* MOVEQ #1,D0 */
             put(0x8102, 2, 0x4e73); /* RTE to the interrupted PC */
-            put(0x8200, 2, 0x4e73); /* RTE to the original handler */
             fail_at = ~0u;
             Syn68kIntegerStep record = {.vector = vector, .exception_pc = cpu.pc};
             Syn68kMappedDelivery delivery;
@@ -873,38 +871,23 @@ static void ordinary_handler_prefetch(unsigned mode)
             fail_at = failed;
             Syn68kMappedRun run;
             assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
-            assert(cpu.halted == (irq ? SYN68K_HALT_DOUBLE_FAULT : SYN68K_HALT_NONE));
-            assert(run.reason == (irq ? SYN68K_MAPPED_HALTED : SYN68K_MAPPED_EXCEPTION) && !run.completed);
+            assert(cpu.halted == SYN68K_HALT_DOUBLE_FAULT);
+            assert(run.reason == SYN68K_MAPPED_HALTED && !run.completed);
             assert(!run.opcode && !EM_D0 && cpu.pc == 0x8100 && EM_A7 == original_frame);
-            assert(run.step.vector == 2 && run.step.format == 7 && run.step.restartable_read == !irq);
+            assert(run.step.vector == 2 && run.step.format == 7 && !run.step.restartable_read);
             assert(run.step.exception_pc == 0x8100 && run.step.fault_address == failed);
             assert(run.step.access.request == failed && run.step.access.size == 4 && run.step.access.fc == 6 &&
                    run.step.access.bus_error && callbacks == beat + 1);
 
-            if (irq) {
-                assert(!memcmp(saved, ram + original_frame, sizeof saved));
-                frozen(&cpu);
-                ++cases;
-                continue;
-            }
-
-            fail_at = ~0u;
-            assert(syn68k_mapped_exception_enter(&cpu, &run.step, 0, &delivery));
-            assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == 0x8200);
-            assert(EM_A7 == original_frame - 60 && get(EM_A7 + 2, 4) == 0x8100 && get(EM_A7 + 6, 2) == 0x7008);
-            assert(get(EM_A7 + 12, 2) == 0x0106 && get(EM_A7 + 20, 4) == failed);
             assert(!memcmp(saved, ram + original_frame, sizeof saved));
-            assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
-            assert(run.completed == 1 && cpu.pc == 0x8100 && EM_A7 == original_frame && !EM_D0);
-            assert(syn68k_mapped_cpu_run(&cpu, 2, &run));
-            assert(run.completed == 2 && cpu.pc == 0x8000 && EM_A7 == 0xa000 && EM_D0 == 1);
+            frozen(&cpu);
             ++cases;
         }
 }
 
 static void ordinary_handler_irq_order(unsigned mode)
 {
-    const unsigned first = 0x8100, bus_handler = 0x8200, irq_handler = 0x8300;
+    const unsigned first = 0x8100, irq_handler = 0x8300;
     const unsigned level = 7, irq_vector = 24 + level;
     for (unsigned source = 0; source < 2; ++source)
         for (unsigned low_word = 0; low_word < 2; ++low_word)
@@ -916,11 +899,9 @@ static void ordinary_handler_irq_order(unsigned mode)
                 if (mode == 2)
                     native.ram = (Syn68kNative040RAM){0};
                 put(4 * 4, 4, target);
-                put(2 * 4, 4, bus_handler);
                 put(irq_vector * 4, 4, irq_handler);
                 put(target, 2, 0x7001); /* MOVEQ #1,D0 */
                 put(target + 2, 2, 0x4e73);
-                put(bus_handler, 2, 0x4e73);
                 put(irq_handler, 2, 0x4e73);
                 fail_at = ~0u;
                 Syn68kIntegerStep record = {.vector = 4, .exception_pc = cpu.pc};
@@ -938,42 +919,32 @@ static void ordinary_handler_irq_order(unsigned mode)
                 assert(cpu_state.interrupt_pending[level] && !run.completed && !run.opcode);
                 assert(cpu.pc == target && EM_A7 == outer && !EM_D0);
                 if (failed != 4) {
-                    assert(run.reason == SYN68K_MAPPED_EXCEPTION && !run.interrupt_level && callbacks == failed + 1);
-                    assert(run.step.vector == 2 && run.step.format == 7 && run.step.restartable_read);
+                    assert(run.reason == SYN68K_MAPPED_HALTED && cpu.halted == SYN68K_HALT_DOUBLE_FAULT &&
+                           !run.interrupt_level && callbacks == failed + 1);
+                    assert(run.step.vector == 2 && run.step.format == 7 && !run.step.restartable_read);
                     assert(run.step.exception_pc == target && run.step.access.request == fail_at &&
-                           run.step.access.fc == 6);
-                    fail_at = ~0u;
-                    assert(syn68k_mapped_exception_enter(&cpu, &run.step, 0, &delivery));
-                    assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == bus_handler && EM_A7 == outer - 60);
-                    assert(get(EM_A7 + 2, 4) == target && get(EM_A7 + 20, 4) == first + failed * 4);
-                    assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
-                    assert(run.reason == SYN68K_MAPPED_INTERRUPT && run.interrupt_level == level && !run.completed);
-                    assert(cpu.pc == bus_handler && EM_A7 == outer - 60 && cpu_state.interrupt_pending[level]);
-                    record = (Syn68kIntegerStep){.vector = irq_vector, .exception_pc = bus_handler};
+                           run.step.access.fc == 6 && run.step.access.bus_error);
+                    assert(!cpu.prefetch_valid);
+                    frozen(&cpu);
+                    ++cases;
+                    continue;
+                }
+                assert(run.reason == SYN68K_MAPPED_INTERRUPT && run.interrupt_level == level && callbacks == 4);
+                assert(cpu.prefetch_valid == SYN68K_MAPPED_PREFETCH_WORDS - low_word);
+                if (!source) {
+                    record = (Syn68kIntegerStep){.vector = irq_vector, .exception_pc = target};
                     assert(syn68k_mapped_exception_enter(&cpu, &record, level, &delivery));
-                    assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == irq_handler && EM_A7 == outer - 68);
-                    assert(syn68k_mapped_cpu_run(&cpu, 2, &run));
-                    assert(run.reason == SYN68K_MAPPED_BUDGET && run.completed == 2 && cpu.pc == target);
+                    assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == irq_handler &&
+                           EM_A7 == outer - 8);
+                    assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+                    assert(run.reason == SYN68K_MAPPED_BUDGET && run.completed == 1 && cpu.pc == target);
                     assert(EM_A7 == outer && !cpu_state.interrupt_pending[level]);
                 }
                 else {
+                    /* Reconsidering the IRQ must not refill the same handler. */
+                    assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
                     assert(run.reason == SYN68K_MAPPED_INTERRUPT && run.interrupt_level == level && callbacks == 4);
-                    assert(cpu.prefetch_valid == SYN68K_MAPPED_PREFETCH_WORDS - low_word);
-                    if (!source) {
-                        record = (Syn68kIntegerStep){.vector = irq_vector, .exception_pc = target};
-                        assert(syn68k_mapped_exception_enter(&cpu, &record, level, &delivery));
-                        assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == irq_handler &&
-                               EM_A7 == outer - 8);
-                        assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
-                        assert(run.reason == SYN68K_MAPPED_BUDGET && run.completed == 1 && cpu.pc == target);
-                        assert(EM_A7 == outer && !cpu_state.interrupt_pending[level]);
-                    }
-                    else {
-                        /* Reconsidering the IRQ must not refill the same handler. */
-                        assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
-                        assert(run.reason == SYN68K_MAPPED_INTERRUPT && run.interrupt_level == level && callbacks == 4);
-                        put(target, 2, 0x7003);
-                    }
+                    put(target, 2, 0x7003);
                 }
                 cpu_state.interrupt_pending[level] = 0;
                 assert(syn68k_mapped_cpu_run(&cpu, 2, &run));
@@ -983,16 +954,19 @@ static void ordinary_handler_irq_order(unsigned mode)
             }
 }
 
-static void ordinary_handler_page_repair(unsigned mode)
+static void ordinary_handler_page_repair(unsigned mode, int physical_abort)
 {
     const unsigned target = 0xbffc, fault_page = 0xc000, repair = 0x8200;
     for (unsigned page8k = 0; page8k < 2; ++page8k) {
         Syn68kMappedCPU cpu = setup(mode);
         memory.cache = NULL;
+        fail_at = ~0u;
         mmu.itt[0] = mmu.dtt[0] = 0;
         mmu.tc = page8k ? 0xc000 : 0x8000;
         mmu.srp = 0x1000;
-        memory.tables = (Syn68kMMU040Bus){ram, read_table, update_table};
+        memory.tables = (Syn68kMMU040Bus){ram, abort_delivery_descriptor, update_table};
+        if (physical_abort && mode == 2)
+            native.ram = (Syn68kNative040RAM){0};
         unsigned shift = page8k ? 13 : 12;
         put(0x1000, 4, 0x2002);
         put(0x2000, 4, 0x3002);
@@ -1018,8 +992,24 @@ static void ordinary_handler_page_repair(unsigned mode)
         unsigned original_frame = EM_A7;
 
         cpu_state.interrupt_pending[7] = 1;
+        if (physical_abort) {
+            put(missing_pte, 4, fault_page | 1);
+            fail_at = missing_pte;
+        }
         Syn68kMappedRun run;
         assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+        if (physical_abort) {
+            assert(run.reason == SYN68K_MAPPED_HALTED && cpu.halted == SYN68K_HALT_DOUBLE_FAULT);
+            assert(!run.completed && !run.interrupt_level && cpu_state.interrupt_pending[7] && !EM_D0);
+            assert(cpu.pc == target && EM_A7 == original_frame && !cpu.prefetch_valid);
+            assert(run.step.vector == 2 && run.step.format == 7 && !run.step.restartable_read);
+            assert(run.step.access.translation.fault == MMU040_PHYSICAL_ABORT &&
+                   run.step.access.translation.descriptor_address == missing_pte && run.step.access.fc == 6 &&
+                   run.step.access.request == fault_page && run.step.fault_address == fault_page);
+            frozen(&cpu);
+            ++cases;
+            continue;
+        }
         assert(run.reason == SYN68K_MAPPED_EXCEPTION && !run.completed && !cpu.halted && !EM_D0);
         assert(run.step.vector == 2 && run.step.format == 7 && run.step.restartable_read);
         assert(!run.interrupt_level && cpu_state.interrupt_pending[7]);
@@ -1318,7 +1308,8 @@ int main(int argc, char** argv)
         error_handler_prefetch(mode);
         ordinary_handler_prefetch(mode);
         ordinary_handler_irq_order(mode);
-        ordinary_handler_page_repair(mode);
+        ordinary_handler_page_repair(mode, 0);
+        ordinary_handler_page_repair(mode, 1);
         normal_controls(mode);
         reset_boot(mode);
         reset_faults(mode);

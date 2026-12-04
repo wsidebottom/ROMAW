@@ -142,9 +142,10 @@ int syn68k_mapped_cpu_reset(Syn68kMappedCPU* cpu, Syn68kMappedDelivery* result);
    during access/address-error delivery, access describes the rejected prefetch
    without a completed bus cycle. The stream runner prefetches four aligned
    longwords before executing a handler or reporting a pending interrupt.
-   During access/address-error entry a fault reports HALTED. During ordinary
-   handler entry a fault reports a format-7 access error whose saved PC is the
-   handler entry and whose fault address identifies the failed transfer.
+   A physical fault during this refill reports HALTED. During interrupt or
+   access/address-error entry a logical MMU fault also reports HALTED.
+   For an ordinary handler the logical MMU fault reports a format-7 access
+   error with the handler entry PC and the failed transfer's address.
    After a successful refill, a pending interrupt can be reported
    before the handler opcode, with the prefetched words still queued.
    Further exception entries

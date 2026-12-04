@@ -472,6 +472,11 @@ static int forced_exception(const Syn68kIntegerStep* record)
            (record->format == 2 && record->vector >= 5 && record->vector <= 7);
 }
 
+static int physical_access_fault(const Syn68kMMU040Access* access)
+{
+    return access->bus_error || access->translation.fault == MMU040_PHYSICAL_ABORT;
+}
+
 static int descriptor_lockup(const Syn68kMMU040Access* access)
 {
     return access->cache_exception && access->cache_table && access->cache.fault == CACHE040_DESCRIPTOR_LOCKUP &&
@@ -722,7 +727,9 @@ int syn68k_mapped_cpu_run(Syn68kMappedCPU* cpu, unsigned budget, Syn68kMappedRun
             result->step.exception_pc = cpu->pc;
             result->step.fault_address = context.fault_address;
             result->step.access = context.access;
-            if (first_fatal_fetch && !descriptor_lockup(&context.access)) {
+            /* The initial refill belongs to exception entry (UM Figure 8-1). */
+            if ((first_fatal_fetch || (first_handler_fetch && physical_access_fault(&context.access))) &&
+                !descriptor_lockup(&context.access)) {
                 halt_cpu(cpu, SYN68K_HALT_DOUBLE_FAULT);
                 result->reason = SYN68K_MAPPED_HALTED;
                 return 1;
@@ -1187,7 +1194,7 @@ double_fault:
 static int delivery_fault(Syn68kMappedCPU* cpu, Syn68kMappedDelivery* result, Syn68kMMU040Access access, int stacking,
                           int error_delivery)
 {
-    int double_fault = error_delivery || access.bus_error || access.translation.fault == MMU040_PHYSICAL_ABORT;
+    int double_fault = error_delivery || physical_access_fault(&access);
     result->reason = double_fault ? SYN68K_DELIVERY_DOUBLE_FAULT : SYN68K_DELIVERY_ACCESS_FAULT;
     if (descriptor_lockup(&access)) {
         halt_cpu(cpu, SYN68K_HALT_DESCRIPTOR_LOCKUP);
