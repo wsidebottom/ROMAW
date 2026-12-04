@@ -471,8 +471,8 @@ static void arithmetic_replay_operations(void)
             int negative_sqrt =
                 variant == 15 && (operations[i] == 4 || operations[i] == 5 || (operations[i] & ~4u) == 0x41);
             int divide = operations[i] == 0x20 || operations[i] == 0x24 || (operations[i] & ~4u) == 0x60;
-            int exceptional =
-                negative_sqrt || (variant == 4 && divide_inexact) || variant == 13 || (variant == 14 && divide);
+            int exceptional = variant == 4 && divide_inexact; /* Fresh E3 writeback still uses the checked exit. */
+            unsigned pending = negative_sqrt ? 52 : variant == 13 ? 54 : variant == 14 && divide ? 50 : 0;
             Syn68kFPUState expected;
             for (unsigned config = 0; config < 2; ++config) {
                 unsigned fpcr = variant == 4    ? 0x0200
@@ -534,6 +534,11 @@ static void arithmetic_replay_operations(void)
 #endif
                 assert(run.reason == SYN68K_MAPPED_BUDGET && cpu.pc == 0x10002);
                 assert(EM_A0 == frame + 100);
+                if (pending) {
+                    assert(cpu_state.fpu.pending_vector == pending && cpu_state.fpu.frame_size == 52);
+                    assert(cpu_state.fpu.frame[0] == 0x41 && cpu_state.fpu.frame[1] == 0x30 &&
+                           cpu_state.fpu.frame[24] == 4 && cpu_state.fpu.fpiar == 0x13572468);
+                }
                 if (divide_inexact || variant == 3) {
                     assert((cpu_state.fpu.fpsr & 0x0208) == 0x0208);
                     assert(cpu_state.fpu.pending_vector == (variant == 4 ? 49 : 0));

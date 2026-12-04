@@ -74,6 +74,47 @@ static inline int operand_frame_exponent(floatx80 value, unsigned tag)
     return exponent;
 }
 
+static inline unsigned fpu_operand_tag(floatx80 value)
+{
+    unsigned exponent = value.high & 0x7fff;
+    if (!exponent && !value.low)
+        return 0x30;
+    if (exponent == 0x7fff)
+        return (value.low << 1) ? 0x60 : 0x40;
+    if (!(value.low >> 63))
+        return 0x80;
+    return exponent <= 0x3fff ? 0x10 : 0;
+}
+
+static inline void fpu_frame_value(uint8* frame, unsigned offset, unsigned length, uint32 value)
+{
+    for (unsigned i = 0; i < length; ++i)
+        frame[offset + i] = value >> ((length - i - 1) * 8);
+}
+
+static inline void fpu_frame_extended(uint8* frame, unsigned offset, floatx80 value)
+{
+    fpu_frame_value(frame, offset, 2, value.high);
+    fpu_frame_value(frame, offset + 4, 4, value.low >> 32);
+    fpu_frame_value(frame, offset + 8, 4, value.low);
+}
+
+/* MC68040 revision $41 short operand frame, section 9.8, figure 9-10. */
+static inline void fpu_e1_frame(Syn68kFPUState* fpu, unsigned command, floatx80 source, unsigned source_tag,
+                                floatx80 target, int target_wrapped)
+{
+    for (unsigned i = 0; i < sizeof fpu->frame; ++i)
+        fpu->frame[i] = 0;
+    fpu->frame_size = 52;
+    fpu_frame_value(fpu->frame, 0, 4, 0x41300000);
+    fpu->frame[12] = source_tag ? source_tag : fpu_operand_tag(source);
+    fpu_frame_value(fpu->frame, 16, 2, command);
+    fpu->frame[20] = target_wrapped ? 0x10 : fpu_operand_tag(target);
+    fpu->frame[24] = 4;
+    fpu_frame_extended(fpu->frame, 28, target);
+    fpu_frame_extended(fpu->frame, 40, source);
+}
+
 /* FCMP compares non-NaN operands. For equal zeroes or infinities, its
    condition-code table keeps the sign of the destination. */
 static inline floatx80 fpu_compare_ordered(floatx80 target, floatx80 source, int te, int se)
@@ -96,10 +137,9 @@ static inline int fpu_restore_arithmetic(unsigned command)
     unsigned operation = command & 127, simple = operation & ~4u;
     return (command >> 13 == 0 || command >> 13 == 2) && (command & 0xfc00) != 0x5c00 &&
            (operation == 0 || operation == 4 || operation == 5 || operation == 0x18 || operation == 0x1a ||
-            operation == 0x20 || operation == 0x22 || operation == 0x23 || operation == 0x28 ||
-            operation == 0x24 || operation == 0x27 || operation == 0x38 || operation == 0x3a || simple == 0x40 ||
-            simple == 0x41 || simple == 0x58 || simple == 0x5a || simple == 0x60 || simple == 0x62 ||
-            simple == 0x63 || simple == 0x68);
+            operation == 0x20 || operation == 0x22 || operation == 0x23 || operation == 0x28 || operation == 0x24 ||
+            operation == 0x27 || operation == 0x38 || operation == 0x3a || simple == 0x40 || simple == 0x41 ||
+            simple == 0x58 || simple == 0x5a || simple == 0x60 || simple == 0x62 || simple == 0x63 || simple == 0x68);
 }
 
 static inline unsigned fpu_encode_writeback_command(unsigned command)
@@ -140,8 +180,8 @@ static inline floatx80 fpu_frame_writeback(const uint8* frame, unsigned operatio
         high = high << 8 | frame[i];
     uint64 low = (uint64)(frame[0x3c] & 3) << 62 | !!(frame[0x3d] & 0x80);
     unsigned precision = operation == 0x24 || operation == 0x27 ? 96
-                         : operation & 0x40 ? operation & 4 ? 64 : 32
-                                            : entry_precision;
+                         : operation & 0x40                     ? operation & 4 ? 64 : 32
+                                                                : entry_precision;
     return fpu_intermediate(exponent & 0x8000, exponent & 0x7fff, high, low, precision).result;
 }
 

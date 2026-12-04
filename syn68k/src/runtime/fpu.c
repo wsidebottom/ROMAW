@@ -347,45 +347,19 @@ static floatx80 source_value(FPUContext* context, unsigned format, unsigned ea_c
 
 static void frame_value(unsigned offset, unsigned length, uint32 value)
 {
-    for (unsigned i = 0; i < length; ++i)
-        cpu_state.fpu.frame[offset + i] = value >> ((length - i - 1) * 8);
+    fpu_frame_value(cpu_state.fpu.frame, offset, length, value);
 }
 
 static void frame_extended(unsigned offset, floatx80 value)
 {
-    frame_value(offset, 2, value.high);
-    frame_value(offset + 4, 4, value.low >> 32);
-    frame_value(offset + 8, 4, value.low);
-}
-
-static unsigned operand_tag(floatx80 value)
-{
-    unsigned exponent = value.high & 0x7fff;
-    if (!exponent && !value.low)
-        return 0x30;
-    if (exponent == 0x7fff)
-        return is_nan(value) ? 0x60 : 0x40;
-    if (!(value.low >> 63))
-        return 0x80;
-    return exponent <= 0x3fff ? 0x10 : 0;
+    fpu_frame_extended(cpu_state.fpu.frame, offset, value);
 }
 
 static void operand_frame(FPUContext* context, unsigned extension, floatx80 source)
 {
-    /* MC68040 rev $41, section 9.8 / figure 9-10. Offsets are architectural,
-     not a serialization of the host structure or its alignment padding. */
-    memset(cpu_state.fpu.frame, 0, sizeof cpu_state.fpu.frame);
-    cpu_state.fpu.frame_size = 52;
-    frame_value(0, 4, 0x41300000);
-    frame_value(12, 1, context->source_tag ? context->source_tag : operand_tag(source));
-    frame_value(16, 2, extension);
     floatx80 target = context->restoring ? context->restored_target : get_fp((extension >> 7) & 7);
-    frame_value(20, 1, operand_tag(target));
-    if (context->restoring && context->restored_target_exponent < 0)
-        frame_value(20, 1, 0x10);
-    frame_value(24, 1, 4); /* E1; no writeback-stage exception. */
-    frame_extended(28, target);
-    frame_extended(40, source);
+    fpu_e1_frame(&cpu_state.fpu, extension, source, context->source_tag, target,
+                 context->restoring && context->restored_target_exponent < 0);
     if (context->packed)
         frame_value(36, 4, context->packed_high);
     cpu_state.fpu.fpiar = context->start;
@@ -416,10 +390,10 @@ static void writeback_frame(FPUContext* context, unsigned command, floatx80 sour
     frame_value(0x28, 4, context->start);
     unsigned command3 = fpu_encode_writeback_command(command);
     frame_value(0x34, 2, command3);
-    frame_value(0x3c, 1, (context->source_tag ? context->source_tag : operand_tag(source)) | division.grs);
+    frame_value(0x3c, 1, (context->source_tag ? context->source_tag : fpu_operand_tag(source)) | division.grs);
     frame_value(0x3d, 1, division.sticky << 7);
     frame_value(0x40, 2, command);
-    frame_value(0x44, 1, operand_tag(destination));
+    frame_value(0x44, 1, fpu_operand_tag(destination));
     if (context->restoring && context->restored_target_exponent < 0)
         frame_value(0x44, 1, 0x10);
     frame_value(0x45, 1, division.exponent15 << 4);
@@ -444,7 +418,7 @@ static void unsupported_operand(FPUContext* context, unsigned command, floatx80 
 {
     FPUdivision empty = {0};
     writeback_frame(context, command, source, target, empty);
-    frame_value(0x3c, 1, context->source_tag ? context->source_tag : operand_tag(source));
+    frame_value(0x3c, 1, context->source_tag ? context->source_tag : fpu_operand_tag(source));
     frame_value(0x48, 1, 4); /* Unsupported types always use a busy E1 frame. */
     if (context->post_instruction)
         frame_value(0x49, 1, 0x10); /* T, bit 20 of the flags longword. */
