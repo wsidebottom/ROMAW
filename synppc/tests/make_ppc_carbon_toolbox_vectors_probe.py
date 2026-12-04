@@ -20828,6 +20828,38 @@ ADDITIONAL_COMPANION_IMPORTS = {
         "TXNGetIndexedRunInfoFromRange",
         "TXNGetData",
         "TXNGetDataEncoded",
+        "TXNSetData",
+        "TXNSetDataFromFile",
+        "TXNGetContinuousTypeAttributes",
+        "TXNFind",
+        "TXNSetTXNObjectControls",
+        "TXNGetTXNObjectControls",
+        "TXNSetTypeAttributes",
+        "TXNSetFontDefaults",
+    ),
+    "ATSUnicodeLib": (
+        "ATSUCreateMemorySetting",
+        "ATSUDisposeMemorySetting",
+        "ATSUFontCount",
+        "ATSUCreateStyle",
+        "ATSUDisposeStyle",
+        "ATSUSetStyleRefCon",
+        "ATSUGetStyleRefCon",
+        "ATSUCreateTextLayout",
+        "ATSUDisposeTextLayout",
+        "ATSUSetTextLayoutRefCon",
+        "ATSUGetTextLayoutRefCon",
+        "ATSUSetLayoutControls",
+        "ATSUGetLayoutControl",
+        "ATSUClearLayoutControls",
+        "ATSUSetTextPointerLocation",
+        "ATSUIdle",
+        "ATSUSetSoftLineBreak",
+        "ATSUGetSoftLineBreaks",
+        "ATSUClearSoftLineBreaks",
+        "ATSUGetFontIDs",
+        "ATSUCountFontNames",
+        "ATSUCountFontVariations",
     ),
 }
 
@@ -20909,6 +20941,107 @@ def companion_arithmetic_operations(probe):
     dates("__LongDateToSeconds", record, seconds)
     expect_words(seconds_base, (-1, -1), "signed seconds before the Mac epoch")
 
+    atsu_setting, setting_offset = raw(bytes(4))
+    dispatch("ATSUnicodeLib", "ATSUCreateMemorySetting", 4, 0, atsu_setting)
+    p.expect(-50, "classic ATS rejects an unsupported allocator kind")
+    expect_words(setting_offset, (0,), "classic ATS leaves the output alone after invalid allocation")
+    dispatch("ATSUnicodeLib", "ATSUCreateMemorySetting", 1, 0, atsu_setting)
+    p.expect(0, "classic ATS creates an application-heap setting")
+    probe.arguments((probe.slot(setting_offset),), 0)
+    p.nonzero("classic ATS setting owns an allocator and its pool")
+    dispatch("ATSUnicodeLib", "ATSUDisposeMemorySetting", probe.slot(setting_offset))
+    p.expect(0, "classic ATS disposes its inactive application-heap setting")
+    dispatch("ATSUnicodeLib", "ATSUFontCount", 0)
+    p.expect(-50, "classic ATS requires a font count output")
+
+    style_output, style_offset = raw(bytes(4))
+    dispatch("ATSUnicodeLib", "ATSUCreateStyle", style_output)
+    # A System profile without the default font returns an error and an owned style.
+    p.emit(0x38000000)  # li r0, 0
+    p.emit(0x2C030000)  # cmpwi r3, 0
+    p.emit(0x41820008)  # beq past the missing-font comparison
+    p.emit(0x3803225C)  # addi r0, r3, 0x225c
+    p.emit(0x7C030378)  # mr r3, r0
+    p.expect(0, "classic ATS reports only a missing default font when it cannot initialize a style")
+    probe.arguments((probe.slot(style_offset),), 0)
+    p.nonzero("classic ATS allocates a style even if its default font is missing")
+    style = probe.slot(style_offset)
+    dispatch("ATSUnicodeLib", "ATSUSetStyleRefCon", style, 0x10203040)
+    p.expect(0, "classic ATS sets the style reference constant")
+    dispatch("ATSUnicodeLib", "ATSUGetStyleRefCon", style, atsu_setting)
+    p.expect(0, "classic ATS gets the style reference constant")
+    expect_words(setting_offset, (0x10203040,), "classic ATS style reference constant round trip")
+    dispatch("ATSUnicodeLib", "ATSUDisposeStyle", style)
+    p.expect(0, "classic ATS disposes a style")
+
+    layout_output, layout_offset = raw(bytes(4))
+    dispatch("ATSUnicodeLib", "ATSUCreateTextLayout", layout_output)
+    p.expect(0, "classic ATS creates an initially empty layout")
+    layout = probe.slot(layout_offset)
+    dispatch("ATSUnicodeLib", "ATSUSetTextLayoutRefCon", layout, 0x50607080)
+    p.expect(0, "classic ATS sets the layout reference constant")
+    dispatch("ATSUnicodeLib", "ATSUGetTextLayoutRefCon", layout, atsu_setting)
+    p.expect(0, "classic ATS gets the layout reference constant")
+    expect_words(setting_offset, (0x50607080,), "classic ATS layout reference constant round trip")
+    tags, _ = raw(struct.pack(">I", 1))
+    widths, _ = raw(struct.pack(">I", 4))
+    width, _ = raw(struct.pack(">I", 120 << 16))
+    pointers, _ = raw(bytes(4))
+    probe.arguments((width, pointers), 0)
+    p.emit(0x90640000)
+    dispatch("ATSUnicodeLib", "ATSUSetLayoutControls", layout, 1, tags, widths, pointers)
+    p.expect(0, "classic ATS installs the line width control on the layout")
+    dispatch("ATSUnicodeLib", "ATSUGetLayoutControl", layout, 1, 4, atsu_setting, 0)
+    p.expect(0, "classic ATS reads a configured width")
+    expect_words(setting_offset, (120 << 16,), "classic ATS reads the fixed-point layout width")
+    dispatch("ATSUnicodeLib", "ATSUClearLayoutControls", layout, 1, tags)
+    p.expect(0, "classic ATS clears the configured width")
+    dispatch("ATSUnicodeLib", "ATSUGetLayoutControl", layout, 1, 4, atsu_setting, 0)
+    p.expect(-0x2261, "classic ATS identifies an absent width control")
+    dispatch("ATSUnicodeLib", "ATSUIdle", layout)
+    p.expect(-0x2256, "classic ATS requires text before preparing a layout")
+    text, _ = raw("word".encode("utf-16-be"))
+    dispatch("ATSUnicodeLib", "ATSUSetTextPointerLocation", layout, text, 0, 4, 4)
+    p.expect(0, "classic ATS attaches Unicode text to the layout")
+    dispatch("ATSUnicodeLib", "ATSUSetSoftLineBreak", layout, 5)
+    p.expect(-0x2258, "classic ATS rejects a soft break beyond the text")
+    dispatch("ATSUnicodeLib", "ATSUSetSoftLineBreak", layout, 2)
+    p.expect(0, "classic ATS inserts a soft break within the text")
+    breaks, breaks_offset = raw(bytes(4))
+    dispatch("ATSUnicodeLib", "ATSUGetSoftLineBreaks", layout, 0, 4, 1, breaks, atsu_setting)
+    p.expect(0, "classic ATS enumerates soft breaks in a text range")
+    expect_words(breaks_offset, (2,), "classic ATS reports the position of the soft break")
+    expect_words(setting_offset, (1,), "classic ATS reports one soft break")
+    dispatch("ATSUnicodeLib", "ATSUClearSoftLineBreaks", layout, 0, 4)
+    p.expect(0, "classic ATS removes soft breaks in a text range")
+    dispatch("ATSUnicodeLib", "ATSUGetSoftLineBreaks", layout, 0, 4, 1, breaks, atsu_setting)
+    p.expect(0, "classic ATS enumerates an empty soft-break range")
+    expect_words(setting_offset, (0,), "classic ATS reports no soft breaks after clearing")
+    dispatch("ATSUnicodeLib", "ATSUDisposeTextLayout", layout)
+    p.expect(0, "classic ATS disposes the text layout")
+    font, font_offset = raw(bytes(4))
+    font_count, font_count_offset = raw(bytes(4))
+    dispatch("ATSUnicodeLib", "ATSUFontCount", font_count)
+    p.expect(0, "classic ATS counts every available scalable font")
+    dispatch("ATSUnicodeLib", "ATSUGetFontIDs", font, 1, atsu_setting)
+    p.expect(0, "classic ATS enumerates up to one scalable font")
+    probe.arguments((probe.slot(setting_offset), probe.slot(font_count_offset)), 0)
+    p.equal("classic ATS font enumeration reports the total available count")
+    probe.arguments((probe.slot(font_offset), probe.slot(font_count_offset)), 0)
+    p.emit(0x7C630034, 0x5463D97E, 0x7C840034, 0x5484D97E)  # convert both values to zero predicates
+    p.equal("classic ATS emits a font ID exactly when a scalable font is available")
+
+    names, names_offset = raw(bytes(4))
+    dispatch("ATSUnicodeLib", "ATSUCountFontNames", probe.slot(font_offset), names)
+    probe.arguments((probe.slot(font_offset),), 4)
+    p.emit(0x2C040000, 0x38800000, 0x40820008, 0x3880DDA4)  # expect invalid font for ID zero
+    p.equal("classic ATS requires a valid font ID to count names")
+    probe.arguments((probe.slot(names_offset), probe.slot(font_offset)), 0)
+    p.emit(0x7C630034, 0x5463D97E, 0x7C840034, 0x5484D97E)
+    p.equal("classic ATS reports names for a valid font")
+    dispatch("ATSUnicodeLib", "ATSUCountFontVariations", -1, atsu_setting)
+    p.expect(-0x225c, "classic ATS reports an invalid font ID when querying variations")
+
     leap_day, _ = raw(struct.pack(">14h", 0, 2400, 2, 29, 12, 34, 56, 0, 0, 0, 0, 0, 0, 0))
     dates("__LongDateToSeconds", leap_day, seconds)
     dates("__LongSecondsToDate", seconds, record)
@@ -20973,7 +21106,7 @@ def classic_textension_state_operations(probe):
         probe.arguments((probe.slot(address),), 0)
         p.expect(value, label)
 
-    object_data = bytearray(0x134)
+    object_data = bytearray(0x138)
     struct.pack_into(">I", object_data, 0x0A, 1)
     struct.pack_into(">I", object_data, 0xF6, 17)
     text_object, object_offset = raw(object_data)
@@ -21030,6 +21163,25 @@ def classic_textension_state_operations(probe):
     p.expect(-50, "classic Textension rejects a reversed data range")
     call("TXNGetDataEncoded", text_object, 0, 9, 0, 0x54455854)
     p.expect(-50, "classic Textension requires a data handle output")
+    call("TXNSetData", text_object, 0x54455854, 0, 0, 9, 9)
+    p.expect(0, "classic Textension treats an empty replacement as a no-op")
+    call("TXNSetDataFromFile", text_object, 0, 0, 0, 0, 9)
+    p.expect(-50, "classic Textension rejects an invalid file format before opening it")
+    call("TXNGetContinuousTypeAttributes", text_object, 0, 0, 0)
+    p.expect(-50, "classic Textension requires a continuous-attribute flags output")
+    call("TXNFind", text_object, 0, 0x54455854, 0, 2, 9)
+    p.expect(-50, "classic Textension rejects a missing text pattern")
+    tags, _ = raw(b"rfcn")
+    values, _ = raw(struct.pack(">I", 0x10203040))
+    call("TXNSetTXNObjectControls", text_object, 0, 1, tags, values)
+    p.expect(0, "classic Textension installs the object reference constant")
+    call("TXNGetTXNObjectControls", text_object, 1, tags, output)
+    p.expect(0, "classic Textension reads the object reference constant")
+    expect_word(out_offset, 0x10203040, "classic Textension stores the reference constant on its object")
+    call("TXNSetTypeAttributes", text_object, 0, output, 0, 9)
+    p.expect(-50, "classic Textension requires at least one explicit attribute")
+    call("TXNSetFontDefaults", text_object, 0, 0)
+    p.expect(-50, "classic Textension requires the default-font table pointer")
 
 
 def nqd_native_operations(probe):

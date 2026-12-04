@@ -730,9 +730,9 @@ PRIVATE OSErr ppc_register_system_members(ppc_context* ctx, FSSpecPtr spec)
         INTEGER resource_id;
         const char* name;
     } members[] = {
-        {64, "Textension"},    {1, "ScriptUtils"},    {1, "Resources"},  {52, "TextServices"},
-        {52, "MemoryMgr"},     {52, "IconUtils"},     {52, "ATSGlue"},   {64, "Languages"},
-        {64, "StringCompare"}, {64, "DateTimeUtils"}, {64, "TextUtils"},
+        {64, "Textension"}, {1, "ScriptUtils"}, {1, "Resources"},      {52, "TextServices"},  {52, "MemoryMgr"},
+        {52, "IconUtils"},  {52, "ATSGlue"},    {64, "Languages"},     {64, "StringCompare"}, {64, "DateTimeUtils"},
+        {64, "TextUtils"},  {52, "LayoutCore"}, {52, "ATSUnicodeLib"},
     };
 
     /* The Toolbox cohort uses cfrg 49 in an unmodified System file. */
@@ -4559,19 +4559,30 @@ PRIVATE int ppc_resolve(void* opaque, const char* library, const char* name, uns
     }
     {
         const ROMlib_carbon_export* native = ROMlib_carbon_find_library_export(library, name, symbol_class);
-        if (!native && !strcmp(library, "ATSUnicodeLib")) {
-            /* WindowDefinitions imports these APIs from the system ATS library.
-               Keep its style and layout objects on the same Carbon ATS backend. */
+        if (!strcmp(library, "ATSUnicodeLib")) {
+            /* WindowDefinitions exchanges layout and style objects with Carbon
+               Theme Manager routines. Keep that consumer on the Carbon backend. */
+            const bool shared_with_carbon = ctx->requester && !strcmp(ctx->requester->name, "WindowDefinitions");
             static const char* const layout_exports[] = {
-                "ATSUCreateStyle", "ATSUCreateTextLayout", "ATSUDisposeStyle", "ATSUDisposeTextLayout",
-                "ATSUDrawText", "ATSUFONDtoFontID", "ATSUGetAttribute", "ATSUGetRunStyle",
-                "ATSUMeasureTextImage", "ATSUSetAttributes", "ATSUSetRunStyle", "ATSUSetTextPointerLocation",
+                "ATSUCreateStyle",      "ATSUCreateTextLayout", "ATSUDisposeStyle", "ATSUDisposeTextLayout",
+                "ATSUDrawText",         "ATSUFONDtoFontID",     "ATSUGetAttribute", "ATSUGetRunStyle",
+                "ATSUMeasureTextImage", "ATSUSetAttributes",    "ATSUSetRunStyle",  "ATSUSetTextPointerLocation",
             };
-            for (size_t i = 0; i < sizeof layout_exports / sizeof layout_exports[0]; ++i)
-                if (!strcmp(name, layout_exports[i])) {
+            for (size_t i = 0; i < NELEM(layout_exports); ++i) {
+                if (strcmp(name, layout_exports[i]))
+                    continue;
+                if (shared_with_carbon)
                     native = ROMlib_carbon_find_export(name, symbol_class);
-                    break;
+                else if (!native) {
+                    /* Classic ATS callers must keep using the Classic layout
+                       records when the provider is present. */
+                    const int found = ppc_external_symbol(ctx, library, name, symbol_class, address);
+                    if (found)
+                        return found > 0;
+                    native = ROMlib_carbon_find_export(name, symbol_class);
                 }
+                break;
+            }
         }
         if (!native && (!strcmp(library, "FontManager") || !strcmp(library, "InterfaceLib")) &&
             !strcmp(name, "QDTextBounds"))

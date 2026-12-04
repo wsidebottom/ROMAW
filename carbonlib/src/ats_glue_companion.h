@@ -385,6 +385,64 @@ static int ats_glue_virtual(const ROMlib_carbon_ppc_frame* caller, unsigned slot
     return 1;
 }
 
+static int ats_glue_set_font_by_name(const ROMlib_carbon_reference* reference, ROMlib_carbon_ppc_frame* call);
+
+static int ats_glue_default_font_by_name(const ROMlib_carbon_reference* reference, ROMlib_carbon_ppc_frame* call)
+{
+    const uint32 style = call->words[0];
+    const uint32 args[] = {style, US_TO_SYN68K(reference->toc) + 0x3dc, 1};
+    uint32 vtable, vector;
+    if (!cfp_get(style, &vtable) || !vtable || !cfp_get(vtable + 0x28, &vector))
+        return 0;
+    if (!cfp_is_original_callback(reference, vector, 0x74, 0xb54))
+        return ats_glue_virtual(call, 0x28, args, NELEM(args), NULL);
+    ROMlib_carbon_ppc_frame named = *call;
+    memcpy(named.words, args, sizeof(args));
+    return ats_glue_set_font_by_name(reference, &named);
+}
+
+static int ats_glue_default_style(const ROMlib_carbon_reference* reference, ROMlib_carbon_ppc_frame* call)
+{
+    const uint32 style = call->words[0], toc = US_TO_SYN68K(reference->toc);
+    uint32 vtable, vector;
+    if (!cfp_get(style, &vtable) || !vtable || !cfp_get(vtable + 0x18, &vector))
+        return 0;
+    if (!cfp_is_original_callback(reference, vector, 0x54, 0x1574))
+        return ats_glue_virtual(call, 0x18, &style, 1, NULL);
+    uint32 initialized;
+    Byte cached;
+    if (!cfp_get(toc - 0x2c, &initialized) || !toolbox_utils_read_byte(initialized, &cached))
+        return 0;
+    uint32 set_font[] = {style, 0};
+    if (cached) {
+        if (!cfp_get(toc + 0x2ac, &set_font[1]) || !ats_glue_virtual(call, 0x24, set_font, NELEM(set_font), NULL))
+            return 0;
+    }
+    else {
+        uint16 family;
+        uint32 matches, font;
+        if (!toolbox_utils_read_half(0x984, &family))
+            return 0;
+        const uint32 find[] = {(int16)family, 0, US_TO_SYN68K(&matches)};
+        if (!cfp_private(reference, 0x2e00, find, NELEM(find), &font))
+            return 0;
+        uint32 status = 1;
+        if (font) {
+            const int ok = cfp_private(reference, 0x2d70, &font, 1, &set_font[1]);
+            if (!cfp_private(reference, 0x2bf0, &font, 1, NULL) || !ok ||
+                !ats_glue_virtual(call, 0x24, set_font, NELEM(set_font), &status))
+                return 0;
+        }
+        // The saved name lookup uses an unsigned decrement even when the font list is empty.
+        uint32 default_font;
+        if ((status && !ats_glue_default_font_by_name(reference, call)) || !cfp_get(style + 0x40, &default_font) ||
+            !ats_glue_write_byte(initialized, 1) || !cfp_write(toc + 0x2ac, default_font))
+            return 0;
+    }
+    const uint32 encoding[] = {style, 1, 0, UINT32_MAX};
+    return cfp_write(style + 0x4a, 0) && ats_glue_virtual(call, 0x4c, encoding, NELEM(encoding), NULL);
+}
+
 static int ats_glue_identity_matrix(const ROMlib_carbon_reference* reference, uint32* matrix)
 {
     return cfp_get(US_TO_SYN68K(reference->toc) - 0xe8, matrix) && *matrix;
@@ -424,7 +482,7 @@ static int ats_glue_init_style(const ROMlib_carbon_reference* reference, ROMlib_
     if (!ats_glue_write_byte(style + 0x48, 0) || !cfp_clear(style + 0x5a, 7) ||
         !toolbox_utils_write_half(style + 0x62, 0))
         return 0;
-    return ats_glue_virtual(call, 0x18, &style, 1, NULL);
+    return ats_glue_default_style(reference, call);
 }
 
 static int carbon_ats_glue_InitStyleObject__8ATSStyleFv(ROMlib_carbon_ppc_frame* call)
@@ -442,8 +500,10 @@ static int ats_glue_style_ctor(ROMlib_carbon_ppc_frame* call, bool named)
     if (disposition != 1)
         return disposition == 2;
     const uint32 style = call->words[0], vtable = US_TO_SYN68K(reference.toc) + 0x2b8;
-    return cfp_write(style, vtable) && ats_glue_init_style(&reference, call) &&
-           (!named || cfp_private(&reference, 0xb54, call->words, 3, NULL));
+    if (!cfp_write(style, vtable) || !ats_glue_init_style(&reference, call))
+        return 0;
+    ROMlib_carbon_ppc_frame font = *call;
+    return !named || ats_glue_set_font_by_name(&reference, &font);
 }
 
 static int carbon_ats_glue___ct__8ATSStyleFv(ROMlib_carbon_ppc_frame* call)
