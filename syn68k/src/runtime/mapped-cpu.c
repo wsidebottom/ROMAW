@@ -949,7 +949,7 @@ int syn68k_mapped_cpu_run(Syn68kMappedCPU* cpu, unsigned budget, Syn68kMappedRun
             exception(cpu, result);
             return 1;
         }
-        unsigned queued_words = memory.instruction_word_count;
+        const Syn68kMMU040Access* queued_next = memory.instruction_word_count == 2 ? &cpu->prefetch_access[1] : NULL;
         memory.instruction_word_count = 0;
         /* Prefetch both conditional branch paths. Use the
            decoded target so extension words are never read a second time. */
@@ -968,7 +968,11 @@ int syn68k_mapped_cpu_run(Syn68kMappedCPU* cpu, unsigned budget, Syn68kMappedRun
                 if ((paths[i] & 1) || (i && target == fallthrough))
                     continue;
                 uint32_t word = 0;
-                Syn68kMMU040Access access = syn68k_mmu040_read(&memory, paths[i], bus.instruction_fc, 2, 0, &word);
+                /* A short branch can already have its fallthrough in the queue. */
+                Syn68kMMU040Access access =
+                    !i && queued_next && queued_next->request == fallthrough
+                        ? *queued_next
+                        : syn68k_mmu040_read(&memory, paths[i], bus.instruction_fc, 2, 0, &word);
                 if (result->step.next == paths[i]) {
                     cpu->prefetch_access[0] = access;
                     cpu->prefetch_valid = 1;
@@ -978,9 +982,9 @@ int syn68k_mapped_cpu_run(Syn68kMappedCPU* cpu, unsigned budget, Syn68kMappedRun
         else if (!result->step.stopped && !result->step.flow_changed && !unconditional_flow_opcode(opcode) &&
                  before.sr == cpu_state.sr && !result->step.movem_state) {
             uint32_t next = result->step.next;
-            if (queued_words == 2 && cpu->prefetch_access[1].request == next) {
+            if (queued_next && queued_next->request == next) {
                 /* A two-byte instruction retired without consuming its queued neighbor. */
-                cpu->prefetch_access[0] = cpu->prefetch_access[1];
+                cpu->prefetch_access[0] = *queued_next;
                 cpu->prefetch_valid = 1;
             }
             else {

@@ -27,6 +27,60 @@ static int fail_fetch(void* opaque, uint32_t address, unsigned char* bytes, unsi
     return physical_read(opaque, address, bytes, size, attributes, fc);
 }
 
+static unsigned queued_fallthrough_reads, queued_target_reads, queued_target_fault;
+
+static int queued_branch_read(void* opaque, uint32_t address, unsigned char* bytes, unsigned size, uint32_t attributes,
+                              unsigned fc)
+{
+    if (fc == 6) {
+        if (address == 0x8012)
+            ++queued_fallthrough_reads;
+        if (address == 0x8030) {
+            ++queued_target_reads;
+            if (queued_target_fault)
+                return 0;
+        }
+    }
+    return physical_read(opaque, address, bytes, size, attributes, fc);
+}
+
+static void queued_branch_fallthrough(unsigned mode, unsigned taken, unsigned fault)
+{
+    Syn68kMappedCPU cpu = setup(mode);
+    cpu.pc = 0x800e;
+    memory.cache = NULL;
+    memory.read = queued_branch_read;
+    if (mode == 2)
+        native.ram = (Syn68kNative040RAM){0};
+    queued_fallthrough_reads = queued_target_reads = 0;
+    queued_target_fault = fault;
+    cpu_state.ccnz = taken;
+    put(0x800e, 2, 0x4e71); /* NOP fetches the branch and its fallthrough together. */
+    put(0x8010, 2, 0x661e); /* BNE.S to $8030. */
+    put(0x8012, 2, 0x7001);
+    put(0x8030, 2, 0x7002);
+
+    Syn68kMappedRun run;
+    assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+    assert(run.completed == 1 && cpu.pc == 0x8010 && cpu.prefetch_valid == 2);
+    put(0x8012, 2, 0x7003); /* A second fallthrough read would observe a different opcode. */
+
+    unsigned selected = taken ? 0x8030 : 0x8012;
+    assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+    assert(run.completed == 1 && cpu.pc == selected);
+    assert(!queued_fallthrough_reads && queued_target_reads == 1);
+    assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+    if (taken && fault) {
+        assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.step.vector == 2 && run.step.format == 7);
+        assert(run.step.exception_pc == selected && run.step.access.request == selected);
+    }
+    else {
+        assert(run.reason == SYN68K_MAPPED_BUDGET && run.completed == 1 && cpu.pc == selected + 2);
+        assert(EM_D0 == taken + 1);
+    }
+    assert(!queued_fallthrough_reads && queued_target_reads == 1);
+}
+
 int main(int argc, char** argv)
 {
     assert(argc <= 2);
@@ -113,6 +167,10 @@ int main(int argc, char** argv)
         assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
         assert(run.completed == 1 && EM_D0 == 1 && attempts == 2);
     }
-    printf("51 dual-path and IRQ cases passed; emitted=%llu hits=%llu\n",
+    for (unsigned mode = 0; mode < 3; ++mode)
+        for (unsigned taken = 0; taken < 2; ++taken)
+            for (unsigned fault = 0; fault < 2; ++fault)
+                queued_branch_fallthrough(mode, taken, fault);
+    printf("63 dual-path, queued fallthrough and IRQ cases passed; emitted=%llu hits=%llu\n",
            (unsigned long long)syn68k_native_compile_count(), (unsigned long long)syn68k_aot_hit_count());
 }
