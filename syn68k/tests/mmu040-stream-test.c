@@ -742,8 +742,8 @@ static void exception_delivery_failures(void)
                 Syn68kMappedCPU cpu = {.pc = 0x10000, .memory = &memory, .native = native_execution};
                 Syn68kMappedDelivery delivery;
                 assert(syn68k_mapped_exception_enter(&cpu, &record, 0, &delivery));
-                assert(delivery.reason == (vector <= 3 ? SYN68K_DELIVERY_DOUBLE_FAULT : SYN68K_DELIVERY_ACCESS_FAULT));
-                assert(cpu.halted == (vector <= 3 ? SYN68K_HALT_DOUBLE_FAULT : SYN68K_HALT_NONE));
+                assert(delivery.reason == SYN68K_DELIVERY_DOUBLE_FAULT);
+                assert(cpu.halted == SYN68K_HALT_DOUBLE_FAULT);
                 assert(delivery.stacking == (failed != 4));
                 assert(delivery.access.fc == 5 && delivery.access.bus_error && delivery.access.request == address);
                 assert(cpu.pc == 0x10000 && EM_A7 == 0x20074);
@@ -4555,7 +4555,8 @@ static void forced_trace_exclusions_and_delivery_faults(void)
             fail_write_physical = physical(target);
         Syn68kMappedDelivery delivery;
         assert(syn68k_mapped_exception_enter(&cpu, &run.step, 0, &delivery));
-        assert(delivery.reason == SYN68K_DELIVERY_ACCESS_FAULT && delivery.stacking == !(stage & 1) &&
+        assert(delivery.reason == SYN68K_DELIVERY_DOUBLE_FAULT && cpu.halted == SYN68K_HALT_DOUBLE_FAULT &&
+               delivery.stacking == !(stage & 1) &&
                delivery.access.request == target && delivery.access.writing == !(stage & 1) &&
                EM_A7 == (stage < 2 ? 0x200f8u : 0x200ecu) && cpu.pc == (stage < 2 ? 0x10002u : 0x10040u));
         if (stage)

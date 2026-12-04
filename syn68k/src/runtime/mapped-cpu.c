@@ -1187,7 +1187,8 @@ double_fault:
 static int delivery_fault(Syn68kMappedCPU* cpu, Syn68kMappedDelivery* result, Syn68kMMU040Access access, int stacking,
                           int error_delivery)
 {
-    result->reason = error_delivery ? SYN68K_DELIVERY_DOUBLE_FAULT : SYN68K_DELIVERY_ACCESS_FAULT;
+    int double_fault = error_delivery || access.bus_error || access.translation.fault == MMU040_PHYSICAL_ABORT;
+    result->reason = double_fault ? SYN68K_DELIVERY_DOUBLE_FAULT : SYN68K_DELIVERY_ACCESS_FAULT;
     if (descriptor_lockup(&access)) {
         halt_cpu(cpu, SYN68K_HALT_DESCRIPTOR_LOCKUP);
         result->reason = SYN68K_DELIVERY_HALTED;

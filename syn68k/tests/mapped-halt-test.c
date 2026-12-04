@@ -209,9 +209,11 @@ static void delivery_lockups(unsigned mode)
 
 static void double_faults(unsigned mode)
 {
-    for (unsigned vector = 2; vector <= 3; ++vector)
+    const unsigned vectors[] = {2, 3, 5, 49};
+    for (unsigned i = 0; i < sizeof vectors / sizeof *vectors; ++i)
         for (unsigned bank = 0; bank < 3; ++bank)
             for (unsigned failed = 0; failed < 5; ++failed) {
+                unsigned vector = vectors[i];
                 Syn68kMappedCPU cpu = setup(mode);
                 cpu_state.sr = bank ? 0x2000 | (bank == 2 ? 0x1000 : 0) : 0;
                 EM_A7 = cpu_state.isp = cpu_state.msp = 0xa000;
@@ -222,7 +224,7 @@ static void double_faults(unsigned mode)
                     native.ram = (Syn68kNative040RAM){ram + 0x8000, 0x8000, 0x1000};
                 callbacks = 0;
                 fail_at = failed == 4 ? vector * 4 : 0x9ff4 + (unsigned[]){0, 2, 6, 8}[failed];
-                Syn68kIntegerStep record = {.vector = vector, .format = 2, .exception_pc = cpu.pc};
+                Syn68kIntegerStep record = {.vector = vector, .format = vector == 49 ? 3 : 2, .exception_pc = cpu.pc};
                 Syn68kMappedDelivery delivery;
                 assert(syn68k_mapped_exception_enter(&cpu, &record, 0, &delivery));
                 assert(delivery.reason == SYN68K_DELIVERY_DOUBLE_FAULT && cpu.halted == SYN68K_HALT_DOUBLE_FAULT);
@@ -247,6 +249,59 @@ static Syn68kMappedCPU odd_stack_setup(unsigned mode, unsigned saved_sr, unsigne
     if (mode == 2)
         native.ram = (Syn68kNative040RAM){ram + 0x8000, 0x8000, 0x1000};
     return cpu;
+}
+
+static int abort_delivery_descriptor(void* opaque, uint32_t address, uint32_t* value)
+{
+    if (address == fail_at)
+        return -1;
+    return read_table(opaque, address, value);
+}
+
+static void ordinary_delivery_translation(unsigned mode)
+{
+    const unsigned stack = 0x9ff4, vector = 5, vector_base = 0xc000, vector_address = vector_base + vector * 4;
+    for (unsigned page8k = 0; page8k < 2; ++page8k)
+        for (unsigned stacking = 0; stacking < 2; ++stacking)
+            for (unsigned physical_abort = 0; physical_abort < 2; ++physical_abort) {
+                Syn68kMappedCPU cpu = odd_stack_setup(mode, 0x2015, stack + 12);
+                mmu.itt[0] = mmu.dtt[0] = 0;
+                mmu.tc = page8k ? 0xc000 : 0x8000;
+                mmu.srp = 0x1000;
+                memory.tables = (Syn68kMMU040Bus){ram, abort_delivery_descriptor, update_table};
+                unsigned sr = COMPUTE_SR_FROM_CPU_STATE();
+                cpu_state.vbr = vector_base;
+                unsigned shift = page8k ? 13 : 12;
+                unsigned stack_pte = 0x3000 + 4 * (stack >> shift);
+                unsigned vector_pte = 0x3000 + 4 * (vector_address >> shift);
+                unsigned fault_pte = stacking ? stack_pte : vector_pte;
+                put(0x1000, 4, 0x200a);
+                put(0x2000, 4, 0x300a);
+                put(stack_pte, 4, (stack & ~((1u << shift) - 1)) | 0x19);
+                put(vector_pte, 4, 0x10019);
+                memset(ram + stack, 0xa5, 12);
+                fail_at = physical_abort ? fault_pte : ~0u;
+                if (!physical_abort)
+                    put(fault_pte, 4, 0);
+
+                Syn68kIntegerStep record = {
+                    .vector = vector, .format = 2, .exception_pc = 0x12345678, .fault_address = 0x10203040};
+                Syn68kMappedDelivery delivery;
+                assert(syn68k_mapped_exception_enter(&cpu, &record, 0, &delivery));
+                assert(delivery.reason == (physical_abort ? SYN68K_DELIVERY_DOUBLE_FAULT : SYN68K_DELIVERY_ACCESS_FAULT));
+                assert(cpu.halted == (physical_abort ? SYN68K_HALT_DOUBLE_FAULT : SYN68K_HALT_NONE));
+                assert(cpu.pc == 0x8000 && EM_A7 == stack && delivery.stacking == stacking);
+                assert(delivery.access.translation.fault == (physical_abort ? MMU040_PHYSICAL_ABORT : MMU040_INVALID));
+                assert(delivery.access.translation.descriptor_address == fault_pte);
+                assert(delivery.access.request == (stacking ? stack : vector_address) && delivery.access.fc == 5 &&
+                       delivery.access.writing == stacking && !delivery.access.completed);
+                assert(get(stack, 4) == (stacking ? 0xa5a5a5a5u : (sr << 16) | 0x1234u));
+                assert(get(stack + 4, 4) == (stacking ? 0xa5a5a5a5u : 0x56782014u));
+                assert(get(stack + 8, 4) == (stacking ? 0xa5a5a5a5u : 0x10203040u));
+                if (physical_abort)
+                    frozen(&cpu);
+                ++cases;
+            }
 }
 
 static void aligned_exception_stacks(unsigned mode)
@@ -294,10 +349,7 @@ static void aligned_exception_stacks(unsigned mode)
                     assert(EM_A7 == stack + length && COMPUTE_SR_FROM_CPU_STATE() == sr);
                 }
                 else {
-                    const int double_fault = vector <= 3;
-                    assert(delivery.reason ==
-                           (double_fault ? SYN68K_DELIVERY_DOUBLE_FAULT : SYN68K_DELIVERY_ACCESS_FAULT));
-                    assert(cpu.halted == (double_fault ? SYN68K_HALT_DOUBLE_FAULT : SYN68K_HALT_NONE));
+                    assert(delivery.reason == SYN68K_DELIVERY_DOUBLE_FAULT && cpu.halted == SYN68K_HALT_DOUBLE_FAULT);
                     assert(cpu.pc == 0x8000 && delivery.stacking && delivery.access.bus_error);
                     assert(delivery.access.request == fail_at && delivery.access.logical == fail_at &&
                            delivery.access.size == 4 && !delivery.access.completed && delivery.access.fc == 5);
@@ -1253,6 +1305,7 @@ int main(int argc, char** argv)
         instruction_lockups(mode);
         delivery_lockups(mode);
         double_faults(mode);
+        ordinary_delivery_translation(mode);
         aligned_exception_stacks(mode);
         aligned_master_interrupt(mode);
         paged_master_interrupt(mode);
