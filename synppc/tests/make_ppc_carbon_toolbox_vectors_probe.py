@@ -4003,6 +4003,162 @@ def printing_operations(probe):
     p.expect(0, "close the InterfaceLib connection")
 
 
+COMPANION_LIST_OPERATIONS = (
+    "_eLNew",
+    "_eLDispose",
+    "_eLAddColumn",
+    "_eLAddRow",
+    "_eLDelColumn",
+    "_eLDelRow",
+    "_eLSetCell",
+    "_eLGetCell",
+    "_eLSetSelect",
+    "_eLGetSelect",
+    "_eLSize",
+    "_eLClick",
+)
+COMPANION_WINDOW_OPERATIONS = (
+    "CreateNewWindow",
+    "StoreWindowIntoCollection",
+    "CreateWindowFromCollection",
+    "ChangeWindowAttributes",
+    "CreateWindowFromResource",
+)
+
+
+def lists_companion_operations(probe, call):
+    p = probe.p
+    view = probe.far_raw(struct.pack(">4h", 0, 0, 30, 60))
+    bounds = probe.far_raw(struct.pack(">4h", 0, 0, 1, 1))
+    text = probe.far_raw(b"keep")
+    removed = probe.far_raw(b"drop")
+    base = probe.far_raw(bytes(20))[1]
+    handle, length, output, selected, owner = (base + i * 4 for i in range(5))
+    list_handle = probe.slot(handle)
+
+    window_bounds = probe.far_raw(struct.pack(">4h", 50, 50, 155, 195))
+    title = probe.far_raw(bytes(1))
+    probe.call("NewCWindow", [0, window_bounds, title, 0, 0, -1, 0, 0])
+    p.nonzero("create the window owning the initialized list")
+    companion_save_word(probe, owner)
+    call("_eLNew", view, bounds, 0x000A001E, 19, probe.slot(owner), 0, 0, 0, 0)
+    p.nonzero("the initialized ListsLib creates a ListRec")
+    companion_save_word(probe, handle)
+    call("_eLAddRow", 1, 1, list_handle)
+    p.expect(1, "ListsLib appends a row")
+    call("_eLAddColumn", 1, 1, list_handle)
+    p.expect(1, "ListsLib appends a column")
+    call("_eLSetCell", text, 4, 0x00010001, list_handle)
+    call("_eLSetCell", removed, 4, 0x00000000, list_handle)
+    call("_eLSetSelect", 1, 0x00010001, list_handle)
+    call("_eLDelColumn", 1, 0, list_handle)
+    call("_eLDelRow", 1, 0, list_handle)
+    probe.arguments([probe.ptr(length)], 0)
+    p.emit(0x38800004, 0xB0830000)
+    call("_eLGetCell", probe.ptr(output), probe.ptr(length), 0, list_handle)
+    probe.arguments([probe.ptr(length)], 0)
+    p.emit(0xA0630000)
+    p.expect(4, "list compaction retains the surviving cell length")
+    probe.arguments([probe.slot(output)], 0)
+    p.expect(0x6B656570, "list compaction retains the surviving cell bytes")
+    call("_eLGetSelect", 1, probe.ptr(selected), list_handle)
+    p.expect(1, "row and column deletion retain the surviving selection")
+    call("_eLSize", 53, 41, list_handle)
+    probe.arguments([probe.slot(handle)], 0)
+    p.emit(0x80830000, 0x80640004)
+    p.expect(0x00290035, "ListsLib resizes the view rectangle in port coordinates")
+    call("_eLClick", 0x00600060, 0, list_handle)
+    p.expect(0, "a click outside the resized view leaves the selection untouched")
+    call("_eLDispose", list_handle)
+    probe.call("DisposeWindow", [probe.slot(owner)])
+
+
+def windows_companion_operations(probe, call):
+    p = probe.p
+    base = probe.far_raw(bytes(12))[1]
+    first, second, collection = (base + i * 4 for i in range(3))
+    bounds = probe.far_raw(struct.pack(">4h", 45, 45, 140, 240))
+
+    call("CreateNewWindow", 0, 0, bounds, probe.ptr(first))
+    p.expect(-5605, "WindowsLib reports an invalid window class")
+    probe.arguments([probe.slot(first)], 0)
+    p.expect(0, "WindowsLib clears the output for an invalid window class")
+    call("CreateNewWindow", 6, 0, bounds, probe.ptr(first))
+    p.expect(0, "WindowsLib creates a document window")
+    probe.arguments([probe.slot(first)], 0)
+    p.nonzero("WindowsLib publishes the new document window")
+    call("ChangeWindowAttributes", probe.slot(first), 0, 0)
+    p.expect(-50, "WindowsLib rejects identical set and clear masks")
+    probe.call("NewCollection")
+    p.nonzero("create a collection for the window round trip")
+    companion_save_word(probe, collection)
+    call("StoreWindowIntoCollection", probe.slot(first), probe.slot(collection))
+    p.expect(0, "WindowsLib serializes a document window")
+    call("CreateWindowFromCollection", probe.slot(collection), probe.ptr(second))
+    p.expect(0, "WindowsLib restores a serialized document window")
+    probe.arguments([probe.slot(second)], 0)
+    p.nonzero("WindowsLib publishes the restored document window")
+    probe.call("DisposeWindow", [probe.slot(second)])
+    probe.call("DisposeWindow", [probe.slot(first)])
+    probe.call("DisposeCollection", [probe.slot(collection)])
+    call("CreateWindowFromResource", -17401, probe.ptr(second))
+    p.expect(-192, "WindowsLib reports a missing window collection resource")
+
+
+def load_list_window_companions(probe):
+    p = probe.p
+    library = b"ROMAWListWindowFixture"
+    connection, symbol_class = (probe.far_raw(bytes(4))[1] for _ in range(2))
+    name = probe.far_raw(bytes([len(library)]) + library)
+    probe.call("GetSharedLibrary", [name, 0x70777063, 1, probe.ptr(connection), 0, 0])
+    p.expect(0, "load list and window imports after CarbonLib initializes")
+
+    def resolve(names):
+        vectors = {}
+        for name in names:
+            encoded = name.encode("ascii")
+            slot = probe.far_raw(bytes(4))[1]
+            vectors[name] = slot
+            probe.call(
+                "FindSymbol",
+                [
+                    probe.slot(connection),
+                    probe.far_raw(bytes([len(encoded)]) + encoded),
+                    probe.ptr(slot),
+                    probe.ptr(symbol_class),
+                ],
+            )
+            p.expect(0, "resolve qualified " + name)
+        return vectors
+
+    vectors = resolve(COMPANION_LIST_OPERATIONS + COMPANION_WINDOW_OPERATIONS)
+
+    def call(name, *args):
+        probe.arguments(args, 0)
+        offset = vectors[name]
+        p.emit(0x3D9E0000 | ((offset + 0x8000) >> 16), 0x818C0000 | (offset & 0xFFFF))
+        p.emit(0x800C0000, 0x804C0004, 0x7C0903A6, 0x4E800421, 0x7FC2F378)
+
+    return call
+
+
+def write_list_window_companions(destination):
+    imports = [
+        (library, symbol, 2)
+        for library, names in (
+            ("ListsLib", COMPANION_LIST_OPERATIONS),
+            ("WindowsLib", COMPANION_WINDOW_OPERATIONS),
+        )
+        for symbol in names
+    ]
+    exports = [(symbol, kind, index, -3) for index, (_, symbol, kind) in enumerate(imports)]
+    # The shared fragment reexports the linked transition vectors with no executable body.
+    fragment = pef(
+        [0x4E800020], bytes(4 * len(imports)), imports=imports, exports=exports, reloc=[0x4A00 | (len(imports) - 1)]
+    )
+    write_fragment(destination, "ROMAWListWindowFixture", fragment, 0)
+
+
 def manager_operations(probe):
     p = probe.p
     ptr, slot = probe.ptr, probe.slot
@@ -4034,6 +4190,11 @@ def manager_operations(probe):
     p.emit(0x807E0000 | (scratch + 8))
     p.expect(0xFFFE0007, "LLastClick writes a Cell through the CFM result pointer")
     probe.call("LDispose", [slot(scratch)])
+    if getattr(probe, "list_window_companions", False):
+        # ListsLib installs trap patches that need its live fragment through application exit.
+        call = load_list_window_companions(probe)
+        lists_companion_operations(probe, call)
+        windows_companion_operations(probe, call)
     _, finder_addresses = probe.raw(struct.pack(">4I", 0x6E756C6C, 0, 0x6E756C6C, 0))
     _, finder_status = probe.raw(bytes(4))
     probe.call("GetFinderAddress", [ptr(finder_addresses)], side=1)
@@ -4906,7 +5067,6 @@ def aligned_atomic_operations(probe):
         p.expect(updated, name + " updates the aligned big-endian word")
 
 
-
 ATTRIBUTE_GROUP_IMPORTS = (
     "AGComputeByteCapacity", "AGComputeIncrementalCapacity", "AGPrepare", "AGAddAttribute",
     "AGFindAttribute", "AGComputeChecksum", "AGGetLength", "AGGetChecksum", "AGGetType",
@@ -4970,7 +5130,6 @@ def attribute_group_operations(probe):
         word(tag, 0, expected_tag, "iteration preserves insertion order")
         word(length, 0, expected_length, "iteration returns the unpadded length")
     call("AGNextAttribute", [iterator, tag, length], 0)
-
 
 
 FONT_OBJECT_IMPORTS = (
@@ -16438,7 +16597,6 @@ COLLECTION_NOTIFICATION_APIS = (
 )
 
 
-
 COLLECTION_COMPANION_IMPORTS = (
     "NewCollection", "AddCollectionItem", "RemoveCollectionItem", "DisposeCollection",
     *COLLECTION_NOTIFICATION_APIS,
@@ -16476,7 +16634,6 @@ def collections_companion_operations(probe):
     probe.call("CountCollectionItems", [collection])
     p.expect(0, "both library spellings see the same removal")
     call("DisposeCollection", [collection])
-
 
 
 def collection_manager_operations(probe):
@@ -20625,7 +20782,6 @@ def toolbox_utils_operations(probe):
         probe.call("DisposeHashTable", [handle], side)
 
 
-
 def make_probe(destination, original_only, math_only=False, atsui=False, text_only=False):
     if atsui:
         if original_only or math_only:
@@ -21659,6 +21815,9 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
         ]
         probe.section("ToolboxUtils stacks and hash tables", lambda: toolbox_utils_operations(probe))
         probe.section("StdCLib byte classes and shared state", lambda: stdlib_companion_operations(probe))
+        if not original_only:
+            write_list_window_companions(destination)
+            probe.list_window_companions = True
     probe.p.reserve_parameter_words(9 if math_only else 15 if file_entries else 12)
     if file_entries:
         # Textension also reads the fixture when the URL Access checks are filtered out.
