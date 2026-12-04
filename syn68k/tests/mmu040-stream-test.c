@@ -6226,6 +6226,13 @@ static void guest_fpu_bus_writebacks(unsigned exception, unsigned tail, enum FPU
                                                 late_write_pte = fault_pte;
                                                 late_write_descriptor = 0x10005;
                                             }
+                                            else if (kind == FPU_STORE_FRAME &&
+                                                     (operand & (page_bytes - 1)) + whole > page_bytes) {
+                                                /* Fault the store after its residency check has succeeded. */
+                                                late_write_physical = fpu_store_physical(operand);
+                                                late_write_pte = fault_pte;
+                                                late_write_descriptor = 0x14005;
+                                            }
                                             else
                                                 put32(fault_pte, unaligned && !completed ? 0x10005 : 0x14005);
                                             watched_physical = data;
@@ -6861,6 +6868,12 @@ static void guest_fpu_pure_bus_replays(enum FPUStoreKind kind, unsigned complete
                                     if (physical_bus) {
                                         memory.aligned_transfers = 1;
                                         fail_write_physical = fpu_store_physical(fault + completed);
+                                    }
+                                    else if (kind == FPU_STORE_FRAME &&
+                                             (operand & (page_size - 1)) + whole > page_size) {
+                                        late_write_physical = fpu_store_physical(operand);
+                                        late_write_pte = fault_pte;
+                                        late_write_descriptor = 0x14005;
                                     }
                                     else
                                         put32(fault_pte, 0x14005);

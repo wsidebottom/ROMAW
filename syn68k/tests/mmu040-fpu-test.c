@@ -349,12 +349,14 @@ static void frames(void)
         EM_A0 = 0x20000 + page_size - 18;
         uint32_t address = EM_A0;
         put32(pte(0x20000 + page_size), 0);
+        memset(ram + physical(address), 0xa5, 18);
         code_word(0x10000, 0xf310);
         Syn68kFPUStep failure = step(0x10000, 2);
-        assert(failure.fault_address == 0x20000 + page_size && failure.access.completed == 2);
+        assert(failure.fault_address == 0x20000 + page_size && !failure.access.completed);
+        assert(failure.store_state == 4 && failure.store_next == 0x10000);
         assert(cpu_state.fpu.frame_size == 52 && !memcmp(cpu_state.fpu.frame, frame, sizeof frame));
         for (unsigned i = 0; i < 18; ++i)
-            assert(ram[physical(address + i)] == frame[i]);
+            assert(ram[physical(address + i)] == 0xa5);
         // Complete the save, then fault midway through a postincrement restore.
         put32(pte(0x20000 + page_size), 0x1c001);
         syn68k_mmu040_flush(&mmu, 1, 0, 0, 1);
