@@ -5518,7 +5518,13 @@ static const ROMlib_carbon_export exports[] = {
 #define PRIVATE_LOW_MEMORY(name, offset, address, kind) \
     {#name, carbon_private_low_memory_##name, ROMLIB_CARBON_PPC_FRAME, offset, "PrivateInterfaceLib", \
      ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+#define PRIVATE_LOW_MEMORY_INDEXED(name, offset, address, kind) PRIVATE_LOW_MEMORY(name, offset, address, kind)
+#define PRIVATE_LOW_MEMORY_ADDRESS(name, offset, address) PRIVATE_LOW_MEMORY(name, offset, address, 0)
+#define PRIVATE_LOW_MEMORY_RECORD(name, offset, address, size, kind) PRIVATE_LOW_MEMORY(name, offset, address, kind)
 #include "private_low_memory_entries.h"
+#undef PRIVATE_LOW_MEMORY_RECORD
+#undef PRIVATE_LOW_MEMORY_ADDRESS
+#undef PRIVATE_LOW_MEMORY_INDEXED
 #undef PRIVATE_LOW_MEMORY
 #define CARBON_TEL(name, offset, selector, result, ...) \
     {#name, carbon_telephone_##name, ROMLIB_CARBON_PPC_FRAME, offset, "TelephoneLib", \

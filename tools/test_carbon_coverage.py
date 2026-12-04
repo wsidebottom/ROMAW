@@ -102,6 +102,20 @@ class CoverageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unparsed Telephone Manager binding"):
             coverage.native_entries(source.replace("1, 2, 1", "1, 2, 3"))
 
+    def test_private_low_memory_transfer_forms_keep_the_companion_scope(self):
+        source = (
+            "PRIVATE_LOW_MEMORY(LMGetFontFlag, 0xcac, 0x15e, private_load_signed_byte)\n"
+            "PRIVATE_LOW_MEMORY_ADDRESS(LMGetExtraPrint, 0x16d0, 0x947)\n"
+            "PRIVATE_LOW_MEMORY_INDEXED(LMGetOmegaSANE, 0x1bf4, 0xb6c, private_load_signed_word)\n"
+            "PRIVATE_LOW_MEMORY_RECORD(LMSetKeyMap, 0xd0c, 0x174, 16, private_write_block_move_data)\n"
+        )
+        rows = coverage.native_entries(source)
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(rows["PrivateInterfaceLib", "LMSetKeyMap"]["offset"], 0xD0C)
+        self.assertTrue(rows["PrivateInterfaceLib", "LMGetFontFlag"]["companion_only"])
+        with self.assertRaisesRegex(ValueError, "Unparsed Private InterfaceLib"):
+            coverage.native_entries(source.replace("16, private_write_block_move_data", "16, invalid"))
+
     def test_trace_is_evidence_of_calls_only(self):
         trace = "trace: PPC service CarbonLib:Fallback r3=0\ntrace: PPC service InterfaceLib:Other r3=0\n"
         self.assertEqual(coverage.trace_symbols(trace), {"Fallback"})

@@ -142,12 +142,23 @@ def native_entries(source):
             raise ValueError(f"Duplicate native binding: {name}")
         entries[scope] = {"offset": int(offset, 16), "library": "TelephoneLib", "companion_only": True}
         companion_scopes.add(scope)
-    low_memory_rows = re.findall(
-        r"\bPRIVATE_LOW_MEMORY\(\s*(LM(?:Get|Set)\w+)\s*,\s*(0x[0-9a-f]+)\s*,\s*0x[0-9a-f]+\s*,"
-        r"\s*private_(?:load|store)_(?:byte|word|signed_word|long)\s*\)",
-        invocations,
+    low_memory_pattern = (
+        r"\bPRIVATE_LOW_MEMORY(?P<shape>_INDEXED|_ADDRESS|_RECORD)?\("
+        r"\s*(?P<name>LM(?:Get|Set)\w+)\s*,\s*(?P<offset>0x[0-9a-f]+)\s*,\s*0x[0-9a-f]+"
+        r"(?P<arguments>[^()]*)\)"
     )
-    if len(low_memory_rows) != len(re.findall(r"\bPRIVATE_LOW_MEMORY\(", invocations)):
+    low_memory_rows = []
+    for entry in re.finditer(low_memory_pattern, invocations):
+        shape = entry["shape"]
+        if shape == "_ADDRESS":
+            argument_pattern = r"\s*"
+        elif shape == "_RECORD":
+            argument_pattern = r"\s*,\s*\d+\s*,\s*private_(?:(?:read|write)_(?:forward|backward)|write_block_move(?:_data)?)\s*"
+        else:
+            argument_pattern = r"\s*,\s*private_(?:load_(?:signed_)?(?:byte|word|long)|store_(?:byte|word|long))\s*"
+        if re.fullmatch(argument_pattern, entry["arguments"]):
+            low_memory_rows.append((entry["name"], entry["offset"]))
+    if len(low_memory_rows) != len(re.findall(r"\bPRIVATE_LOW_MEMORY(?:_INDEXED|_ADDRESS|_RECORD)?\(", invocations)):
         raise ValueError("Unparsed Private InterfaceLib low-memory binding")
     for name, offset in low_memory_rows:
         scope = ("PrivateInterfaceLib", name)
