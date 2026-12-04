@@ -441,6 +441,19 @@ int MAPPED_FPU_TEST_ENTRY(int argc, char** argv)
     assert(callbacks == 10);
     reenter = 0;
     syn68k_x64_mapped_clear();
+    unsigned before = syn68k_native_compile_count();
+    // These four instruction addresses share a mapped code-cache set.
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        for (uint32_t pc = 0x1000; pc < 0x1200; pc += 0x80) {
+            prepare(0, 0x0022, 0, 1);
+            put(pc + 2, 0x0022, 2);
+            Syn68kFPUStep step;
+            assert(syn68k_x64_mapped_fpu(pc, 0xf200, &memory, &step) == 1);
+            assert(!step.vector && step.next == pc + 4);
+        }
+        assert(syn68k_native_compile_count() == before + 4);
+    }
+    syn68k_x64_mapped_clear();
     printf(
         "%u mapped register FPU cases passed; normal paths rejected semantic helpers; callback eviction returned safely\n",
         cases);

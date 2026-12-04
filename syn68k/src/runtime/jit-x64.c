@@ -2938,7 +2938,12 @@ typedef struct {
     void* code;
 } MappedCode;
 
-static MappedCode mapped_codes[16];
+typedef struct {
+    MappedCode ways[4];
+    unsigned next;
+} MappedCodeSet;
+
+static MappedCodeSet mapped_codes[64];
 
 static void* compile_mapped(uint32 pc, unsigned opcode)
 {
@@ -2979,18 +2984,22 @@ static void* mapped_code(uint32 pc, unsigned opcode)
     if (!fpu_roots[NATIVE040_READ])
         (void)relocation_address(RELOC_FPU_ROOTS);
     unsigned slot = ((pc >> 1) ^ opcode) % (sizeof mapped_codes / sizeof *mapped_codes);
-    MappedCode* entry = &mapped_codes[slot];
-    if (entry->code && (entry->pc != pc || entry->opcode != opcode)) {
-        syn68k_x64_release(entry->code);
-        entry->code = NULL;
+    MappedCodeSet* set = &mapped_codes[slot];
+    const unsigned ways = sizeof set->ways / sizeof *set->ways;
+    for (unsigned i = 0; i < ways; ++i) {
+        const MappedCode* entry = &set->ways[i];
+        if (entry->code && entry->pc == pc && entry->opcode == opcode)
+            return entry->code;
     }
-    if (!entry->code) {
-        void* code = compile_mapped(pc, opcode);
-        if (!code)
-            return 0;
-        *entry = (MappedCode){.pc = pc, .opcode = opcode, .code = code};
-    }
-    return entry->code;
+
+    void* code = compile_mapped(pc, opcode);
+    if (!code)
+        return NULL;
+    MappedCode* entry = &set->ways[set->next];
+    syn68k_x64_release(entry->code);
+    *entry = (MappedCode){.pc = pc, .opcode = opcode, .code = code};
+    set->next = (set->next + 1) % ways;
+    return code;
 }
 
 static int run_fpu_packet(uint32 pc, unsigned opcode, Syn68kMMU040Memory* memory, Syn68kFPUStep* result)
@@ -3349,8 +3358,10 @@ int syn68k_x64_mapped_mmu(uint32 pc, unsigned opcode, Syn68kMMU040Memory* memory
 void syn68k_x64_mapped_clear(void)
 {
     for (unsigned i = 0; i < sizeof mapped_codes / sizeof *mapped_codes; ++i) {
-        syn68k_x64_release(mapped_codes[i].code);
-        mapped_codes[i] = (MappedCode){0};
+        MappedCodeSet* set = &mapped_codes[i];
+        for (unsigned way = 0; way < sizeof set->ways / sizeof *set->ways; ++way)
+            syn68k_x64_release(set->ways[way].code);
+        *set = (MappedCodeSet){0};
     }
 }
 
