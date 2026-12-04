@@ -13688,7 +13688,7 @@ LA_ENVIRONMENT_APIS = (
     "LALibraryVersion",
     "LAGetEnvironmentList", "LAGetEnvironmentName", "LAGetEnvironmentRef", "LACreateCustomEnvironment",
     "LADeleteCustomEnvironment", "LAOpenAnalysisContext", "LACloseAnalysisContext",
-    "LAOpenDictionary", "LACloseDictionary", "LAListAvailableDictionaries",
+    "LAOpenDictionary", "LAOpenDictionaryPriv", "LACloseDictionary", "LAListAvailableDictionaries",
     "LAResetAnalysis", "LAContinuousMorphemeAnalysis", "LAGetMorphemes", "LAShiftMorphemes",
     "LAMorphemeAnalysis", "LATextToMorphemes", "LAAddNewWord",
 )
@@ -13858,7 +13858,20 @@ def dictionary_registry_operations(probe):
 
     reading = probe.far_raw(bytes.fromhex("6e756c6c00000000"))
     new_word = probe.far_raw(bytes.fromhex("6e756c6c00000000"))
-    call("LAOpenDictionary", [custom_id, derived_spec])
+    dictionary_property, priority, dictionary_file = (
+        probe.far_raw(bytes.fromhex("6e756c6c00000000")) for _ in range(3)
+    )
+    weight = probe.far_raw(struct.pack(">i", 10))
+    call("AECreateList", [0, 0, 1, dictionary_property])
+    call("LAOpenDictionaryPriv", [custom_id, dictionary_property], -1701)
+    call("AECreateDesc", [0x6C6F6E67, weight, 4, priority])
+    call("AECreateDesc", [0x66737320, derived_spec, 70, dictionary_file])
+    call("AEPutParamDesc", [dictionary_property, 0x6C616477, priority])
+    call("AEPutParamDesc", [dictionary_property, 0x6C616466, dictionary_file])
+    call("LAOpenDictionaryPriv", [custom_id, dictionary_property])
+    call("LAOpenDictionaryPriv", [custom_id, dictionary_property])
+    for descriptor in (priority, dictionary_file, dictionary_property):
+        call("AEDisposeDesc", [descriptor])
     call("AECreateDesc", [0x75747874, analysis_text, 10, reading])
     call("AECreateList", [0, 0, 1, new_word])
     call("AEPutParamDesc", [new_word, 0x796F6D69, reading])

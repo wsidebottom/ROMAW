@@ -8558,6 +8558,8 @@ static const ROMlib_carbon_export exports[] = {
      ROMLIB_CARBON_PPC_ONLY},
     {"LAOpenDictionary", carbon_LAOpenDictionary, ROMLIB_CARBON_PPC_FRAME, 0x7e6, "LanguageAnalysisMgrLib",
      ROMLIB_CARBON_PPC_ONLY},
+    {"LAOpenDictionaryPriv", carbon_LAOpenDictionaryPriv, ROMLIB_CARBON_PPC_FRAME, 0xa42, "LanguageAnalysisMgrLib",
+     ROMLIB_CARBON_PPC_ONLY},
     {"LACloseDictionary", carbon_LACloseDictionary, ROMLIB_CARBON_PPC_FRAME, 0x7e8, "LanguageAnalysisMgrLib",
      ROMLIB_CARBON_PPC_ONLY},
     {"LAListAvailableDictionaries", carbon_LAListAvailableDictionaries, ROMLIB_CARBON_PPC_FRAME, 0x7e4, "LanguageAnalysisMgrLib",

@@ -28,6 +28,7 @@ enum {
 typedef struct la_dictionary {
     struct la_dictionary* next;
     uint32_t id;
+    int32_t weight;
 } la_dictionary;
 
 typedef struct la_environment {
@@ -174,7 +175,7 @@ static int carbon_LACreateCustomEnvironment(ROMlib_carbon_ppc_frame* call)
             free(environment);
             return font_result(call, memFullErr);
         }
-        *copy = (la_dictionary){.id = entry->id};
+        *copy = (la_dictionary){.id = entry->id, .weight = entry->weight};
         *tail = copy;
         tail = &copy->next;
     }
@@ -343,10 +344,15 @@ static int la_update_dictionary(ROMlib_carbon_ppc_frame* call, bool add)
     la_dictionary** link = la_dictionary_slot(environment, file->identifier);
     if (add) {
         if (!*link) {
-            *link = calloc(1, sizeof **link);
-            if (!*link)
+            link = &environment->dictionaries;
+            while (*link && (*link)->weight >= 0)
+                link = &(*link)->next;
+            la_dictionary* entry = calloc(1, sizeof *entry);
+            if (!entry)
                 return font_result(call, memFullErr);
-            (*link)->id = file->identifier;
+            entry->id = file->identifier;
+            entry->next = *link;
+            *link = entry;
         }
     }
     else {
@@ -362,6 +368,56 @@ static int la_update_dictionary(ROMlib_carbon_ppc_frame* call, bool add)
 static int carbon_LAOpenDictionary(ROMlib_carbon_ppc_frame* call)
 {
     return la_update_dictionary(call, true);
+}
+
+/* The Japanese Analysis plug-in decodes ladw (signed weight) and ladf
+   (FSSpec), then updates the current environment in descending weight order. */
+static int carbon_LAOpenDictionaryPriv(ROMlib_carbon_ppc_frame* call)
+{
+    la_environment* environment = la_find_environment(call->words[0]);
+    if (!environment)
+        return la_saved(call, "LAOpenDictionaryPriv", la_no_environment);
+
+    AERecord* property = (AERecord*)dcm_record_descriptor(call->words[1]);
+    if (!property || DESC_TYPE(property) != typeAERecord)
+        return font_result(call, paramErr);
+
+    uint32_t guest_weight;
+    FSSpec spec;
+    DescType type;
+    Size size;
+    OSErr status = C_AEGetKeyPtr(property, TICK("ladw"), TICK("long"), &type,
+                                 (Ptr)&guest_weight, sizeof guest_weight, &size);
+    if (status)
+        return font_result(call, status);
+    if (CL(size) != sizeof guest_weight)
+        return font_result(call, paramErr);
+    status = C_AEGetKeyPtr(property, TICK("ladf"), TICK("fss "), &type, (Ptr)&spec, sizeof spec, &size);
+    if (status)
+        return font_result(call, status);
+    if (CL(size) != sizeof spec || spec.name[0] >= sizeof spec.name)
+        return font_result(call, paramErr);
+    const dcm_registered_file* file = dcm_find_spec(&spec);
+    if (!dcm_native_file(file))
+        return font_result(call, la_dictionary_not_open);
+
+    la_dictionary** existing = la_dictionary_slot(environment, file->identifier);
+    la_dictionary* entry = *existing;
+    if (entry)
+        *existing = entry->next;
+    else {
+        entry = malloc(sizeof *entry);
+        if (!entry)
+            return font_result(call, memFullErr);
+    }
+    entry->id = file->identifier;
+    entry->weight = (int32_t)CL(guest_weight);
+    la_dictionary** position = &environment->dictionaries;
+    while (*position && (*position)->weight > entry->weight)
+        position = &(*position)->next;
+    entry->next = *position;
+    *position = entry;
+    return font_result(call, noErr);
 }
 
 static int carbon_LACloseDictionary(ROMlib_carbon_ppc_frame* call)
