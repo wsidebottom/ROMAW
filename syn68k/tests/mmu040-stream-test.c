@@ -7149,6 +7149,11 @@ static void fpu_list_frame_replay_guards(enum FPUStoreKind kind)
             memory.aligned_transfers = 1;
             fail_write_physical = 0x14000;
         }
+        else if (kind == FPU_STORE_FRAME) {
+            late_write_physical = fpu_store_physical(operand);
+            late_write_pte = pte(0x29000);
+            late_write_descriptor = 0x14005;
+        }
         else
             put32(pte(0x29000), 0x14005);
         if (guard == 0 || guard == 3 || guard == 9 || (guard >= 4 && guard <= 7)) {
