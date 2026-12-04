@@ -729,6 +729,22 @@ pending-vector state after restoring an FPSP-completed frame with no enabled
 exception; its subsequent vector-1 dispatch remains under investigation.
 These regressions do not establish full 68040 or paged Toolbox compatibility.
 
+### Reposting numeric exceptions during FRESTORE
+
+Closed native replay can post a new short E1 frame for signaling NaN,
+operand error, or divide-by-zero. It commits any older E3 register
+writeback, preserves the faulting E1 destination, and records the
+captured operands, internal command, FPSR and FPIAR. Enabled inexact
+and newly generated range exceptions still use checked frame construction.
+
+The mapped round-trip fixture covers short and busy input frames, older
+E3 writebacks and the busy conversion marker. It verifies that the next
+floating instruction raises the pending vector with a format-0 stack
+frame. A guest FSAVE writes exactly 52 bytes, and RTE retries the deferred
+instruction after FSAVE clears the pending state. Coverage spans both
+page sizes, both FRESTORE address-update forms and checked and native
+CPU and memory combinations.
+
 ## Partial cached-read diagnostics (2026-11-26)
 
 Cached reads now retain the successful operand prefix on a later physical,
