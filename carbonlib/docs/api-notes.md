@@ -1633,6 +1633,13 @@ readers use the live decoder and fall back for other profiles and external
 strings whose length still needs to be cached. Collection, bundle and URL
 workers share these readers.
 
+Mutable CFString resizing, replacement, encoded append layout, and
+finalization use the native buffer workers. Replacements take a snapshot of
+the source before changing either string's storage. When a borrowed buffer
+needs to grow, the string owns the new allocation and its caller retains
+ownership of the old buffer. Multibyte conversion and immutable string
+construction still use the saved CoreFoundation decoder and constructor.
+
 The verified CoreFoundation 1.4 system allocator uses native storage workers
 for allocation, reallocation, deallocation and preferred size. CarbonLib
 and CoreFoundationLib imports share the live allocator word and singleton.

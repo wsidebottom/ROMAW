@@ -590,7 +590,28 @@ class ValuesProbe:
             "CFStringCreateMutableWithExternalCharactersNoCopy", [0, ("output", 0x1A00), 3, 32, null_allocator]
         )
         self.mutate("CFStringSetExternalCharactersNoCopy", [external, ("output", 0x1A80), 4, 32])
+        # A grown external string owns its new buffer while its caller
+        # retains ownership of the original no-copy buffer.
+        for _ in range(5):
+            self.call("CFStringAppend", [external, source])
+        self.call("CFStringGetLength", [external])
+        self.p.expect(39, "external string grows beyond its borrowed buffer")
+        self.call("CFStringGetCharacters", [external, 0, 4, self.ptr(0x1C00)])
+        for i, character in enumerate("next"):
+            self.p.emit(0xA07E1C00 | i * 2)
+            self.p.expect(ord(character), "external string growth preserves the prefix")
+            self.p.emit(0xA07E1A80 | i * 2)
+            self.p.expect(ord(character), "external string growth preserves borrowed storage")
         self.release(external)
+        alias = self.factory("CFStringCreateMutableCopy", [0, 0, source])
+        self.call("CFStringReplace", [alias, 1, 2, alias])
+        self.call("CFStringGetLength", [alias])
+        self.p.expect(12, "self replacement uses the original source length")
+        self.call("CFStringGetCharacters", [alias, 0, 12, self.ptr(0x1C00)])
+        for i, character in enumerate("AAbc abc abc"):
+            self.p.emit(0xA07E1C00 | i * 2)
+            self.p.expect(ord(character), "self replacement snapshots the original characters")
+        self.release(alias)
         pattern = self.factory("CFStringCreateWithCString", [0, self.raw(b"abc\0"), 0])
         for location, length in ((0, 7), (1, 6), (0, 0)):
             for options in (0, 1, 4, 5, 8, 9, 12, 13, 16, 17, 32):

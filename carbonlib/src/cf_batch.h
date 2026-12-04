@@ -39,6 +39,10 @@ int cfp_call(const char* name, const uint32* arguments, unsigned count, uint32* 
 int cfp_is_original_callback(const ROMlib_carbon_reference* reference, uint32 procedure, uint32 descriptor,
                              uint32 worker);
 int ROMlib_cfc_hash_try_finalize(const ROMlib_carbon_reference* reference, uint32 finalize, uint32 object);
+int ROMlib_carbon_cf_decode_bytes(const ROMlib_carbon_reference* reference, const Byte* input, Byte* output, uint32 count);
+int ROMlib_cfstring_resize(const ROMlib_carbon_reference* reference, uint32 object, uint32 location,
+                           uint32 removed, uint32 inserted, int force_unicode);
+int ROMlib_cfstring_try_finalize(const ROMlib_carbon_reference* reference, uint32 finalize, uint32 object);
 int ROMlib_cfdata_try_finalize(const ROMlib_carbon_reference* reference, uint32 finalize, uint32 object);
 int cfp_private(const ROMlib_carbon_reference* reference, uint32 offset, const uint32* arguments, unsigned count,
                 uint32* result);

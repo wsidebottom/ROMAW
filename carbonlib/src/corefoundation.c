@@ -15,7 +15,8 @@
              ROMlib_carbon_cf_array_type_id, ROMlib_carbon_cf_array_value, ROMlib_carbon_cf_array_values,
              ROMlib_carbon_cf_bundle_data, ROMlib_carbon_cf_bundle_function, ROMlib_carbon_cf_data_bytes,
              ROMlib_carbon_cf_data_get_bytes, ROMlib_carbon_cf_data_length, ROMlib_carbon_cf_date_compare,
-             ROMlib_carbon_cf_date_interval, ROMlib_carbon_cf_date_time, ROMlib_carbon_cf_encode_stream,
+             ROMlib_carbon_cf_date_interval, ROMlib_carbon_cf_date_time, ROMlib_carbon_cf_decode_bytes,
+             ROMlib_carbon_cf_encode_stream,
              ROMlib_carbon_cf_get_allocator, ROMlib_carbon_cf_release, ROMlib_carbon_cf_retain,
              ROMlib_carbon_cf_retain_count, ROMlib_carbon_cf_string_bytes, ROMlib_carbon_cf_string_c,
              ROMlib_carbon_cf_string_c_pointer, ROMlib_carbon_cf_string_character, ROMlib_carbon_cf_string_characters,
@@ -675,6 +676,8 @@ static int cf_release_14(const ROMlib_carbon_reference* reference, void* object)
             finalized = ROMlib_cfc_hash_try_finalize(reference, finalize, argument);
         if (!finalized)
             finalized = ROMlib_cfdata_try_finalize(reference, finalize, argument);
+        if (!finalized)
+            finalized = ROMlib_cfstring_try_finalize(reference, finalize, argument);
         if (finalized < 0 ||
             (!finalized && !ROMlib_carbon_invoke_callback(SYN68K_TO_US_CHECK0(finalize), &argument, 1, NULL)))
             return 0;
@@ -938,7 +941,7 @@ static int cf_string_decode_builtin_byte(const ROMlib_carbon_reference* referenc
 /* CFStringGetCharacterAtIndex 0x3891c and GetCharacters 0x38a0c share the
    current byte-to-Unicode converter at TOC+0x6f5c. A failed conversion emits
    0xfffe; with no converter installed each byte widens unchanged. */
-static int cf_string_decode_bytes(const ROMlib_carbon_reference* reference, const Byte* input, Byte* output,
+int ROMlib_carbon_cf_decode_bytes(const ROMlib_carbon_reference* reference, const Byte* input, Byte* output,
                                   uint32 count)
 {
     const void* toc = reference->toc;
@@ -1025,7 +1028,7 @@ int ROMlib_carbon_cf_try_string_read(const ROMlib_carbon_reference* reference, c
         return 0;
     if (unicode)
         memmove(output, input, length * 2);
-    else if (!cf_string_decode_bytes(reference, input, output, length))
+    else if (!ROMlib_carbon_cf_decode_bytes(reference, input, output, length))
         return -1;
     if (get_character)
         *result = CW(character);
@@ -1049,7 +1052,7 @@ uint32 ROMlib_carbon_cf_string_character(const void* string, LONGINT index)
         return 0;
     if (info & 0x10)
         memcpy(&encoded, contents + (size_t)(uint32)index * 2, sizeof encoded);
-    else if (!cf_string_decode_bytes(&reference, contents + !!(info & 4) + index, (Byte*)&encoded, 1))
+    else if (!ROMlib_carbon_cf_decode_bytes(&reference, contents + !!(info & 4) + index, (Byte*)&encoded, 1))
         return 0;
     return CW(encoded);
 }
@@ -1075,7 +1078,7 @@ void ROMlib_carbon_cf_string_get_characters(const void* string, LONGINT location
     if (info & 0x10)
         memmove(output, contents + (size_t)(uint32)location * 2, (size_t)(uint32)length * 2);
     else
-        cf_string_decode_bytes(&reference, contents + !!(info & 4) + location, output, (uint32)length);
+        ROMlib_carbon_cf_decode_bytes(&reference, contents + !!(info & 4) + location, output, (uint32)length);
 }
 
 static int cf_call_reference(const char* name, const uint32* arguments, unsigned count, uint32* result)
@@ -1113,7 +1116,7 @@ static int cf_string_read_units(const ROMlib_carbon_reference* reference, const 
         memmove(output, contents + (size_t)location * 2, (size_t)length * 2);
         return 1;
     }
-    return cf_string_decode_bytes(reference, contents + !!(info & 4) + location, output, length);
+    return ROMlib_carbon_cf_decode_bytes(reference, contents + !!(info & 4) + location, output, length);
 }
 
 static int cf_encoding_accepts_ascii(uint32 encoding);

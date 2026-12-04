@@ -1,8 +1,7 @@
 /*+===================================================================
   File:      cf_string_edit.c
 
-  Summary:   Native string editing. Unicode character mapping and classification retain the initialized 1.4 tables;
-             resizing/replacement retain its private workers.
+  Summary:   Native string editing and resizing with the live CoreFoundation 1.4 Unicode mapping tables.
 
   Classes:   None.
 
@@ -15,8 +14,7 @@
   Copyright and Legal notices: File-specific notices, where present, are retained below. License reference: COPYING.
 ===================================================================+*/
 
-/* Native string editing. Unicode character mapping and classification retain
-   the initialized 1.4 tables; resizing/replacement retain its private workers. */
+/* Native string editing shares the initialized 1.4 Unicode mapping tables. */
 #include "cf_batch.h"
 #include <limits.h>
 
@@ -135,7 +133,7 @@ void ROMlib_cfstring_trim_whitespace(uint32 object)
 
 static void string_case(const ROMlib_carbon_reference* reference, uint32 object, unsigned mode)
 {
-    uint32 length, flags, ignored;
+    uint32 length, flags;
     if (!edit_length(object, &length) || !cfp_get(object + 4, &flags))
         return;
     if (!(flags & 1)) {
@@ -170,8 +168,7 @@ static void string_case(const ROMlib_carbon_reference* reference, uint32 object,
     }
     /* Conversion of an 8-bit string to Unicode occurs before taking the byte
        pointer again: resizing can move storage or invoke an allocator callback. */
-    uint32 resize[] = {object, 0, 0, 0, 1};
-    if (!cfp_private(reference, 0x35918, resize, 5, &ignored) || !cfp_get(object + 4, &flags))
+    if (!ROMlib_cfstring_resize(reference, object, 0, 0, 0, 1) || !cfp_get(object + 4, &flags))
         return;
     storage = (flags & 0x60) ? cfp_read(object + 8) : object + 8 + ((flags & 5) == 4 ? 0 : 4);
     int in_word = 0;
