@@ -132,4 +132,19 @@ CARBON_TYPED_COMPONENT(SetTextServiceProperty, 0x000d, 044, "CarbonLib")
 
 #undef CARBON_TYPED_COMPONENT
 
+/* The QuickTime PEF remains responsible for component instances it owns.
+   The native Component Manager handles instances registered through ROMAW. */
+#define CARBON_QUICKTIME_COMPONENT(name, offset, reexport, selector, layout)             \
+    static int carbon_quicktime_component_##name(ROMlib_carbon_ppc_frame* call)          \
+    {                                                                                  \
+        if (!ROMlib_component_can_dispatch(call->words[0])) {                          \
+            ROMlib_carbon_reference saved;                                             \
+            if (ROMlib_carbon_load_reference("QuickTimeLib", #name, &saved))            \
+                return ROMlib_carbon_invoke_frame(saved.function, call);                \
+        }                                                                              \
+        return carbon_component_message(call, selector, layout);                       \
+    }
+#include "quicktime_component_entries.h"
+#undef CARBON_QUICKTIME_COMPONENT
+
 #endif

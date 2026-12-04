@@ -17929,6 +17929,41 @@ def component_operations(probe):
                 p.expect(0x1122, name + " sends the resource ID")
                 p.emit(0x807E0000 | (base + 58))
                 p.expect(0x74657374, name + " sends the resource type")
+    multimedia = "Apple;Carbon;Multimedia"
+    for name, selector, arguments, parameter_bytes in (
+        ("MCIdle", 0x1A, (), ""),
+        ("MediaSetActive", 0x506, (0xBBCCDD81,), "8100"),
+        ("MediaSetSoundBalance", 0x514, (0xABCD8123,), "8123"),
+        ("MediaSetGWorld", 0x50C, (0x11223344, 0xAABBCCDD), "AABBCCDD11223344"),
+        ("MovieExportToFile", 0x81,
+         (0x11223344, 0x22334455, 0x33445566, 0x44556677, 0x55667788),
+         "5566778844556677334455662233445511223344"),
+    ):
+        probe.arguments([instance, *arguments], 0)
+        p.call(name, library=multimedia)
+        p.expect(0, f"{name} returns the registered component's result")
+        data = bytes.fromhex(parameter_bytes)
+        p.emit(0x807E0000 | (base + 48))
+        p.expect((len(data) << 16) | selector, f"{name} sends the QuickTime selector and argument size")
+        for offset in range(0, len(data), 2):
+            p.emit(0xA07E0000 | (base + 52 + offset))
+            p.expect(int.from_bytes(data[offset:offset + 2], "big"),
+                     f"{name} packs QuickTime parameter word {offset // 2}")
+
+    _, connection = probe.far_raw(bytes(8))
+    entry = connection + 4
+    probe.call("GetSharedLibrary", [probe.far_raw(b"\x0cQuickTimeLib"), 0x70777063, 1,
+                                   ptr(connection), 0, 0])
+    p.expect(0, "open the QuickTime provider through the Classic runtime loader")
+    probe.call("FindSymbol", [slot(connection), probe.far_raw(b"\x06MCIdle"), ptr(entry), 0])
+    p.expect(0, "lookup MCIdle in QuickTimeLib")
+    probe.arguments((instance,), 0)
+    p.emit(0x3D9E0000 | ((entry + 0x8000) >> 16), 0x818C0000 | (entry & 0xFFFF),
+           0x800C0000, 0x804C0004, 0x7C0903A6, 0x4E800421, 0x7FC2F378)
+    p.expect(0, "the direct QuickTime provider dispatches to the registered component")
+    p.emit(0x807E0000 | (base + 48))
+    p.expect(0x1A, "the direct QuickTime provider forwards the MCIdle selector")
+
     forwarded = probe.far_raw(struct.pack(">BBhI", 0, 4, 42, 0x76543210))
     expect("DelegateComponentCall", [forwarded, instance], 0)
     p.emit(0x807E0000 | (base + 48))
@@ -20812,7 +20847,10 @@ ADDITIONAL_COMPANION_IMPORTS = {
     "PCCardLib": ("CSVendorSpecific", "CSGetStatus", "CSReplaceSocketServices"),
     "SndHWPluginMgrLib": ("SndHWGetInputChannelDepth", "SndHWGetInSenseBits"),
     "SndIOLib": ("SndIOGetInfo", "SndIOGetSampleCount", "SndIONewDMAInterrupt"),
-    "Apple;Carbon;Multimedia": ("NewStdPixUPP", "InvokeStdPixUPP", "DisposeStdPixUPP"),
+    "Apple;Carbon;Multimedia": (
+        "NewStdPixUPP", "InvokeStdPixUPP", "DisposeStdPixUPP",
+        "MCIdle", "MediaSetActive", "MediaSetSoundBalance", "MediaSetGWorld", "MovieExportToFile",
+    ),
     "DriverServicesLib": (
         "AddAtomic16",
         "BitXorAtomic16",

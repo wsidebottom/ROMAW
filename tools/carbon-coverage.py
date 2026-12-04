@@ -219,6 +219,22 @@ def native_entries(source):
                 raise ValueError(f"Duplicate native binding: {symbol}")
             entries[key] = {"offset": int(offset, 16), "library": library, "companion_only": True}
             companion_scopes.add(key)
+    quicktime_rows = re.findall(
+        r"\bCARBON_QUICKTIME_COMPONENT\(\s*(\w+)\s*,\s*(0x[0-9a-f]+)\s*,\s*(0x[0-9a-f]+)\s*,"
+        r"\s*0x[0-9a-f]+\s*,\s*0[124]{0,7}\s*\)",
+        invocations,
+    )
+    if len(quicktime_rows) != len(re.findall(r"\bCARBON_QUICKTIME_COMPONENT\(", invocations)):
+        raise ValueError("Unparsed QuickTime component binding")
+    for name, offset, index in quicktime_rows:
+        provider, multimedia = "QuickTimeLib", "Apple;Carbon;Multimedia"
+        for library, location in ((provider, offset), (multimedia, index)):
+            scope = (library, name)
+            if scope in companion_scopes:
+                raise ValueError(f"Duplicate native binding: {name}")
+            entries[scope] = {"offset": int(location, 16), "library": library, "companion_only": True}
+            companion_scopes.add(scope)
+        entries[multimedia, name]["reexport_provider"] = provider
     nqd_rows = re.findall(
         r"\bNQD_(?:COMPANION_)?(?:TOOLBOX|OFFSCREEN)\(\s*(NQD\w+)\s*,\s*0x[0-9a-f]+\s*,"
         r"\s*0x[0-9a-f]+\s*,\s*\w+\s*,\s*(0x[0-9a-f]+)\s*\)",
@@ -322,6 +338,11 @@ def audit(reference, native, imports=(), observed=(), companions=None, reference
           partial_companions=()):
     if "CarbonLib" in (companions or {}):
         raise ValueError("CarbonLib metadata belongs in the main reference, not companion metadata")
+    companion_imports = {
+        name: {item["index"]: item for item in metadata.get("imports", ())}
+        for name, metadata in (companions or {}).items()
+        if metadata.get("imports")
+    }
     companions = {name: reference_exports(metadata) for name, metadata in (companions or {}).items()}
     exports = reference_exports(reference)
     definitions = [(key[1] if isinstance(key, tuple) else key, item) for key, item in native.items()]
@@ -340,7 +361,16 @@ def audit(reference, native, imports=(), observed=(), companions=None, reference
             item = companions.get(library, {}).get(name)
             if item is None and library in partial_companions:
                 continue
-            if not item or item.get("symbol_class") not in (0, 2) or item.get("code_offset") != location["offset"]:
+            if not item or item.get("symbol_class") not in (0, 2):
+                raise ValueError(f"Missing or mismatched companion reference: {library}:{name}")
+            provider = location.get("reexport_provider")
+            if provider:
+                origin = companion_imports.get(library, {}).get(location["offset"], {})
+                if (item.get("section") != -3 or item.get("offset") != location["offset"]
+                        or origin.get("library") != provider or origin.get("name") != name
+                        or origin.get("symbol_class") not in (0, 2)):
+                    raise ValueError(f"Missing or mismatched companion re-export: {library}:{name}")
+            elif item.get("code_offset") != location["offset"]:
                 raise ValueError(f"Missing or mismatched companion reference: {library}:{name}")
             continue
         if name not in exports:
@@ -497,7 +527,8 @@ def main():
     sources = [
         ROOT / "carbonlib/src" / name
         for name in ("exports.c", "cf_key_entries.h", "nqd_entries.h", "multimedia_upp_entries.h", "telephone_entries.h",
-                     "private_low_memory_entries.h", "companion_vector_entries.h", "sound_plugin_entries.h", "interface_overlay_entries.h")
+                     "private_low_memory_entries.h", "companion_vector_entries.h", "sound_plugin_entries.h", "interface_overlay_entries.h",
+                     "quicktime_component_entries.h")
     ]
     native = native_entries("\n".join(source.read_text() for source in sources))
     companion_paths = {}

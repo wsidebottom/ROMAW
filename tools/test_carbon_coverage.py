@@ -363,6 +363,23 @@ class CoverageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             coverage.audit(reference, native, companions=companions)
 
+    def test_quicktime_component_validates_provider_body_and_multimedia_reexport(self):
+        source = "CARBON_QUICKTIME_COMPONENT(MCIdle, 0x11c94, 0x62c, 0x1a, 0)"
+        native = coverage.native_entries(source)
+        provider, multimedia = "QuickTimeLib", "Apple;Carbon;Multimedia"
+        companions = {
+            provider: {"exports": [{"name": "MCIdle", "symbol_class": 2, "code_offset": 0x11c94}]},
+            multimedia: {
+                "exports": [{"name": "MCIdle", "symbol_class": 2, "section": -3, "offset": 0x62c}],
+                "imports": [{"name": "MCIdle", "library": provider, "symbol_class": 2, "index": 0x62c}],
+            },
+        }
+        result = coverage.audit({"exports": []}, native, companions=companions)
+        self.assertEqual(result["native_companion_only_exports"], 2)
+        companions[multimedia]["imports"][0]["library"] = "OtherLib"
+        with self.assertRaisesRegex(ValueError, "Missing or mismatched companion re-export"):
+            coverage.audit({"exports": []}, native, companions=companions)
+
     def test_partial_companion_checks_present_symbols_and_records_missing_bindings(self):
         native = coverage.native_entries(
             '{"Resident", fn, 0, 0x10, "InterfaceLib", ROMLIB_CARBON_COMPANION_ONLY},'
