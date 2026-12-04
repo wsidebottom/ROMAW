@@ -630,8 +630,8 @@ int syn68k_mapped_cpu_run(Syn68kMappedCPU* cpu, unsigned budget, Syn68kMappedRun
         }
         int first_handler_fetch = (cpu->handler_vector || cpu->handler_interrupt) && cpu->handler_pc == cpu->pc;
         int first_interrupt_fetch = first_handler_fetch && cpu->handler_interrupt;
-        int first_error_fetch =
-            first_handler_fetch && !first_interrupt_fetch && (cpu->handler_vector == 2 || cpu->handler_vector == 3);
+        int first_fatal_fetch =
+            first_handler_fetch && (first_interrupt_fetch || cpu->handler_vector == 2 || cpu->handler_vector == 3);
         if (!first_handler_fetch) {
             cpu->handler_vector = 0;
             cpu->handler_interrupt = 0;
@@ -715,7 +715,7 @@ int syn68k_mapped_cpu_run(Syn68kMappedCPU* cpu, unsigned budget, Syn68kMappedRun
             result->step.exception_pc = cpu->pc;
             result->step.fault_address = context.fault_address;
             result->step.access = context.access;
-            if (first_error_fetch && !descriptor_lockup(&context.access)) {
+            if (first_fatal_fetch && !descriptor_lockup(&context.access)) {
                 halt_cpu(cpu, SYN68K_HALT_DOUBLE_FAULT);
                 result->reason = SYN68K_MAPPED_HALTED;
                 return 1;
@@ -1409,7 +1409,7 @@ int syn68k_mapped_exception_enter(Syn68kMappedCPU* cpu, const Syn68kIntegerStep*
     cpu->handler_vector = 0;
     cpu->handler_interrupt = 0;
     cpu->stopped = 0; // Accepted exception entry resumes a stopped processor.
-    int error_delivery = !interrupt_level && (record->vector == 2 || record->vector == 3);
+    int error_delivery = interrupt_level || record->vector == 2 || record->vector == 3;
     uint16 old_sr = COMPUTE_SR_FROM_CPU_STATE();
     uint16 next_sr = (old_sr & 0x3FFF) | SR_SUPERVISOR_BIT;
     if (interrupt_level)
@@ -1419,7 +1419,7 @@ int syn68k_mapped_exception_enter(Syn68kMappedCPU* cpu, const Syn68kIntegerStep*
     unsigned format = record->format;
     if (interrupt_level) {
         if ((old_sr & 0x3000) == 0x3000) {
-            if (!push_frame(cpu, record, old_sr, 0, result, 0))
+            if (!push_frame(cpu, record, old_sr, 0, result, error_delivery))
                 return 1;
             format = 1;
         }

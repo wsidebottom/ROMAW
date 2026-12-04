@@ -629,12 +629,20 @@ static void ordinary_handler_prefetch(unsigned mode)
             fail_at = failed;
             Syn68kMappedRun run;
             assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
-            assert(run.reason == SYN68K_MAPPED_EXCEPTION && !run.completed && !cpu.halted);
+            assert(cpu.halted == (irq ? SYN68K_HALT_DOUBLE_FAULT : SYN68K_HALT_NONE));
+            assert(run.reason == (irq ? SYN68K_MAPPED_HALTED : SYN68K_MAPPED_EXCEPTION) && !run.completed);
             assert(!run.opcode && !EM_D0 && cpu.pc == 0x8100 && EM_A7 == original_frame);
-            assert(run.step.vector == 2 && run.step.format == 7 && run.step.restartable_read);
+            assert(run.step.vector == 2 && run.step.format == 7 && run.step.restartable_read == !irq);
             assert(run.step.exception_pc == 0x8100 && run.step.fault_address == failed);
             assert(run.step.access.request == failed && run.step.access.size == 4 && run.step.access.fc == 6 &&
                    run.step.access.bus_error && callbacks == beat + 1);
+
+            if (irq) {
+                assert(!memcmp(saved, ram + original_frame, sizeof saved));
+                frozen(&cpu);
+                ++cases;
+                continue;
+            }
 
             fail_at = ~0u;
             assert(syn68k_mapped_exception_enter(&cpu, &run.step, 0, &delivery));
@@ -1002,20 +1010,19 @@ static void vectored_interrupt_faults(unsigned mode)
             Syn68kIntegerStep record = {.vector = vector, .exception_pc = cpu.pc};
             Syn68kMappedDelivery delivery;
             assert(syn68k_mapped_exception_enter(&cpu, &record, 3, &delivery));
-            assert(!cpu.halted);
-            if (failure < 2) {
-                assert(delivery.reason == SYN68K_DELIVERY_ACCESS_FAULT && delivery.access.logical == fail_at);
-                assert(delivery.stacking == (failure == 0));
+            if (failure != 2) {
+                assert(delivery.reason == SYN68K_DELIVERY_DOUBLE_FAULT);
+                assert(cpu.halted == SYN68K_HALT_DOUBLE_FAULT && delivery.stacking == (failure == 0));
+                assert(delivery.access.logical == (failure == 3 ? handler + 1 : fail_at));
             }
             else {
                 assert(delivery.reason == SYN68K_DELIVERY_COMPLETE);
-                fail_at = failure == 2 ? handler : ~0u;
+                fail_at = handler;
                 Syn68kMappedRun run;
                 assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
-                assert(run.reason == SYN68K_MAPPED_EXCEPTION && !run.completed && !cpu.halted);
-                assert(run.step.vector == failure && run.step.fault_address == handler);
-                assert(run.step.exception_pc == handler + (failure == 3));
-                assert(run.step.restartable_read == (failure == 2));
+                assert(run.reason == SYN68K_MAPPED_HALTED && !run.completed && cpu.halted == SYN68K_HALT_DOUBLE_FAULT);
+                assert(run.step.vector == 2 && run.step.fault_address == handler);
+                assert(run.step.exception_pc == handler);
             }
             ++cases;
         }
