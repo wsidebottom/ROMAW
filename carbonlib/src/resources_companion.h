@@ -975,4 +975,128 @@ static int carbon_resources___FSpResourceFileAlreadyOpen(ROMlib_carbon_ppc_frame
            resources_companion_write_match(&result, chain, result.error ? 0 : refnum, 0);
 }
 
+static int carbon_resources___IsThisASystemResourceMap(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = resources_companion_reference("__IsThisASystemResourceMap", 0xe28, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 map = call->words[0];
+    OSErr error = map ? noErr : resFNotFound;
+    uint32 rom_map;
+    if (!cfp_get(0xb06, &rom_map))
+        return 0;
+    bool system_map = map && map == rom_map;
+    if (map && !system_map) {
+        uint32 header;
+        uint16 refnum;
+        if (!cfp_get(map, &header) || !header || !toolbox_utils_read_half(header + 0x14, &refnum))
+            return 0;
+        OSErr fcb_error;
+        const fcbrec* file = PRNTOFPERR((int16_t)refnum, &fcb_error);
+        system_map = !fcb_error && CL(file->fdfnum) == 1;
+    }
+    ResErr = CW(error);
+    EM_D0 = error;
+    cpu_state.ccc = cpu_state.ccv = 0;
+    cpu_state.ccnz = error != 0;
+    cpu_state.ccn = error < 0;
+    call->words[0] = system_map;
+    return 1;
+}
+
+static OSErr resources_companion_read_fork(resmaphand map, const resref* entry, uint32 buffer, uint32 size_address)
+{
+    const INTEGER refnum = Hx(map, resfn);
+    const uint32 resource_offset = ((uint32)entry->doff[0] << 16) | ((uint32)entry->doff[1] << 8) | entry->doff[2];
+    const uint32 data_offset = Hx(map, rh.rdatoff);
+    if (data_offset > INT32_MAX - resource_offset - sizeof(uint32))
+        return inputOutOfBounds;
+
+    LONGINT file_position;
+    OSErr error = GetFPos(refnum, &file_position);
+    if (error)
+        return error;
+    error = SetFPos(refnum, fsFromStart, data_offset + resource_offset);
+    uint32 disk_size = 0;
+    LONGINT count = sizeof disk_size;
+    if (!error)
+        error = FSRead(refnum, &count, (Ptr)&disk_size);
+    if (!error && ResLoad == 1) {
+        const uint32 size = CL(disk_size);
+        uint32 capacity = size;
+        if (buffer && size_address && !cfp_get(size_address, &capacity))
+            error = paramErr;
+        if (!error && buffer) {
+            const uint32 bytes = MIN(size, capacity);
+            if (bytes > INT32_MAX)
+                error = inputOutOfBounds;
+            else if (bytes) {
+                Ptr data = ROMlib_carbon_guest_memory(buffer, bytes, 1);
+                count = bytes;
+                error = data ? FSRead(refnum, &count, data) : paramErr;
+            }
+        }
+        if (!error && size_address && capacity >= size && !cfp_write(size_address, size))
+            error = paramErr;
+    }
+    const OSErr restored = SetFPos(refnum, fsFromStart, file_position);
+    return error ? error : restored;
+}
+
+static int carbon_resources___ReadResourceInto(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = resources_companion_reference("__ReadResourceInto", 0xaec0, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+
+    enum { buffersTooSmall = -210 };
+
+    const ResType type = call->words[0];
+    const int16_t id = call->words[1];
+    const uint32 buffer = call->words[2], size_address = call->words[3];
+    if (!type || !id) {
+        call->words[0] = (int32_t)paramErr;
+        return 1;
+    }
+
+    uint32 process;
+    uint16 scan_overrides;
+    if (!cfp_get(0x2b6, &process) || (process && !toolbox_utils_read_half(process + 0x1da, &scan_overrides)))
+        return 0;
+    if (process && scan_overrides)
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+
+    const struct resources_companion_registers saved = resources_companion_registers();
+    resmaphand map;
+    resref* entry;
+    OSErr error = ROMlib_typidtop(type, id, &map, &entry);
+    if (!error) {
+        const Handle resource = PPR(entry->rhand);
+        if (!resource || !STARH(resource))
+            error = resources_companion_read_fork(map, entry, buffer, size_address);
+        else {
+            const uint32 size = GetHandleSize(resource);
+            uint32 capacity = size;
+            if (buffer && size_address && !cfp_get(size_address, &capacity))
+                return 0;
+            const uint32 bytes = MIN(size, capacity);
+            if (buffer && bytes) {
+                Ptr data = ROMlib_carbon_guest_memory(buffer, bytes, 1);
+                if (!data)
+                    return 0;
+                memmove(data, STARH(resource), bytes);
+            }
+            if (capacity < size)
+                error = buffersTooSmall;
+            else if (size_address && !cfp_write(size_address, size))
+                return 0;
+        }
+    }
+    ROMlib_setreserr(error);
+    call->words[0] = (int32_t)error;
+    return resources_companion_complete(saved);
+}
+
 #endif

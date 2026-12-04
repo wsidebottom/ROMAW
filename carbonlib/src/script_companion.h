@@ -688,4 +688,51 @@ static int carbon_script___FindCharInSet(ROMlib_carbon_ppc_frame* call)
     return 1;
 }
 
+static int carbon_script___GetScriptManagerVariable(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = script_companion_reference("__GetScriptManagerVariable", 0x2548, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+
+    static const struct {
+        Byte offset;
+        Byte size;
+    } fields[] = {
+        {0, 2},    {2, 2},    {4, 1},    {5, 1},    {6, 1},    {7, 1},    {8, 1},
+        {9, 1},    {0x16, 4}, {0x26, 2}, {0x28, 2}, {0x2a, 2}, {0x34, 2}, {0x3c, 2},
+        {0x36, 4}, {0xa, 4},  {0xe, 4},  {0x3a, 2}, {0x5a, 1}, {0, 0},    {0x5c, 2},
+    };
+
+    const uint16 selector = call->words[0];
+    call->words[0] = 0;
+    if (selector > 0x2a || (selector & 1))
+        return 1;
+    if (selector == 0x2a)
+        return cfp_private(&reference, 0x2508, NULL, 0, &call->words[0]);
+    if (selector == 0x26) {
+        uint32 process;
+        return cfp_get(0x2b6, &process) && process && cfp_get(process + 0xe, &call->words[0]);
+    }
+    uint32 globals;
+    if (!cfp_get(0xba0, &globals) || !globals)
+        return 0;
+    const uint32 index = selector / 2, address = globals + fields[index].offset;
+    if (fields[index].size == 4)
+        return cfp_get(address, &call->words[0]);
+    if (fields[index].size == 2) {
+        uint16 value;
+        if (!toolbox_utils_read_half(address, &value))
+            return 0;
+        call->words[0] = value;
+    }
+    else {
+        Byte value;
+        if (!toolbox_utils_read_byte(address, &value))
+            return 0;
+        call->words[0] = value;
+    }
+    return 1;
+}
+
 #endif

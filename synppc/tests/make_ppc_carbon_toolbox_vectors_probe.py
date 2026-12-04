@@ -4030,7 +4030,7 @@ COMPANION_INTERNATIONAL_LIBRARIES = (
     ("DateTimeUtils", ("__DateToSeconds", "__SecondsToDate", "__DateToSecondsTrap")),
     ("TextUtils", ("__NewString", "__SetString", "__UpperString", "__RelString", "__EqualString")),
     ("StringCompare", ("__TypeSelectClear", "__IUScriptOrder")),
-    ("ScriptUtils", ("__FindCharInSet", "__ScriptToRange")),
+    ("ScriptUtils", ("__FindCharInSet", "__ScriptToRange", "__GetScriptManagerVariable")),
     (
         "MemoryMgr",
         (
@@ -4046,13 +4046,119 @@ COMPANION_INTERNATIONAL_LIBRARIES = (
             "__DisposePtr",
         ),
     ),
-    ("Resources", ("__CurResFile", "__Get1Resource", "__ResError", "__Count1Resources")),
+    (
+        "Resources",
+        (
+            "__CurResFile",
+            "__Get1Resource",
+            "__ResError",
+            "__Count1Resources",
+            "__ReadResourceInto",
+        ),
+    ),
+    (
+        "IconUtils",
+        (
+            "__NewIconSuite",
+            "__SetSuiteLabel",
+            "__GetSuiteLabel",
+            "__MakeIconCache",
+            "__SetIconCacheData",
+            "__GetIconCacheData",
+            "__DisposeIconSuite",
+        ),
+    ),
+    (
+        "ATSGlue",
+        (
+            "__ct__11ATSTransferFv",
+            "SetAntiAliased__11ATSTransferFUc",
+            "GetAntiAliased__11ATSTransferFv",
+            "SetCharEncodingIndex__8ATSStyleFUl",
+            "GetCharEncodingIndex__8ATSStyleFv",
+            "SetApplyHints__8ATSStyleFUc",
+            "SetLineMatrix__9ATSLayoutFP10Mapping3x3",
+        ),
+    ),
+    ("EventsLib", ("IsFKEYEvent",)),
+    ("FontObjects", ("FOGetFontSpecs", "FOGetLayoutFlags")),
+    ("TextServices", ("__IsProcessTSMAware",)),
     ("ControlsLib", ("__NewControl", "__TrackControl", "__DisposeControl")),
 )
 
 
 def international_companion_operations(probe, call):
     p = probe.p
+
+    function_key = probe.far_raw(struct.pack(">hIIhhh", 3, 0x1230, 0, 0, 0, 0x300))
+    option_key = probe.far_raw(struct.pack(">hIIhhh", 3, 0x1230, 0, 0, 0, 0xB00))
+    call("IsFKEYEvent", function_key)
+    p.expect(1, "EventsLib recognizes Command-Shift number function keys")
+    call("IsFKEYEvent", option_key)
+    p.expect(0, "EventsLib rejects function keys with the Option modifier")
+
+    icon_suite = probe.far_raw(bytes(4))[1]
+    call("__NewIconSuite", probe.ptr(icon_suite))
+    p.expect(0, "IconUtils creates a System 9 icon suite")
+    call("__SetSuiteLabel", probe.slot(icon_suite), 7)
+    p.expect(0, "IconUtils stores a label in an icon suite")
+    call("__GetSuiteLabel", probe.slot(icon_suite))
+    p.expect(7, "IconUtils reads the stored suite label")
+    call("__DisposeIconSuite", probe.slot(icon_suite), 0)
+    p.expect(0, "IconUtils disposes a System 9 suite")
+    cache_data = probe.far_raw(bytes(4))[1]
+    call("__MakeIconCache", probe.ptr(icon_suite), 0, 0)
+    p.expect(0, "IconUtils creates an icon cache")
+    call("__SetIconCacheData", probe.slot(icon_suite), 0x12345678)
+    p.expect(0, "IconUtils replaces the opaque cache data")
+    call("__GetIconCacheData", probe.slot(icon_suite), probe.ptr(cache_data))
+    p.expect(0, "IconUtils reads opaque cache data")
+    probe.arguments([probe.slot(cache_data)], 0)
+    p.expect(0x12345678, "IconUtils preserves all cache data bits")
+    call("__DisposeIconSuite", probe.slot(icon_suite), 0)
+    p.expect(0, "IconUtils disposes a System 9 icon cache")
+
+    transfer = probe.far_raw(bytes.fromhex("ffffffff"))
+    call("__ct__11ATSTransferFv", transfer)
+    call("GetAntiAliased__11ATSTransferFv", transfer)
+    p.expect(0, "ATSGlue initializes transfer anti-aliasing state")
+    call("SetAntiAliased__11ATSTransferFUc", transfer, 1)
+    call("GetAntiAliased__11ATSTransferFv", transfer)
+    p.expect(1, "ATSGlue stores and reads transfer anti-aliasing state")
+    style = probe.far_raw(bytes(0xAC))
+    call("SetCharEncodingIndex__8ATSStyleFUl", style, 0x12345678)
+    call("GetCharEncodingIndex__8ATSStyleFv", style)
+    p.expect(0x12345678, "ATSGlue preserves all bits of the style encoding index")
+    call("SetApplyHints__8ATSStyleFUc", style, 1)
+    probe.arguments([style], 0)
+    p.emit(0x80630004)
+    p.expect(1, "ATSGlue sets the style hint flag")
+    layout = probe.far_raw(bytes(0xC4))
+    matrix = probe.far_raw(struct.pack(">9I", 0x10000, 0, 0, 0x4000, 0x10000, 0, 0, 0, 0x10000))
+    call("SetLineMatrix__9ATSLayoutFP10Mapping3x3", layout, matrix)
+    probe.arguments([layout], 0)
+    p.emit(0x80630014)
+    p.expect(0x4000, "ATSGlue copies non-identity entries into the line matrix")
+
+    font_record = bytearray(0x20)
+    struct.pack_into(">IHHH", font_record, 0xC, 0x12345678, 2048, 1, 9)
+    font = probe.far_raw(font_record)
+    font_specs = probe.far_raw(bytes(12))
+    call("FOGetFontSpecs", font, font_specs)
+    p.expect(0, "FontObjects loads cached metrics")
+    probe.arguments([probe.slot(font_specs[1])], 0)
+    p.expect(0x12345678, "FontObjects copies cached layout flags into the metrics output")
+    call("FOGetLayoutFlags", font)
+    p.expect(0x12345678, "FontObjects returns the cached layout flags")
+
+    call("__GetScriptManagerVariable", 1)
+    p.expect(0, "ScriptUtils returns zero for an unassigned selector")
+    psn = probe.far_raw(bytes(8))
+    call("__IsProcessTSMAware", psn)
+    p.expect(0, "TextServices rejects an unregistered process serial number")
+
+    call("__ReadResourceInto", 0, 1, 0, 0)
+    p.expect(0xFFFFFFCE, "Resources rejects a zero type when reading directly into a buffer")
 
     handle_slot = probe.far_raw(bytes(4))[1]
     call("__NewHandle", 0x200, 16)

@@ -722,36 +722,61 @@ done:
     return error;
 }
 
+/* System 9 keeps these Toolbox companions in named cfrg resources. CFM
+   links and initializes each real member when a client first imports it. */
+PRIVATE OSErr ppc_register_system_members(ppc_context* ctx, FSSpecPtr spec)
+{
+    static const struct {
+        INTEGER resource_id;
+        const char* name;
+    } members[] = {
+        {1, "ScriptUtils"}, {1, "Resources"},  {52, "TextServices"},  {52, "MemoryMgr"},     {52, "IconUtils"},
+        {52, "ATSGlue"},    {64, "Languages"}, {64, "StringCompare"}, {64, "DateTimeUtils"}, {64, "TextUtils"},
+    };
+
+    /* The Toolbox cohort uses cfrg 49 in an unmodified System file. */
+    OSErr error = ppc_register_resource(ctx, spec, 49, NULL);
+    if (error != noErr && error != resNotFound)
+        return error;
+
+    for (unsigned index = 0; index < NELEM(members); ++index) {
+        error = ppc_register_resource(ctx, spec, members[index].resource_id, members[index].name);
+        if (error != noErr && error != resNotFound)
+            return error;
+    }
+    return noErr;
+}
+
 PRIVATE OSErr ppc_register_file(ppc_context* ctx, FSSpecPtr spec)
 {
     OSErr error = ppc_register_resource(ctx, spec, 0, NULL);
-    if (error)
+    if (error != noErr && error != resNotFound)
         return error;
-    /* CarbonLib 1.4 puts DataBrowserLib in cfrg 1. Its DebugLib in cfrg 2
-       requires classic startup state that ROMAW does not provide. */
-    OSErr browser = ppc_register_resource(ctx, spec, 1, "DataBrowserLib");
-    if (browser != noErr && browser != resNotFound)
-        return browser;
-
-    /* These System 9 Toolbox companions live in the System file's named
-       cfrg resources. Register their real members and let CFM link and
-       initialize each fragment when a client first imports it. */
-    if (cfm_architecture(ctx) == kPowerPCArch && spec->name[0] == 6 && !memcmp(spec->name + 1, "System", 6)) {
-        static const struct {
-            INTEGER resource_id;
-            const char* name;
-        } system_members[] = {
-            {1, "ScriptUtils"}, {1, "Resources"},      {52, "TextServices"},  {52, "MemoryMgr"},
-            {64, "Languages"},  {64, "StringCompare"}, {64, "DateTimeUtils"}, {64, "TextUtils"},
-        };
-
-        for (unsigned index = 0; index < NELEM(system_members); ++index) {
-            error = ppc_register_resource(ctx, spec, system_members[index].resource_id, system_members[index].name);
-            if (error != noErr && error != resNotFound)
-                return error;
-        }
+    if (error == noErr) {
+        /* CarbonLib 1.4 puts DataBrowserLib in cfrg 1. Its DebugLib in cfrg 2
+           requires classic startup state that ROMAW does not provide. */
+        OSErr browser = ppc_register_resource(ctx, spec, 1, "DataBrowserLib");
+        if (browser != noErr && browser != resNotFound)
+            return browser;
     }
-    return noErr;
+
+    if (cfm_architecture(ctx) == kPowerPCArch && spec->name[0] == 6 && !memcmp(spec->name + 1, "System", 6))
+        return ppc_register_system_members(ctx, spec);
+    return error;
+}
+
+PRIVATE void ppc_register_system_folder(ppc_context* ctx)
+{
+    if (cfm_architecture(ctx) != kPowerPCArch)
+        return;
+
+    INTEGER vref;
+    LONGINT directory;
+    Str255 name = "\006System";
+    FSSpec spec;
+    if (FindFolder((int16)0x8000, kSystemFolderType, FALSE, &vref, &directory) == noErr &&
+        FSMakeFSSpec(CW(vref), CL(directory), name, &spec) == noErr)
+        ppc_register_system_members(ctx, &spec);
 }
 
 /* Reload from the original container, including caller-owned memory images. */
@@ -10208,6 +10233,7 @@ PRIVATE ppc_context* cfm68k_classic_connection_context(uint32 architecture)
     ppc_scan_directory(ctx, CW(spec.vRefNum), CL(spec.parID));
     if (FindFolder((int16)0x8000, kExtensionFolderType, FALSE, &vref, &directory) == noErr)
         ppc_scan_directory(ctx, CW(vref), CL(directory));
+    ppc_register_system_folder(ctx);
     cfm68k_classic_context = ctx;
     ppc_active_context = ctx;
     return ctx;
@@ -10523,6 +10549,7 @@ PRIVATE int cfm_launch_fragment(FSSpecPtr spec, uint32 offset, uint32 length, ui
     ppc_scan_directory(&ctx, CW(spec->vRefNum), CL(spec->parID));
     if (FindFolder((int16)0x8000, kExtensionFolderType, FALSE, &folder_vref, &folder_id) == noErr)
         ppc_scan_directory(&ctx, CW(folder_vref), CL(folder_id));
+    ppc_register_system_folder(&ctx);
     if (FindFolder((int16)0x8000, kTextEncodingsFolderType, FALSE, &folder_vref, &folder_id) == noErr)
         ppc_scan_directory(&ctx, CW(folder_vref), CL(folder_id));
     image = segmented ? cfm68k_prepare_resource(&ctx, spec) : ppc_prepare_file(&ctx, spec, offset, length);
