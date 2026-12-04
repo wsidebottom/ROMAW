@@ -21,7 +21,7 @@ static int toolbox_utils_reference(const char* name, uint32 offset, ROMlib_carbo
                                    ROMlib_carbon_reference* reference)
 {
     if (!ROMlib_carbon_load_reference("ToolboxUtils", name, reference))
-        return 0;
+        return cfp_failure("Could not load the original ToolboxUtils entry");
     if (reference->code_offset == offset && reference->code_size == 0x8894 && reference->toc &&
         !reference->toc_offset && reference->toc_size == 0xf90)
         return 1;
@@ -2176,4 +2176,1186 @@ static int carbon_tbu_IterateHashTable(ROMlib_carbon_ppc_frame* call)
     return 1;
 }
 
+static int toolbox_utils_apply_font_style(const ROMlib_carbon_reference* reference, uint32 style)
+{
+    uint32 packed;
+    if (!cfp_get(style, &packed))
+        return 0;
+    const uint32 flags = packed >> 16;
+    const int16 family = packed;
+    bool themed = false;
+    if (flags & 1) {
+        if (family <= -1 && family >= -3) {
+            const uint32 args[] = {(uint32)(-family - 1), UINT32_MAX};
+            if (!cfp_private(reference, 0x834c, args, NELEM(args), NULL))
+                return 0;
+            themed = true;
+        }
+        else {
+            const uint32 font = (uint32)(int32)family;
+            if (!cfp_private(reference, 0x80dc, &font, 1, NULL))
+                return 0;
+        }
+    }
+    if (!themed || (flags & 0x200)) {
+        if (!cfp_get(style + 4, &packed))
+            return 0;
+        const int16 face = packed;
+        int32 size = (int16)(packed >> 16);
+        if (flags & 2) {
+            const uint32 face_arg = (uint32)(int32)face;
+            if (!cfp_private(reference, 0x810c, &face_arg, 1, NULL))
+                return 0;
+        }
+        if (flags & 4) {
+            if (flags & 0x100) {
+                Byte extra;
+                if (!toolbox_utils_read_byte(0x987, &extra))
+                    return 0;
+                size += extra;
+            }
+            const uint32 size_arg = size;
+            if (!cfp_private(reference, 0x80f4, &size_arg, 1, NULL))
+                return 0;
+        }
+    }
+    if (flags & 0x20) {
+        if (!cfp_get(style + 8, &packed))
+            return 0;
+        const uint32 mode = (uint32)(int32)(int16)(packed >> 16);
+        if (!cfp_private(reference, 0x7fd4, &mode, 1, NULL))
+            return 0;
+    }
+    _Alignas(8) Byte pattern[8];
+    const uint32 pattern_arg = US_TO_SYN68K(pattern), toc = US_TO_SYN68K(reference->toc);
+    if (flags & 8) {
+        const uint32 rgb = style + 0xc;
+        if (!cfp_move(pattern_arg, toc + 0x924, sizeof(pattern)) ||
+            !cfp_private(reference, 0x7f74, &pattern_arg, 1, NULL) || !cfp_private(reference, 0x8004, &rgb, 1, NULL))
+            return 0;
+    }
+    if (flags & 0x10) {
+        const uint32 rgb = style + 0x12;
+        if (!cfp_move(pattern_arg, toc + 0x92c, sizeof(pattern)) ||
+            !cfp_private(reference, 0x7f5c, &pattern_arg, 1, NULL) || !cfp_private(reference, 0x8034, &rgb, 1, NULL))
+            return 0;
+    }
+    return 1;
+}
+
+static int carbon_tbu_SetUpControlFont(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = toolbox_utils_reference("SetUpControlFont", 0x351c, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const bool use_window = (call->words[0] & 8) != 0;
+    ROMlib_carbon_ppc_frame saved = {.words = {call->words[use_window ? 1 : 3], call->words[3]}};
+    if (use_window ? !carbon_tbu_UseWindowFont(&saved) : !carbon_tbu_UseSystemFont(&saved))
+        return 0;
+    const uint32 style = call->words[2];
+    uint32 flags;
+    return !style || (cfp_get(style, &flags) && (!(flags >> 16) || toolbox_utils_apply_font_style(&reference, style)));
+}
+
+static int carbon_tbu_SetUpFontStyle(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = toolbox_utils_reference("SetUpFontStyle", 0x364c, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 style = call->words[0];
+    uint32 flags;
+    if (!style)
+        return 1;
+    if (!cfp_get(style, &flags))
+        return 0;
+    if (!(flags >> 16))
+        return 1;
+    ROMlib_carbon_ppc_frame saved = {.words = {call->words[1]}};
+    return carbon_tbu_SaveFontState(&saved) && toolbox_utils_apply_font_style(&reference, style);
+}
+
+static int toolbox_utils_unlink_allocation(const ROMlib_carbon_reference* reference, uint32 block)
+{
+    const uint32 head = US_TO_SYN68K(reference->toc) + 0xadc;
+    uint32 current, next, previous;
+    if (block > UINT32_MAX - 16 || !cfp_get(head, &current) || !cfp_get(block + 8, &previous) ||
+        !cfp_get(block + 0xc, &next))
+        return 0;
+    return (current != block || cfp_write(head, next)) && (!next || cfp_write(next + 8, previous)) &&
+           (!previous || cfp_write(previous + 0xc, next));
+}
+
+static int carbon_tbu_ToolboxMemAllocate(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = toolbox_utils_reference("ToolboxMemAllocate", 0x354, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 length = call->words[0], output = call->words[1];
+    if (length > INT32_MAX - 16) {
+        call->words[0] = (uint32)memFullErr;
+        return 1;
+    }
+    const uint32 size = length + 16;
+    uint32 block;
+    if (!cfp_private(&reference, 0x4c18, &size, 1, &block))
+        return 0;
+    if (!block) {
+        call->words[0] = (uint32)memFullErr;
+        return 1;
+    }
+    uint32 owner = 0;
+    if (call->words[2] & 255) {
+        uint32 process;
+        if (!cfp_get(0x2b6, &process) || process > UINT32_MAX - 0x2a8 || !cfp_get(process + 0x2a4, &owner)) {
+            cfp_private(&reference, 0x4de8, &block, 1, NULL);
+            return 0;
+        }
+    }
+    const uint32 clear[] = {block, size}, head = US_TO_SYN68K(reference.toc) + 0xadc;
+    uint32 previous_head;
+    if (!cfp_private(&reference, 0x7d64, clear, NELEM(clear), NULL) || !cfp_get(head, &previous_head) ||
+        !cfp_write(block, 0x73757a65) || !cfp_write(block + 4, owner) || !cfp_write(block + 0xc, previous_head) ||
+        (previous_head && !cfp_write(previous_head + 8, block)) || !cfp_write(head, block)) {
+        cfp_private(&reference, 0x4de8, &block, 1, NULL);
+        return 0;
+    }
+    if (!cfp_write(output, block + 16)) {
+        if (toolbox_utils_unlink_allocation(&reference, block))
+            cfp_private(&reference, 0x4de8, &block, 1, NULL);
+        return 0;
+    }
+    call->words[0] = 0;
+    return 1;
+}
+
+static int carbon_tbu_ToolboxMemRelease(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = toolbox_utils_reference("ToolboxMemRelease", 0x3f8, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 slot = call->words[0];
+    uint32 pointer, marker;
+    if (!cfp_get(slot, &pointer))
+        return 0;
+    if (!pointer)
+        return 1;
+    if (pointer < 16 || !cfp_get(pointer - 16, &marker))
+        return 0;
+    const uint32 block = pointer - 16;
+    if (marker == 0x73757a65 &&
+        (!toolbox_utils_unlink_allocation(&reference, block) || !cfp_private(&reference, 0x4de8, &block, 1, NULL)))
+        return 0;
+    return cfp_write(slot, 0);
+}
+
+static int carbon_tbu_CleanupAllocations(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = toolbox_utils_reference("CleanupAllocations", 0x464, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    uint32 block = cfp_toc(&reference, 0xadc);
+    const uint32 owner = call->words[0];
+    while (block) {
+        uint32 allocation_owner, next;
+        if (block > UINT32_MAX - 16 || !cfp_get(block + 4, &allocation_owner) || !cfp_get(block + 0xc, &next))
+            return 0;
+        if (allocation_owner == owner &&
+            (!toolbox_utils_unlink_allocation(&reference, block) || !cfp_private(&reference, 0x4de8, &block, 1, NULL)))
+            return 0;
+        block = next;
+    }
+    return 1;
+}
+
+static int toolbox_utils_orient_offscreen(const ROMlib_carbon_reference* reference, uint32 bounds, uint32 info)
+{
+    const uint32 old[] = {info + 8, info + 0xc};
+    return cfp_move(info + 0x10, bounds, 8) && cfp_private(reference, 0x840c, old, NELEM(old), NULL);
+}
+
+static int carbon_tbu_ReorientOffscreen(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = toolbox_utils_reference("ReorientOffscreen", 0x4ad4, call, &reference);
+    return disposition == 1 ? toolbox_utils_orient_offscreen(&reference, call->words[0], call->words[1])
+                            : disposition == 2;
+}
+
+static int carbon_tbu_DisposeOffscreen(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = toolbox_utils_reference("DisposeOffscreen", 0x4a78, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 info = call->words[0];
+    uint32 world;
+    if (!cfp_get(info, &world))
+        return 0;
+    return !world || (cfp_private(&reference, 0x8424, &world, 1, NULL) && cfp_write(info, 0) &&
+                      cfp_write(info + 8, 0) && cfp_write(info + 0xc, 0));
+}
+
+static int toolbox_utils_bitmap(const ROMlib_carbon_reference* reference, uint32 port, uint32* bitmap)
+{
+    uint32 flags, handle;
+    if (!cfp_get(port + 6, &flags))
+        return 0;
+    flags >>= 16;
+    if (!(flags & 0x8000)) {
+        *bitmap = port + 2;
+        return 1;
+    }
+    if ((flags & 0xc001) == 0xc001) {
+        if (!cfp_private(reference, 0x843c, &port, 1, &handle))
+            return 0;
+    }
+    else if (!cfp_get(port + 2, &handle))
+        return 0;
+    if (handle)
+        return cfp_get(handle, bitmap);
+    *bitmap = 0;
+    return 1;
+}
+
+static int toolbox_utils_world_pixels(const ROMlib_carbon_reference* reference, uint32 world, bool lock)
+{
+    uint32 handle;
+    return cfp_private(reference, 0x843c, &world, 1, &handle) &&
+           cfp_private(reference, lock ? 0x8484 : 0x8454, &handle, 1, NULL);
+}
+
+static int toolbox_utils_copy_offscreen(const ROMlib_carbon_reference* reference, uint32 info, bool into, uint32* error)
+{
+    uint32 world, port, source, destination;
+    if (!cfp_get(info, &world) || !cfp_get(info + 8, &port) ||
+        !toolbox_utils_bitmap(reference, into ? port : world, &source) ||
+        !toolbox_utils_bitmap(reference, into ? world : port, &destination))
+        return 0;
+    if (into && (!source || !destination)) {
+        *error = (uint32)paramErr;
+        return 1;
+    }
+    _Alignas(16) Rect bounds;
+    const uint32 world_rect = US_TO_SYN68K(&bounds), screen_rect = info + 0x10;
+    if (into && !cfp_move(world_rect, world + 0x10, sizeof bounds))
+        return 0;
+    const uint32 args[] = {source, destination, into ? screen_rect : world + 0x10, into ? world_rect : screen_rect, 0,
+                           0};
+    *error = 0;
+    return cfp_private(reference, 0x8274, args, NELEM(args), NULL);
+}
+
+static int toolbox_utils_save_and_normalize(uint32 state)
+{
+    ROMlib_carbon_ppc_frame save = {.words = {state, 1}}, normalize = {.words = {1}};
+    return carbon_tbu_GetColorAndPenState(&save) && carbon_tbu_NormalizeColorAndPen(&normalize);
+}
+
+static int toolbox_utils_restore_color(uint32 state)
+{
+    ROMlib_carbon_ppc_frame restore = {.words = {state, 1}};
+    return carbon_tbu_SetColorAndPenState(&restore);
+}
+
+static int carbon_tbu_SwitchBackOnscreen(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = toolbox_utils_reference("SwitchBackOnscreen", 0x4824, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 state = call->words[0], origin[] = {0, 0};
+    const uint32 pattern = cfp_toc(&reference, 0x2a0);
+    uint32 world, port, device;
+    return cfp_get(state, &world) && toolbox_utils_world_pixels(&reference, world, false) &&
+           cfp_private(&reference, 0x813c, origin, NELEM(origin), NULL) &&
+           cfp_private(&reference, 0x7fec, &pattern, 1, NULL) && cfp_get(state + 8, &port) &&
+           cfp_get(state + 0xc, &device) && cfp_private(&reference, 0x8154, &port, 1, NULL) &&
+           cfp_private(&reference, 0x846c, &device, 1, NULL);
+}
+
+static int toolbox_utils_offscreen_device(const ROMlib_carbon_reference* reference, uint32 extents)
+{
+    uint32 device, record;
+    if (!cfp_private(reference, 0x84b4, NULL, 0, &device) || !cfp_get(device, &record))
+        return 0;
+    _Alignas(16) uint16 bounds[4];
+    const uint32 guest = US_TO_SYN68K(bounds);
+    if (!cfp_move(guest, record + 0x22, sizeof bounds))
+        return 0;
+    const uint32 offset[] = {guest, (uint32) - (int32)(int16)CW(bounds[1]), (uint32) - (int32)(int16)CW(bounds[0])};
+    uint32 point;
+    if (!cfp_private(reference, 0x84cc, offset, NELEM(offset), NULL) || !cfp_get(device, &record) ||
+        !cfp_move(record + 0x22, guest, sizeof bounds) || !cfp_get(extents, &point))
+        return 0;
+    const uint32 origin[] = {(uint32)(int32)(int16)point, (uint32)(int32)(int16)(point >> 16)};
+    return cfp_private(reference, 0x813c, origin, NELEM(origin), NULL);
+}
+
+static int carbon_tbu_SwitchToOffscreen(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = toolbox_utils_reference("SwitchToOffscreen", 0x462c, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 state = call->words[0];
+    const uint32 old[] = {state + 8, state + 0xc};
+    _Alignas(16) uint32 origin = 0;
+    _Alignas(16) Byte colors[0x40] = {0};
+    const uint32 origin_out = US_TO_SYN68K(&origin), colors_out = US_TO_SYN68K(colors);
+    ROMlib_carbon_ppc_frame color_save = {.words = {colors_out, 1}};
+    uint32 world, port, old_origin, new_origin;
+    if (!cfp_private(&reference, 0x840c, old, NELEM(old), NULL) ||
+        !cfp_private(&reference, 0x80ac, &origin_out, 1, NULL) || !carbon_tbu_GetColorAndPenState(&color_save) ||
+        !cfp_get(state, &world) || !cfp_get(state + 8, &port) || !cfp_get(port + 0x10, &old_origin) ||
+        !cfp_get(state + 0x10, &new_origin))
+        return 0;
+    ROMlib_carbon_ppc_frame original = {.words = {port}};
+    if (!carbon_tbu_IsPortOnscreen(&original))
+        return 0;
+    const uint32 set[] = {world, 0};
+    if (!cfp_private(&reference, 0x849c, set, NELEM(set), NULL))
+        return 0;
+    const uint32 initial = CL(origin);
+    const uint16 v = (initial >> 16) + (old_origin >> 16) - (new_origin >> 16);
+    const uint16 h = initial + old_origin - new_origin;
+    const uint32 adjusted = (uint32)v << 16 | h;
+    if (!cfp_private(&reference, 0x7fec, &adjusted, 1, NULL) ||
+        (original.words[0] && !toolbox_utils_offscreen_device(&reference, state + 0x10)))
+        return 0;
+    uint32 previous, system;
+    if (!cfp_private(&reference, 0x7ca4, NULL, 0, &previous) || !cfp_private(&reference, 0x7cec, NULL, 0, &system) ||
+        !cfp_private(&reference, 0x7d04, &system, 1, NULL))
+        return 0;
+    const int applied = toolbox_utils_restore_color(colors_out);
+    if (!cfp_private(&reference, 0x7d04, &previous, 1, NULL) || !applied)
+        return 0;
+    uint32 fields[4];
+    const uint32 clip = world + 0x10;
+    return toolbox_utils_world_pixels(&reference, world, true) && toolbox_utils_port_font(port, fields) &&
+           toolbox_utils_apply_font(&reference, fields) && cfp_private(&reference, 0x84e4, &clip, 1, NULL);
+}
+
+static int toolbox_utils_start_offscreen(ROMlib_carbon_ppc_frame* call, const char* name, uint32 entry, bool copy)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = toolbox_utils_reference(name, entry, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 bounds = call->words[0], info = call->words[1];
+    uint32 port;
+    if (!toolbox_utils_orient_offscreen(&reference, bounds, info) || !cfp_get(info + 8, &port))
+        return 0;
+    ROMlib_carbon_ppc_frame onscreen = {.words = {port}};
+    if (!carbon_tbu_IsPortOnscreen(&onscreen))
+        return 0;
+    call->words[0] = (uint32)-2;
+    if (!onscreen.words[0])
+        return 1;
+    _Alignas(16) Rect scratch;
+    const uint32 rect = US_TO_SYN68K(&scratch);
+    const uint32 args[] = {bounds, port + 0x10, rect};
+    uint32 intersection;
+    if (!cfp_private(&reference, 0x8544, args, NELEM(args), &intersection))
+        return 0;
+    call->words[0] = (uint32)paramErr;
+    if (!(intersection & 255))
+        return 1;
+    const uint32 corner = rect + 4;
+    if (!cfp_move(rect, bounds, sizeof scratch) || !cfp_private(&reference, 0x819c, &rect, 1, NULL) ||
+        !cfp_private(&reference, 0x819c, &corner, 1, NULL))
+        return 0;
+    ROMlib_carbon_ppc_frame allocate = {.words = {info, 0, rect, 0, 0, 0}}, switch_port = {.words = {info}};
+    if (!carbon_tbu_HLTBNewGWorld(&allocate))
+        return 0;
+    call->words[0] = allocate.words[0];
+    if (call->words[0])
+        return 1;
+    if (!carbon_tbu_SwitchToOffscreen(&switch_port) || !cfp_private(&reference, 0x855c, &bounds, 1, NULL))
+        return 0;
+    if (!copy)
+        return 1;
+
+    _Alignas(16) Byte colors[0x40] = {0};
+    const uint32 state = US_TO_SYN68K(colors);
+    if (!toolbox_utils_save_and_normalize(state))
+        return 0;
+    const int copied = toolbox_utils_copy_offscreen(&reference, info, true, &call->words[0]);
+    return toolbox_utils_restore_color(state) && copied;
+}
+
+static int carbon_tbu_StartDrawingOffscreen(ROMlib_carbon_ppc_frame* call)
+{
+    return toolbox_utils_start_offscreen(call, "StartDrawingOffscreen", 0x3fdc, false);
+}
+
+static int carbon_tbu_StartDrawingOffscreenAndCopyDest(ROMlib_carbon_ppc_frame* call)
+{
+    return toolbox_utils_start_offscreen(call, "StartDrawingOffscreenAndCopyDest", 0x4110, true);
+}
+
+static int toolbox_utils_finish_offscreen(ROMlib_carbon_ppc_frame* call, const char* name, uint32 entry, bool dispose)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = toolbox_utils_reference(name, entry, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 info = call->words[0];
+    uint32 world, port = 0;
+    if (!cfp_get(info, &world))
+        return 0;
+    if (!world)
+        return 1;
+    if (!dispose && !toolbox_utils_current_port(&reference, &port))
+        return 0;
+    ROMlib_carbon_ppc_frame switch_back = {.words = {info}};
+    if ((dispose || world == port) && !carbon_tbu_SwitchBackOnscreen(&switch_back))
+        return 0;
+
+    _Alignas(16) Byte colors[0x40] = {0};
+    const uint32 state = US_TO_SYN68K(colors);
+    if (!toolbox_utils_save_and_normalize(state))
+        return 0;
+    uint32 ignored;
+    const int copied = (dispose || toolbox_utils_world_pixels(&reference, world, true)) &&
+                       toolbox_utils_copy_offscreen(&reference, info, false, &ignored);
+    const int unlocked = toolbox_utils_world_pixels(&reference, world, false);
+    const int restored = toolbox_utils_restore_color(state);
+    ROMlib_carbon_ppc_frame release = {.words = {info}};
+    return (!dispose || carbon_tbu_DisposeOffscreen(&release)) && restored && unlocked && copied;
+}
+
+static int carbon_tbu_DoneDrawingOffscreen(ROMlib_carbon_ppc_frame* call)
+{
+    return toolbox_utils_finish_offscreen(call, "DoneDrawingOffscreen", 0x4384, true);
+}
+
+static int carbon_tbu_BlitOffscreen(ROMlib_carbon_ppc_frame* call)
+{
+    return toolbox_utils_finish_offscreen(call, "BlitOffscreen", 0x48a0, false);
+}
+
+static int toolbox_utils_device_details(uint32 handle, uint16* flags, uint16* depth)
+{
+    uint32 record, packed, bitmap, data;
+    if (!cfp_get(handle, &record) || !cfp_get(record + 0x14, &packed) || !cfp_get(record + 0x16, &bitmap) ||
+        !cfp_get(bitmap, &data))
+        return 0;
+    *flags = packed >> 16;
+    if (!cfp_get(data + 0x20, &packed))
+        return 0;
+    *depth = packed >> 16;
+    return 1;
+}
+
+static int carbon_tbu_OffscreenMatches(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = toolbox_utils_reference("OffscreenMatches", 0x44e4, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 info = call->words[0], bounds_arg = call->words[1];
+    uint32 world;
+    if (!cfp_get(info, &world))
+        return 0;
+    call->words[0] = 0;
+    if (!world)
+        return 1;
+    uint16 bounds[4], extent[4];
+    const void* requested = ROMlib_carbon_guest_memory(bounds_arg, sizeof bounds, 0);
+    const void* stored = ROMlib_carbon_guest_memory(info + 0x10, sizeof extent, 0);
+    if (!requested || !stored)
+        return 0;
+    memcpy(bounds, requested, sizeof bounds);
+    memcpy(extent, stored, sizeof extent);
+    for (unsigned i = 0; i < 2; ++i) {
+        if ((uint16)(CW(bounds[i + 2]) - CW(bounds[i])) != (uint16)(CW(extent[i + 2]) - CW(extent[i])))
+            return 1;
+    }
+    uint32 source, target;
+    if (!cfp_private(&reference, 0x84fc, &world, 1, &source) ||
+        !cfp_private(&reference, 0x8514, &bounds_arg, 1, &target) ||
+        (!target && !cfp_private(&reference, 0x852c, NULL, 0, &target)))
+        return 0;
+    if (!target)
+        return 1;
+    uint16 source_flags, source_depth, target_flags, target_depth;
+    if (!toolbox_utils_device_details(source, &source_flags, &source_depth) ||
+        !toolbox_utils_device_details(target, &target_flags, &target_depth))
+        return 0;
+    call->words[0] = source_depth == target_depth && ((source_flags ^ target_flags) & 1) == 0;
+    return 1;
+}
+
+enum { toolbox_utils_listener_size = 22 };
+
+static int toolbox_utils_read_half(uint32 address, uint16* value)
+{
+    const void* source = ROMlib_carbon_guest_memory(address, 2, 0);
+    if (!source)
+        return 0;
+    uint16 encoded;
+    memcpy(&encoded, source, 2);
+    *value = CW(encoded);
+    return 1;
+}
+
+static int toolbox_utils_listener_data(uint32 handle, uint32* data, uint16* count)
+{
+    return cfp_get(handle, data) && toolbox_utils_read_half(*data, count) && *count <= INT16_MAX &&
+           ROMlib_carbon_guest_memory(*data, 2 + (size_t)*count * toolbox_utils_listener_size, 0);
+}
+
+static int toolbox_utils_register_listener(ROMlib_carbon_ppc_frame* call, const char* name, uint32 entry, bool system)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = toolbox_utils_reference(name, entry, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 callback = call->words[0], message = call->words[1], context = call->words[2];
+    if (!callback) {
+        call->words[0] = (uint32)paramErr;
+        return 1;
+    }
+    _Alignas(16) uint32 process[2] = {0, CL(1)};
+    const uint32 serial = US_TO_SYN68K(process);
+    if (!system && !cfp_private(&reference, 0xba0, &serial, 1, NULL))
+        return cfp_failure("Could not read the Toolbox listener's process serial number");
+
+    const uint32 global = US_TO_SYN68K(reference.toc) + 0x2bc;
+    uint32 handle = cfp_toc(&reference, 0x2bc), data;
+    uint16 count = 0;
+    if (handle) {
+        if (!toolbox_utils_listener_data(handle, &data, &count))
+            return cfp_failure("Invalid Toolbox listener list during registration");
+        for (uint16 i = 0; i < count; ++i) {
+            const uint32 record = data + 2 + i * toolbox_utils_listener_size;
+            uint32 registered, event;
+            if (!cfp_get(record + 0xc, &registered) || !cfp_get(record + 8, &event))
+                return 0;
+            if (registered == callback && event == message) {
+                call->words[0] = 0;
+                return 1;
+            }
+        }
+        if (count == INT16_MAX) {
+            call->words[0] = (uint32)memFullErr;
+            return 1;
+        }
+        if (!toolbox_utils_resize_stack(&reference, handle, 2 + (count + 1) * toolbox_utils_listener_size,
+                                        &call->words[0]))
+            return 0;
+        if (call->words[0])
+            return 1;
+    }
+    else {
+        const uint32 size = 2 + toolbox_utils_listener_size;
+        if (!cfp_private(&reference, 0x7c44, &size, 1, &handle))
+            return 0;
+        if (!handle) {
+            uint32 error;
+            if (!cfp_private(&reference, 0x7af4, NULL, 0, &error))
+                return 0;
+            call->words[0] = (uint32)(int32)(int16)error;
+            return 1;
+        }
+        if (!cfp_write(global, handle))
+            return 0;
+    }
+    if (!cfp_get(handle, &data))
+        return 0;
+    const uint32 record = data + 2 + count * toolbox_utils_listener_size;
+    if (!cfp_write(record, CL(process[0])) || !cfp_write(record + 4, CL(process[1])) ||
+        !cfp_write(record + 8, message) || !cfp_write(record + 0xc, callback) ||
+        !cfp_write(record + 0x10, context) ||
+        !toolbox_utils_write_half(record + 0x14, system ? 0x0100 : 0) || !toolbox_utils_write_half(data, count + 1))
+        return 0;
+    call->words[0] = 0;
+    return 1;
+}
+
+static int carbon_tbu_RegisterToolboxListener(ROMlib_carbon_ppc_frame* call)
+{
+    return toolbox_utils_register_listener(call, "RegisterToolboxListener", 0x5bf8, false);
+}
+
+static int carbon_tbu_RegisterSystemToolboxListener(ROMlib_carbon_ppc_frame* call)
+{
+    return toolbox_utils_register_listener(call, "RegisterSystemToolboxListener", 0x5c48, true);
+}
+
+static int toolbox_utils_unregister_listeners(ROMlib_carbon_ppc_frame* call, const char* name, uint32 entry,
+                                              bool process_only)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = toolbox_utils_reference(name, entry, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 match = call->words[0], message = call->words[1];
+    if (!process_only && !match) {
+        call->words[0] = (uint32)paramErr;
+        return 1;
+    }
+    uint32 handle = cfp_toc(&reference, 0x2bc);
+    call->words[0] = 0;
+    if (!handle)
+        return 1;
+    _Alignas(16) uint32 process[2];
+    const uint32 serial = US_TO_SYN68K(process);
+    if (process_only && !cfp_move(serial, match, sizeof process))
+        return 0;
+    uint32 data;
+    uint16 count;
+    if (!toolbox_utils_listener_data(handle, &data, &count))
+        return 0;
+    uint16 i = 0;
+    while (i < count) {
+        const uint32 record = data + 2 + i * toolbox_utils_listener_size;
+        bool remove;
+        if (process_only) {
+            ROMlib_carbon_ppc_frame compare = {.words = {record, serial}};
+            if (!carbon_tbu_HLTBIsSameProcess(&compare))
+                return 0;
+            remove = (Byte)compare.words[0] != 0;
+        }
+        else {
+            uint32 callback, event;
+            if (!cfp_get(record + 0xc, &callback) || !cfp_get(record + 8, &event))
+                return 0;
+            remove = callback == match && event == message;
+        }
+        if (!remove) {
+            ++i;
+            continue;
+        }
+        const uint32 shifted = (--count - i) * toolbox_utils_listener_size;
+        if (!cfp_move(record, record + toolbox_utils_listener_size, shifted))
+            return 0;
+        uint32 error;
+        if (!toolbox_utils_resize_stack(&reference, handle, 2 + count * toolbox_utils_listener_size, &error) ||
+            !cfp_get(handle, &data) || !toolbox_utils_write_half(data, count))
+            return 0;
+        if (!process_only)
+            break;
+    }
+    return 1;
+}
+
+static int carbon_tbu_UnregisterToolboxListener(ROMlib_carbon_ppc_frame* call)
+{
+    return toolbox_utils_unregister_listeners(call, "UnregisterToolboxListener", 0x5c98, false);
+}
+
+static int carbon_tbu_UnregisterToolboxListenersForProcess(ROMlib_carbon_ppc_frame* call)
+{
+    return toolbox_utils_unregister_listeners(call, "UnregisterToolboxListenersForProcess", 0x5dd4, true);
+}
+
+static int carbon_tbu_BroadcastToolboxMessage(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = toolbox_utils_reference("BroadcastToolboxMessage", 0x5f20, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 message = call->words[0], payload = call->words[1], handle = cfp_toc(&reference, 0x2bc);
+    call->words[0] = 0;
+    if (!handle)
+        return 1;
+    uint32 previous;
+    if (!cfp_private(&reference, 0x7b6c, &handle, 1, &previous) || !cfp_private(&reference, 0x7b84, &handle, 1, NULL))
+        return 0;
+    uint32 data;
+    uint16 count;
+    int ok = toolbox_utils_listener_data(handle, &data, &count);
+    for (uint16 i = 0; ok && i < count; ++i) {
+        const uint32 record = data + 2 + i * toolbox_utils_listener_size;
+        uint32 event, callback, context, is_system;
+        Byte universal;
+        ok = cfp_get(record + 8, &event);
+        if (!ok || event != message)
+            continue;
+        ok = cfp_get(record + 0xc, &callback) && cfp_get(record + 0x10, &context) &&
+             toolbox_utils_read_byte(record + 0x14, &universal) && toolbox_utils_system_process(record, &is_system);
+        if (!ok)
+            break;
+        if (is_system) {
+            if (universal) {
+                const uint32 args[] = {callback, 0xfc0, message, payload, context};
+                ok = cfp_private(&reference, 0x7b9c, args, NELEM(args), NULL);
+            }
+            else {
+                const uint32 args[] = {message, payload, context};
+                ok = cfp_callback(callback, args, NELEM(args), NULL);
+            }
+        }
+        else {
+            _Alignas(16) uint32 packet[] = {CL(callback), CL(message), CL(payload), CL(context), 0};
+            ((Byte*)packet)[16] = universal;
+            const uint32 args[] = {record, cfp_toc(&reference, 0x238), US_TO_SYN68K(packet)};
+            ok = cfp_private(&reference, 0xff4, args, NELEM(args), NULL);
+        }
+    }
+    const uint32 restore[] = {handle, previous};
+    return cfp_private(&reference, 0x7bcc, restore, NELEM(restore), NULL) && ok;
+}
+
+static int toolbox_utils_hash_equal(uint32 first, uint32 second, uint32 width, bool* equal)
+{
+    if (!width) {
+        *equal = true;
+        return 1;
+    }
+    const void* a = ROMlib_carbon_guest_memory(first, width, 0);
+    const void* b = ROMlib_carbon_guest_memory(second, width, 0);
+    if (!a || !b)
+        return 0;
+    *equal = memcmp(a, b, width) == 0;
+    return 1;
+}
+
+static int toolbox_utils_find_hash_item(ROMlib_carbon_ppc_frame* call, const char* name, uint32 entry, bool remove)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = toolbox_utils_reference(name, entry, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 table = call->words[0], key = call->words[1], output = call->words[2];
+    uint32 count, link, offset, width, callback, cache;
+    Byte cached;
+    if (!cfp_get(table, &count) || !cfp_get(table + 4, &link) || !cfp_get(table + 8, &offset) ||
+        !cfp_get(table + 0xc, &width) || !cfp_get(table + 0x10, &callback) ||
+        !toolbox_utils_read_byte(table + 0x17, &cached) || !cfp_get(table + 0x1c, &cache))
+        return 0;
+    bool equal;
+    if (!remove && cached) {
+        if (!toolbox_utils_hash_equal(key, cache, width, &equal))
+            return 0;
+        if (equal) {
+            uint32 item;
+            call->words[0] = 0;
+            return cfp_get(table + 0x18, &item) && cfp_write(output, item);
+        }
+    }
+    uint32 bucket;
+    if (!toolbox_utils_hash_bucket(key, count, callback, &bucket) ||
+        (uint64)table + 0x20 + (uint64)bucket * 4 > UINT32_MAX || (remove && output && !cfp_write(output, 0)))
+        return 0;
+    uint32 location = table + 0x20 + bucket * 4, node;
+    while (cfp_get(location, &node)) {
+        if (!node) {
+            call->words[0] = 0x29a;
+            return 1;
+        }
+        if (node > UINT32_MAX - MAX(offset, link) || !toolbox_utils_hash_equal(key, node + offset, width, &equal))
+            return 0;
+        if (equal) {
+            Byte* valid = ROMlib_carbon_guest_memory(table + 0x17, 1, 1);
+            if (!valid)
+                return 0;
+            if (remove) {
+                uint32 next;
+                if (!cfp_get(node + link, &next) || !cfp_write(location, next) ||
+                    (output && !cfp_write(output, node)) ||
+                    !toolbox_utils_hash_equal(cache, node + offset, width, &equal))
+                    return 0;
+                if (equal)
+                    *valid = 0;
+            }
+            else {
+                if (!cfp_write(output, node) || !cfp_write(table + 0x18, node) ||
+                    !cfp_move(cache, node + offset, width))
+                    return 0;
+                *valid = 1;
+            }
+            call->words[0] = 0;
+            return 1;
+        }
+        location = node + link;
+    }
+    return 0;
+}
+
+static int carbon_tbu_GetHashedItem(ROMlib_carbon_ppc_frame* call)
+{
+    return toolbox_utils_find_hash_item(call, "GetHashedItem", 0x52d0, false);
+}
+
+static int carbon_tbu_RemoveHashedItem(ROMlib_carbon_ppc_frame* call)
+{
+    return toolbox_utils_find_hash_item(call, "RemoveHashedItem", 0x53d0, true);
+}
+
+static int toolbox_utils_lookup_record(uint32 table, uint32 key, uint32* record)
+{
+    *record = 0;
+    if (!table)
+        return 1;
+    _Alignas(16) uint32 stored_key = CL(key), stored_record = 0;
+    ROMlib_carbon_ppc_frame request = {.words = {table, US_TO_SYN68K(&stored_key), US_TO_SYN68K(&stored_record)}};
+    ROMlib_carbon_reference reference;
+    if (!ROMlib_carbon_load_reference("ToolboxUtils", "GetHashedItem", &reference))
+        return 0;
+    if (reference.code_offset == 0x52d0 && reference.code_size == 0x8894 && reference.toc &&
+        !reference.toc_offset && reference.toc_size == 0xf90) {
+        if (!carbon_tbu_GetHashedItem(&request))
+            return 0;
+    }
+    else if (!ROMlib_carbon_invoke_callback(reference.function, request.words, 3, &request.words[0]))
+        return 0;
+    if (!request.words[0])
+        *record = CL(stored_record);
+    return 1;
+}
+
+static int toolbox_utils_resource_chain(ROMlib_carbon_ppc_frame* call, const char* name, uint32 entry, bool add)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = toolbox_utils_reference(name, entry, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 active = 0xa50, detached = US_TO_SYN68K(reference.toc) + 0x2b8;
+    uint32 link = add ? detached : active, handle;
+    const int16 refnum = call->words[0];
+    while (cfp_get(link, &handle)) {
+        if (!handle) {
+            call->words[0] = (uint32)-193;
+            return 1;
+        }
+        uint32 header;
+        uint16 stored;
+        if (!cfp_get(handle, &header) || !toolbox_utils_read_half(header + 0x14, &stored))
+            return 0;
+        const uint32 next_link = header + 0x10;
+        if (stored != refnum) {
+            link = next_link;
+            continue;
+        }
+        uint32 next, top;
+        if (!cfp_get(next_link, &next))
+            return 0;
+        if (!add) {
+            uint16 current;
+            if (!toolbox_utils_read_half(0xa5a, &current))
+                return 0;
+            if ((int16)current == refnum) {
+                uint32 following;
+                uint16 selected;
+                if (!cfp_get(next, &following) || !toolbox_utils_read_half(following + 0x14, &selected) ||
+                    !toolbox_utils_write_half(0xa5a, selected))
+                    return 0;
+            }
+        }
+        const uint32 destination = add ? active : detached;
+        if (!cfp_get(destination, &top) || !cfp_write(link, next) || !cfp_write(next_link, top) ||
+            !cfp_write(destination, handle))
+            return 0;
+        call->words[0] = 0;
+        return !add || toolbox_utils_write_half(0xa5a, stored);
+    }
+    return 0;
+}
+
+static int carbon_tbu_RMRemoveResFileFromSearchPath(ROMlib_carbon_ppc_frame* call)
+{
+    return toolbox_utils_resource_chain(call, "RMRemoveResFileFromSearchPath", 0x5a10, false);
+}
+
+static int carbon_tbu_RMAddResFileToSearchPath(ROMlib_carbon_ppc_frame* call)
+{
+    return toolbox_utils_resource_chain(call, "RMAddResFileToSearchPath", 0x5aac, true);
+}
+
+static int toolbox_utils_find_application(ROMlib_carbon_ppc_frame* call, const char* name, uint32 entry, bool spec)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = toolbox_utils_reference(name, entry, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 creator = call->words[0], volume = call->words[1];
+    const uint32 folder = spec ? volume + 2 : call->words[2], filename = spec ? volume + 6 : call->words[3];
+    _Alignas(16) Byte dt_block[0x68] = {0}, v_block[0x50] = {0}, path[256] = {0};
+    const uint32 desktop = US_TO_SYN68K(dt_block), volume_info = US_TO_SYN68K(v_block), path_arg = US_TO_SYN68K(path);
+    if (!cfp_write(volume_info + 0x12, path_arg))
+        return 0;
+    uint32 status;
+    for (uint16 index = 1;; ++index) {
+        if (!toolbox_utils_write_half(volume_info + 0x1c, index) ||
+            !cfp_private(&reference, 0x8634, &volume_info, 1, &status))
+            return 0;
+        if ((int16)status)
+            break;
+        uint16 refnum;
+        if (!toolbox_utils_read_half(volume_info + 0x16, &refnum) || !cfp_write(desktop + 0x12, path_arg) ||
+            !toolbox_utils_write_half(desktop + 0x16, refnum) || !cfp_private(&reference, 0x8604, &desktop, 1, &status))
+            return 0;
+        if ((int16)status)
+            continue;
+        if (!toolbox_utils_write_half(desktop + 0x1a, 0) || !cfp_write(desktop + 0x34, creator) ||
+            !cfp_private(&reference, 0x861c, &desktop, 1, &status))
+            return 0;
+        if ((int16)status)
+            continue;
+        uint32 directory;
+        if ((volume && !toolbox_utils_write_half(volume, refnum)) ||
+            (folder && (!cfp_get(desktop + 0x64, &directory) || !cfp_write(folder, directory))) ||
+            (filename && !toolbox_utils_move(&reference, path_arg, filename, path[0] + 1)))
+            return 0;
+        break;
+    }
+    call->words[0] = status;
+    return 1;
+}
+
+static int carbon_tbu_FindApplicationByCreator(ROMlib_carbon_ppc_frame* call)
+{
+    return toolbox_utils_find_application(call, "FindApplicationByCreator", 0x58c4, false);
+}
+
+static int carbon_tbu_FSpFindApplicationByCreator(ROMlib_carbon_ppc_frame* call)
+{
+    return toolbox_utils_find_application(call, "FSpFindApplicationByCreator", 0x59e0, true);
+}
+
+static int carbon_tbu_FindFileInFolderByTypeAndCreator(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = toolbox_utils_reference("FindFileInFolderByTypeAndCreator", 0x5b28, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 volume = call->words[0], folder = call->words[1];
+    _Alignas(16) Byte file[0x80] = {0}, path[256] = {0};
+    const uint32 catalog = US_TO_SYN68K(file), filename = US_TO_SYN68K(path);
+    if (!cfp_write(catalog + 0x12, filename) || !toolbox_utils_write_half(catalog + 0x16, volume))
+        return 0;
+    uint32 status;
+    for (uint16 index = 1; index <= INT16_MAX; ++index) {
+        if (!cfp_write(catalog + 0x30, folder) || !toolbox_utils_write_half(catalog + 0x1c, index) ||
+            !cfp_private(&reference, 0x85d4, &catalog, 1, &status))
+            return 0;
+        if ((int16)status)
+            break;
+        uint32 type, creator;
+        if (!cfp_get(catalog + 0x20, &type) || !cfp_get(catalog + 0x24, &creator))
+            return 0;
+        if (type == call->words[2] && creator == call->words[3]) {
+            const uint32 args[] = {volume, folder, filename, call->words[4]};
+            return cfp_private(&reference, 0x85ec, args, NELEM(args), &call->words[0]);
+        }
+    }
+    call->words[0] = (uint32)-43;
+    return 1;
+}
+
+static int toolbox_utils_process_call(const ROMlib_carbon_reference* reference, uint32 process, uint32 callback,
+                                      uint32 argument, uint32* result)
+{
+    ROMlib_carbon_ppc_frame current = {.words = {process}};
+    if (!carbon_tbu_HLTBIsCurrentProcess(&current))
+        return 0;
+    if (current.words[0])
+        return cfp_callback(callback, &argument, 1, result);
+
+    uint32 manager;
+    _Alignas(16) uint32 serial[2], packet[] = {0, CL(argument), CL(callback)};
+    const uint32 to = US_TO_SYN68K(serial), output = US_TO_SYN68K(packet);
+    if (!cfp_get(0x103c, &manager) || !cfp_move(to, process, sizeof serial))
+        return 0;
+    const uint32 args[] = {manager, 0xbfae, 0x53, to, US_TO_SYN68K(reference->toc) + 0x8f4, output, 4};
+    uint32 status;
+    if (!cfp_private(reference, 0x7b9c, args, NELEM(args), &status))
+        return 0;
+    *result = (int16)status ? (uint32)(int32)(int16)status : CL(packet[0]);
+    return 1;
+}
+
+static int carbon_tbu_HLTBInterProcessCall(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = toolbox_utils_reference("HLTBInterProcessCall", 0xff4, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    int16 present;
+    if (!toolbox_utils_process_manager(&present))
+        return 0;
+    const uint32 process = call->words[0], callback = call->words[1], argument = call->words[2];
+    return (Byte)present ? toolbox_utils_process_call(&reference, process, callback, argument, &call->words[0])
+                         : cfp_callback(callback, &argument, 1, &call->words[0]);
+}
+
+static int carbon_tbu_HLTBInterProcessCallForAllProcesses(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = toolbox_utils_reference("HLTBInterProcessCallForAllProcesses", 0xe04, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    int16 present;
+    if (!toolbox_utils_process_manager(&present))
+        return 0;
+    const uint32 filter = call->words[0], callback = call->words[1], argument = call->words[2];
+    if (!(Byte)present)
+        return cfp_callback(callback, &argument, 1, &call->words[0]);
+    _Alignas(16) uint32 process[2], info[15];
+    const uint32 serial = US_TO_SYN68K(process), toc = US_TO_SYN68K(reference.toc);
+    if (!cfp_move(serial, toc + 0x914, sizeof process))
+        return 0;
+    const uint32 request[] = {serial, US_TO_SYN68K(info)};
+    uint32 status = 0;
+    call->words[0] = 0;
+    for (;;) {
+        if (!cfp_private(&reference, 0x7e6c, &serial, 1, &status))
+            return 0;
+        if ((int16)status)
+            return 1;
+        if (filter) {
+            memset(info, 0, sizeof info);
+            info[0] = CL(0x3c);
+            if (!cfp_private(&reference, 0x7e54, request, NELEM(request), &status))
+                return 0;
+            if ((int16)status) {
+                call->words[0] = (uint32)(int32)(int16)status;
+                return 1;
+            }
+            if (CL(info[6]) & filter)
+                continue;
+        }
+        if (!toolbox_utils_process_call(&reference, serial, callback, argument, &call->words[0]))
+            return 0;
+        if (call->words[0])
+            return 1;
+    }
+}
+
+static int carbon_tbu_HLTBLaunchApplication(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = toolbox_utils_reference("HLTBLaunchApplication", 0x1164, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    int16 present;
+    if (!toolbox_utils_process_manager(&present))
+        return 0;
+    if (!(Byte)present) {
+        call->words[0] = (uint32)-666;
+        return 1;
+    }
+    const uint32 spec = call->words[0], output = call->words[1], event = call->words[2];
+    _Alignas(16) Byte file_info[16] = {0}, launch[0x2c] = {0};
+    _Alignas(16) uint32 descriptor[2];
+    const uint32 finfo = US_TO_SYN68K(file_info), block = US_TO_SYN68K(launch);
+    const uint32 coerce[] = {event, 0x61707061, US_TO_SYN68K(descriptor)};
+    const uint32 info[] = {spec, finfo};
+    uint32 status;
+    if (!cfp_move(coerce[2], US_TO_SYN68K(reference.toc) + 0x91c, sizeof descriptor) ||
+        !cfp_private(&reference, 0x7ddc, info, NELEM(info), &status))
+        return 0;
+    call->words[0] = (uint32)(int32)(int16)status;
+    if (call->words[0])
+        return 1;
+    uint16 flags;
+    if (!toolbox_utils_read_half(finfo + 8, &flags))
+        return 0;
+    if (flags & 0x4000) {
+        call->words[0] = (uint32)paramErr;
+        return 1;
+    }
+    if (!toolbox_utils_write_half(block + 6, 0x4c43) || !cfp_write(block + 8, 0x20) ||
+        !toolbox_utils_write_half(block + 0xe, 0x4800) || !cfp_write(block + 0x10, spec))
+        return 0;
+
+    uint32 handle = 0;
+    int ok = 1;
+    if (event) {
+        if (!cfp_private(&reference, 0x7df4, coerce, NELEM(coerce), &status))
+            return 0;
+        if ((int16)status) {
+            call->words[0] = (uint32)(int32)(int16)status;
+            return 1;
+        }
+        handle = CL(descriptor[1]);
+        uint32 original, parameters;
+        ok = cfp_get(event + 4, &original) && cfp_private(&reference, 0x7b84, &original, 1, NULL) &&
+             cfp_get(handle, &parameters) && cfp_write(block + 0x28, parameters);
+    }
+    if (ok)
+        ok = cfp_private(&reference, 0x7e0c, &block, 1, &status);
+    if (ok && !(int16)status)
+        ok = cfp_move(output, block + 0x14, 8);
+    if (handle) {
+        const int unlocked = cfp_private(&reference, 0x7e24, &handle, 1, NULL);
+        ok = cfp_private(&reference, 0x7e3c, &coerce[2], 1, NULL) && unlocked && ok;
+    }
+    call->words[0] = (uint32)(int32)(int16)status;
+    return ok;
+}
+
+static int carbon_tbu_HLTBPSNToProcessRef(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    /* Both legacy representations are pointers to the same serial-number record. */
+    return toolbox_utils_reference("HLTBPSNToProcessRef", 0x920, call, &reference) != 0;
+}
+
+static int carbon_tbu_HLTBProcessRefToPSN(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    return toolbox_utils_reference("HLTBProcessRefToPSN", 0x924, call, &reference) != 0;
+}
+
+static int carbon_tbu_InstallTrapPatch(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = toolbox_utils_reference("InstallTrapPatch", 0x4eb8, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 trap_word = call->words[0], replacement = call->words[1], previous = call->words[2];
+    const uint32 toolbox_trap = (trap_word & 0x0800) != 0;
+    if (previous) {
+        const uint32 get[] = {trap_word, toolbox_trap};
+        uint32 address;
+        if (!cfp_private(&reference, 0x7be4, get, NELEM(get), &address) || !cfp_write(previous, address))
+            return 0;
+    }
+    const uint32 set[] = {replacement, trap_word, toolbox_trap};
+    return cfp_private(&reference, 0x7bfc, set, NELEM(set), NULL);
+}
+
+static int carbon_tbu_LoadNativeTraps(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = toolbox_utils_reference("LoadNativeTraps", 0x4f28, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 table = call->words[0];
+    uint32 count;
+    if (table > UINT32_MAX - 0x38 || !cfp_get(table + 0x34, &count))
+        return 0;
+
+    uint32 record = table + 0x38;
+    uint32 index = 0;
+    for (; (int32)index < (int32)count; ++index) {
+        uint16 signature, trap_word, descriptors;
+        if (record > UINT32_MAX - 0xf || !toolbox_utils_read_half(record + 4, &signature))
+            return 0;
+        if (signature != 0xaafe)
+            break;
+        if (index == INT16_MAX || !toolbox_utils_read_half(record + 2, &trap_word))
+            return 0;
+        const uint32 set[] = {record + 4, (uint32)(int32)(int16)trap_word, (trap_word & 0x0800) != 0};
+        if (!cfp_private(&reference, 0x7bfc, set, NELEM(set), NULL) ||
+            !toolbox_utils_read_half(record + 0xe, &descriptors))
+            return 0;
+        const uint32 size = 0x10 + (1u + descriptors) * 0x14;
+        if (record > UINT32_MAX - size)
+            return 0;
+        record += size;
+    }
+    call->words[0] = index;
+    return 1;
+}
 #endif

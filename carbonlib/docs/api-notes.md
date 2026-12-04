@@ -2051,15 +2051,26 @@ for object identity.
 
 ## ToolboxUtils
 
-The System 9 ToolboxUtils provider has 100 native entry bodies for stack
-lists, hash table construction and iteration, process queries, graphics and
-font state, clipping, resource collections, and heap selection. CarbonLib
+The System 9 ToolboxUtils provider has 131 substantive native entry bodies
+and two process-reference conversions. They cover stack lists, hash tables,
+toolbox listeners, process calls, graphics, font and offscreen state,
+clipping, resource search, trap tables, collections, and heap selection. CarbonLib
 and the saved System libraries share the original records, low-memory
 values, and system initialization. Guest callbacks and live imported Toolbox
 vectors remain available, and other ToolboxUtils layouts use the real PEF.
 
 The grouped Toolbox fixture compares the native and saved entries for
 checksum and exchange operations, system process serial numbers, stack
-growth and contraction, flat buffers, and hash table allocation and
-insertion. It also uses native ToolboxUtils operations on the saved Window
-Manager's activation queues.
+growth and contraction, flat buffers, and hash table allocation, insertion,
+lookup, and removal. It also uses native ToolboxUtils operations on the saved
+Window Manager's activation queues.
+
+## ControlsLib and WindowsLib companions
+
+The System 9 companion fragments share control and window records with the
+native property handlers. Properties use the original collections. Control
+entries preserve control-definition callbacks, focus and hierarchy links,
+and 16-bit range access to the same values used by the 32-bit APIs. Window
+entries cover owner counts, floating-window state, and window metadata.
+Each handler checks the installed fragment's layout and uses the initialized
+PEF entry when the layout differs.

@@ -1396,8 +1396,15 @@ static int control_drag(const ROMlib_carbon_reference* ref, enum control_drag_op
         ROMlib_carbon_reference validator;
         bool saved_control = !native_control;
         if (native_control && ROMlib_carbon_probe_reference("ControlsLib", "IsValidControlHandle", &validator)) {
+            const ROMlib_carbon_export* entry =
+                ROMlib_carbon_find_library_export("ControlsLib", "IsValidControlHandle", 2);
             ROMlib_carbon_ppc_frame query = *call;
-            if (!ROMlib_carbon_invoke_frame(validator.function, &query))
+            const bool compatible = validator.code_size == 0xc580 && validator.toc && !validator.toc_offset &&
+                                    validator.toc_size == 0xfd8;
+            const int found = compatible && entry && entry->signature == ROMLIB_CARBON_PPC_FRAME
+                                  ? ((ROMlib_carbon_frame_entry)entry->function)(&query)
+                                  : ROMlib_carbon_invoke_frame(validator.function, &query);
+            if (!found)
                 return 0;
             saved_control = query.words[0] != 0;
         }
@@ -1409,8 +1416,13 @@ static int control_drag(const ROMlib_carbon_reference* ref, enum control_drag_op
                 [control_drag_query] = "IsControlDragTrackingEnabled",
             };
             ROMlib_carbon_reference saved;
-            if (ROMlib_carbon_probe_reference("ControlsLib", names[operation], &saved))
+            if (ROMlib_carbon_probe_reference("ControlsLib", names[operation], &saved)) {
+                const ROMlib_carbon_export* entry = ROMlib_carbon_find_library_export("ControlsLib", names[operation], 2);
+                if (saved.code_size == 0xc580 && saved.toc && !saved.toc_offset && saved.toc_size == 0xfd8 &&
+                    entry && entry->signature == ROMLIB_CARBON_PPC_FRAME)
+                    return ((ROMlib_carbon_frame_entry)entry->function)(call);
                 return ROMlib_carbon_invoke_frame(saved.function, call);
+            }
         }
     }
     if (operation >= window_drag_enable && operation != window_drag_query) {

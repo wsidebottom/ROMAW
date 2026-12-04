@@ -7394,14 +7394,29 @@ static int dispatch_property(const char* name, uint32_t offset, enum carbon_prop
         if (*saved_controls) {
             ROMlib_carbon_reference saved;
             if (ROMlib_carbon_probe_reference("ControlsLib", name, &saved)) {
+                const bool companion_layout = saved.code_size == 0xc580 && saved.toc && !saved.toc_offset &&
+                                              saved.toc_size == 0xfd8;
                 uint32_t valid = 0;
-                ROMlib_carbon_reference validator;
-                if (native_control && ROMlib_carbon_probe_reference("ControlsLib", "IsValidControlHandle", &validator)) {
-                    if (!ROMlib_carbon_invoke_callback(validator.function, call->words, 1, &valid))
+                if (native_control) {
+                    const ROMlib_carbon_export* validator =
+                        ROMlib_carbon_find_library_export("ControlsLib", "IsValidControlHandle", 2);
+                    ROMlib_carbon_reference original;
+                    if (companion_layout && validator) {
+                        ROMlib_carbon_ppc_frame validation = *call;
+                        if (!((ROMlib_carbon_frame_entry)validator->function)(&validation))
+                            return 0;
+                        valid = validation.words[0];
+                    }
+                    else if (ROMlib_carbon_probe_reference("ControlsLib", "IsValidControlHandle", &original) &&
+                             !ROMlib_carbon_invoke_callback(original.function, call->words, 1, &valid))
                         return 0;
                 }
-                if (!native_control || valid)
+                if (!native_control || valid) {
+                    const ROMlib_carbon_export* entry = ROMlib_carbon_find_library_export("ControlsLib", name, 2);
+                    if (companion_layout && entry && entry->signature == ROMLIB_CARBON_PPC_FRAME)
+                        return ((ROMlib_carbon_frame_entry)entry->function)(call);
                     return invoke_property_reference(&saved, operation, argument == 1, call);
+                }
             }
         }
     }

@@ -850,13 +850,11 @@ PRIVATE int ppc_external_symbol(ppc_context* ctx, const char* library, const cha
     int found;
     ppc_fragment* requester = ctx->requester;
     for (fragment = ctx->fragments; fragment; fragment = fragment->next)
-        if (!fragment->private_copy && !strcmp(library, fragment->name))
+        if (!fragment->private_copy && !fragment->owner->native && !strcmp(library, fragment->name))
             break;
     if (!fragment)
         return 0;
     fragment = fragment->owner;
-    if (fragment->native)
-        return 0;
     if (!ppc_reopen_fragment(ctx, fragment))
         return -1;
     if (!fragment->image) {
@@ -4168,6 +4166,9 @@ static int ppc_saved_control_hash(ROMlib_carbon_ppc_frame* call, const char* ope
         call->words[0] = 0x29a;
         return 1;
     }
+    const ROMlib_carbon_export* entry = ROMlib_carbon_find_library_export("ToolboxUtils", operation, 2);
+    if (entry && entry->signature == ROMLIB_CARBON_PPC_FRAME)
+        return ((ROMlib_carbon_frame_entry)entry->function)(call);
     ROMlib_carbon_reference reference;
     return ROMlib_carbon_load_reference("ToolboxUtils", operation, &reference) &&
            ROMlib_carbon_invoke_frame(reference.function, call);
@@ -4600,11 +4601,12 @@ PRIVATE int ppc_resolve(void* opaque, const char* library, const char* name, uns
                 if (found)
                     return found > 0;
             }
+            bool bind_native = true;
             /* TEC and its companion fragments share initialized registry and table state.
                The Data Browser constructor needs the initialized CDEF.
                Appearance uses saved color-resource paths and initialized manager state. */
             if (native->reference_library &&
-                ((native->flags & ROMLIB_CARBON_PRELOAD_REFERENCE) ||
+                ((native->flags & (ROMLIB_CARBON_PRELOAD_REFERENCE | ROMLIB_CARBON_REQUIRE_REFERENCE)) ||
                  !strcmp(native->reference_library, "TextEncodingConverter") ||
                  !strcmp(native->reference_library, "TextCommon") ||
                  !strcmp(native->reference_library, "UnicodeConverter") ||
@@ -4613,11 +4615,16 @@ PRIVATE int ppc_resolve(void* opaque, const char* library, const char* name, uns
                   (!strcmp(name, "SetThemeCursor") || !strcmp(name, "SetAnimatedThemeCursor") ||
                    !strcmp(name, "SetThemeCursorWithOptions"))))) {
                 uint32 original;
-                if (ppc_external_symbol(ctx, native->reference_library, name, symbol_class, &original) < 0)
+                const int found = ppc_external_symbol(ctx, native->reference_library, name, symbol_class, &original);
+                if (found < 0)
                     return 0;
+                if (native->flags & ROMLIB_CARBON_REQUIRE_REFERENCE)
+                    bind_native = found > 0;
             }
-            binding.function = native->function;
-            binding.magic = native->signature;
+            if (bind_native) {
+                binding.function = native->function;
+                binding.magic = native->signature;
+            }
         }
         else if ((!strcmp(library, "DragLib") || !strcmp(library, "CarbonLib")) && !strcmp(name, "WaitMouseMoved")) {
             int found = ppc_external_symbol(ctx, library, name, symbol_class, address);
@@ -7013,9 +7020,10 @@ PUBLIC int ROMlib_carbon_probe_reference(const char* library, const char* name, 
     if (!library || !name || !reference || cfm_architecture(ctx) != kPowerPCArch)
         return 0;
     for (fragment = ctx->fragments; fragment; fragment = fragment->next)
-        if (!fragment->private_copy && !strcmp(fragment->name, library))
+        if (!fragment->private_copy && !fragment->owner->native && fragment->owner->image &&
+            !strcmp(fragment->name, library))
             break;
-    if (!fragment || fragment->owner->native || !fragment->owner->image)
+    if (!fragment)
         return 0;
     fragment = fragment->owner;
     if (!ROMlib_pef_find_symbol(fragment->image, name, &address, &type) || type != 2 || (address & 3))

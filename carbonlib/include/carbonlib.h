@@ -41,6 +41,8 @@ extern "C" {
 #define ROMLIB_CARBON_PRELOAD_REFERENCE 8
 /* The adapter reproduces a return-only reference body. */
 #define ROMLIB_CARBON_REFERENCE_RETURN 16
+/* Bind only if the named real PEF export can be loaded. */
+#define ROMLIB_CARBON_REQUIRE_REFERENCE 32
 
 typedef struct ROMlib_carbon_export {
     const char* name;

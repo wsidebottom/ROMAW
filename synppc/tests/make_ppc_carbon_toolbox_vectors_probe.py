@@ -20355,10 +20355,17 @@ TOOLBOX_UTILS_CHECKS = (
     "ReplaceStackListFromFlatBuffer",
     "NewHashTable",
     "HashItemKeyCombination",
+    "GetHashedItem",
+    "RemoveHashedItem",
     "DisposeHashTable",
     "HLTBGetSystemProcess",
     "HLTBIsSystemProcess",
 )
+
+
+COMPANION_TOOLBOX_LIBRARIES = {
+    **dict.fromkeys(TOOLBOX_UTILS_CHECKS, "ToolboxUtils"),
+}
 
 
 def toolbox_utils_operations(probe):
@@ -20444,7 +20451,18 @@ def toolbox_utils_operations(probe):
         check("HashItemKeyCombination", [handle, x, probe.ptr(exchange)])
         read(exchange + 4)
         p.expect(0x10203040, "hash insertion copies the key into the caller-owned node")
+        check("GetHashedItem", [handle, x, probe.ptr(out)])
+        probe.arguments([probe.slot(out), probe.ptr(exchange)], 0)
+        p.emit(0x7C632050)
+        p.expect(0, "hash lookup returns the inserted node")
+        check("GetHashedItem", [handle, x, probe.ptr(out)], label="hash lookup reuses the cached entry")
+        check("RemoveHashedItem", [handle, x, probe.ptr(out)])
+        probe.arguments([probe.slot(out), probe.ptr(exchange)], 0)
+        p.emit(0x7C632050)
+        p.expect(0, "hash removal returns the same caller-owned node")
+        check("GetHashedItem", [handle, x, probe.ptr(out)], 0x29A, "removed node misses the cache and bucket")
         probe.call("DisposeHashTable", [handle], side)
+
 
 
 def make_probe(destination, original_only, math_only=False, atsui=False, text_only=False):
@@ -21160,8 +21178,10 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
             + fixed_oracles
             + string_oracles
             + navigation_oracles
-            + ([{"name": name, "original_library": "ToolboxUtils"} for name in TOOLBOX_UTILS_CHECKS]
-               if file_entries and not text_only else [])
+            + (
+                [{"name": name, "original_library": library} for name, library in COMPANION_TOOLBOX_LIBRARIES.items()]
+                if file_entries and not text_only else []
+            )
             + (
                 [
                     {"name": name}
@@ -21470,7 +21490,7 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
         probe.p.imports.append(("UnicodeUtilitiesLib.CL", "UCGetTextBreakLocatorBreakTypes", 2))
     if file_entries and not text_only:
         probe.p.imports[:] = [
-            ("ToolboxUtils" if name in TOOLBOX_UTILS_CHECKS else library, name, kind)
+            (COMPANION_TOOLBOX_LIBRARIES.get(name, library), name, kind)
             for library, name, kind in probe.p.imports
         ]
         probe.section("ToolboxUtils stacks and hash tables", lambda: toolbox_utils_operations(probe))
@@ -21743,7 +21763,7 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
         if math_only:
             document["math_reference"] = True
         else:
-            document["entry_libraries"] = {name: "ToolboxUtils" for name in TOOLBOX_UTILS_CHECKS}
+            document["entry_libraries"] = COMPANION_TOOLBOX_LIBRARIES
         coverage.write_text(json.dumps(document, indent=2) + "\n", newline="\n")
 
 
