@@ -139,6 +139,22 @@ def fpu_board():
                 words.extend((0x0CB9, bits >> 16, bits & 0xFFFF, 0, 0xA240 + field + offset))
                 fail_branches.append(len(words))
                 words.extend((0x6600, 0))
+    # A masked integer SNAN is still posted. The handler saves its frame
+    # after the hardware write of the unrounded mantissa bits.
+    struct.pack_into(">I", data, 54 * 4, 0x6200)
+    struct.pack_into(">HHQ", data, 0xB3C0, 0xFFFF, 0, 0x8123456789ABCDEF)
+    words.extend((0x45F9, 0, 0xA3C0, 0xF212, 0xD080))  # LEA; FMOVEM.X (A2),FP0
+    words.extend((0xF23C, 0x9000, 0, 0))  # Disable all user exception enables.
+    words.extend((0xF210, 0x6000))  # FMOVE.L FP0,(A0)
+    for address, bits in (
+        (0xA200, 0x81234567),  # Raw hardware result before FPSP repair.
+        (0xA298, 0xFFFF0000),
+        (0xA29C, 0xC1234567),
+        (0xA2A0, 0x89ABCDEF),
+    ):
+        words.extend((0x0CB9, bits >> 16, bits & 0xFFFF, 0, address))
+        fail_branches.append(len(words))
+        words.extend((0x6600, 0))
     words.extend((0x4E72, 0x2700))
     failure = len(words)
     words.extend((0x4E72, 0x2700))
