@@ -3788,6 +3788,8 @@ PRIVATE const ppc_native_import native_imports[] = {
     {"HUnlock", HUnlock, M1(0, 5)},
     {"HNoPurge", HNoPurge, M1(0, 5)},
     {"HPurge", HPurge, M1(0, 5)},
+    {"HSetRBit", HSetRBit, M1(0, 5)},
+    {"HClrRBit", HClrRBit, M1(0, 5)},
     {"HGetState", HGetState, M1(1, 5)},
     {"HSetState", HSetState, M2(0, 5, 1)},
     {"RecoverHandle", ppc_recover_handle, M1(5, 5)},
@@ -4407,6 +4409,21 @@ PRIVATE int ppc_resolve(void* opaque, const char* library, const char* name, uns
             carbon_classic_reference = found;
         }
     }
+    if (!strcmp(library, "PrivateInterfaceLib") && cfm_architecture(ctx) == kPowerPCArch) {
+        /* System 9's font resource wrappers dispatch to these Resources entries. */
+        const char* resource_entry = NULL;
+        if (!strcmp(name, "ResolveIDConflicts"))
+            resource_entry = "__ResolveIDConflict";
+        else if (!strcmp(name, "OpenResFileUnderSystemMap"))
+            resource_entry = "__OpenResFileUnderSystemMap";
+        else if (!strcmp(name, "CloseResFileUnderSystemMap"))
+            resource_entry = "__CloseResFileUnderSystemMap";
+        if (resource_entry) {
+            const int found = ppc_external_symbol(ctx, "Resources", resource_entry, symbol_class, address);
+            if (found)
+                return found > 0;
+        }
+    }
     if (!strcmp(library, "PrivateInterfaceLib") && !strcmp(name, "AutoPositionWindow") &&
         cfm_architecture(ctx) == kPowerPCArch) {
         binding.function = ppc_auto_position_window;
@@ -4636,7 +4653,10 @@ PRIVATE int ppc_resolve(void* opaque, const char* library, const char* name, uns
                 "MaxBlock",
                 "NewGestaltValue",
                 "ReadPartialResource",
+                "NewEmptyHandle",
                 "ReallocateHandle",
+                "RelString",
+                "ReserveMem",
                 "ReplaceGestaltValue",
                 "SetGestaltValue",
                 "SetOutlinePreferred",
