@@ -358,7 +358,8 @@ static void frame_extended(unsigned offset, floatx80 value)
 static void operand_frame(FPUContext* context, unsigned extension, floatx80 source)
 {
     floatx80 target = context->restoring ? context->restored_target : get_fp((extension >> 7) & 7);
-    fpu_e1_frame(&cpu_state.fpu, extension, source, context->source_tag, target,
+    cpu_state.fpu.frame_size = 52;
+    fpu_e1_frame(cpu_state.fpu.frame, sizeof cpu_state.fpu.frame, extension, source, context->source_tag, target,
                  context->restoring && context->restored_target_exponent < 0);
     if (context->packed)
         frame_value(36, 4, context->packed_high);

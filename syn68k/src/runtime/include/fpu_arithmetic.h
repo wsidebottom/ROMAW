@@ -100,19 +100,18 @@ static inline void fpu_frame_extended(uint8* frame, unsigned offset, floatx80 va
 }
 
 /* MC68040 revision $41 short operand frame, section 9.8, figure 9-10. */
-static inline void fpu_e1_frame(Syn68kFPUState* fpu, unsigned command, floatx80 source, unsigned source_tag,
+static inline void fpu_e1_frame(uint8* frame, unsigned capacity, unsigned command, floatx80 source, unsigned source_tag,
                                 floatx80 target, int target_wrapped)
 {
-    for (unsigned i = 0; i < sizeof fpu->frame; ++i)
-        fpu->frame[i] = 0;
-    fpu->frame_size = 52;
-    fpu_frame_value(fpu->frame, 0, 4, 0x41300000);
-    fpu->frame[12] = source_tag ? source_tag : fpu_operand_tag(source);
-    fpu_frame_value(fpu->frame, 16, 2, command);
-    fpu->frame[20] = target_wrapped ? 0x10 : fpu_operand_tag(target);
-    fpu->frame[24] = 4;
-    fpu_frame_extended(fpu->frame, 28, target);
-    fpu_frame_extended(fpu->frame, 40, source);
+    for (unsigned i = 0; i < capacity; ++i)
+        frame[i] = 0;
+    fpu_frame_value(frame, 0, 4, 0x41300000);
+    frame[12] = source_tag ? source_tag : fpu_operand_tag(source);
+    fpu_frame_value(frame, 16, 2, command);
+    frame[20] = target_wrapped ? 0x10 : fpu_operand_tag(target);
+    frame[24] = 4;
+    fpu_frame_extended(frame, 28, target);
+    fpu_frame_extended(frame, 40, source);
 }
 
 /* FCMP compares non-NaN operands. For equal zeroes or infinities, its

@@ -231,7 +231,8 @@ static void restore_writeback(Syn68kNative040Restore* packet)
         floatx80 target = restore_operand(image + size - 24);
         if ((command & 127) == 4)
             command |= 1; // The E1 frame records the internal square-root command.
-        fpu_e1_frame(fpu, command, source, image[size - 40] & 0xf0, target,
+        fpu->frame_size = 52;
+        fpu_e1_frame(fpu->frame, sizeof fpu->frame, command, source, image[size - 40] & 0xf0, target,
                      operand_frame_exponent(target, image[size - 32]) < 0);
         fpu->pending_vector = replay_vector;
         fpu->null_state = 0;
