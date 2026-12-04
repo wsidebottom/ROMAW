@@ -367,6 +367,22 @@ class ValuesProbe:
                 for index in range(145):
                     self.mutate("CFArrayRemoveValueAtIndex", [array, 0])
             self.release(array)
+        # CarbonLib 1.4 leaves the deque tag set in this fresh bulk-insertion
+        # path. Check the native result directly before and after demotion.
+        bulk = self.factory("CFArrayCreateMutable", [0, 0, 0])
+        offset = (len(self.p.data) + 3) & ~3
+        self.p.data.extend(bytes(offset - len(self.p.data)) + struct.pack(">260I", *range(260)))
+        self.call("CFArrayReplaceValues", [bulk, 0, 0, self.ptr(offset), 260])
+        self.call("CFArrayGetFirstIndexOfValue", [bulk, 0, 1, 0])
+        self.p.expect(0, "fresh tree array preserves its first value")
+        self.call("CFArrayGetFirstIndexOfValue", [bulk, 259, 1, 259])
+        self.p.expect(259, "fresh tree array preserves its last value")
+        self.call("CFArrayReplaceValues", [bulk, 0, 140, 0, 0])
+        self.call("CFArrayGetFirstIndexOfValue", [bulk, 0, 1, 140])
+        self.p.expect(0, "array demotion preserves its first retained value")
+        self.call("CFArrayGetFirstIndexOfValue", [bulk, 119, 1, 259])
+        self.p.expect(119, "array demotion preserves its last retained value")
+        self.release(bulk)
         self.call("CFSetCreate", [0, vector, 5, 0])
         self.p.nonzero("original shared set")
         self.p.emit(0x907E1E80)

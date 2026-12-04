@@ -29,6 +29,7 @@ int cfp_reference(const char* name, uint32 offset, const uint32* arguments, unsi
 int ROMlib_carbon_cf_try_inline_reference(const ROMlib_carbon_reference* reference, int retain, uint32 address);
 int ROMlib_carbon_cf_try_system_allocation(const ROMlib_carbon_reference* reference, const uint32* args,
                                            unsigned count, uint32* result);
+int ROMlib_carbon_cf_try_get_allocator(const ROMlib_carbon_reference* reference, uint32 address, uint32* result);
 int cfp_call(const char* name, const uint32* arguments, unsigned count, uint32* result);
 int cfp_private(const ROMlib_carbon_reference* reference, uint32 offset, const uint32* arguments, unsigned count,
                 uint32* result);
@@ -36,6 +37,11 @@ int cfp_native_frame(ROMlib_carbon_frame_entry entry, const uint32_t* args, unsi
 int cfp_import(const ROMlib_carbon_reference* ref, uint32 offset, const char* library,
                const char* name, const uint32* arguments, unsigned count, uint32* result);
 int cfp_encode_pascal(const ROMlib_carbon_reference* ref, uint32_t string, Byte text[256], uint32_t* encoding);
+uint32 ROMlib_cfc_storage_create(const ROMlib_carbon_reference* reference, uint32 allocator, uint32 size);
+int ROMlib_cfc_storage_insert(const ROMlib_carbon_reference* reference, uint32 object, uint32 location,
+                              uint32 length);
+int ROMlib_cfc_storage_delete(const ROMlib_carbon_reference* reference, uint32 object, uint32 location,
+                              uint32 length);
 uint32 ROMlib_cfc_storage_index(const ROMlib_carbon_reference* reference, uint32 object, uint32 index,
                                 uint32 output, uint32* native_range);
 int ROMlib_cfc_storage_transfer(const ROMlib_carbon_reference* reference, uint32 object, uint32 location,

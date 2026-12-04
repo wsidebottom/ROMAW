@@ -168,6 +168,51 @@ static int cf_system_dispose(const ROMlib_carbon_reference* reference, uint32 ba
     return 1;
 }
 
+static int cf_system_reallocate_checked(const ROMlib_carbon_reference* reference, void* pointer, LONGINT size,
+                                        void** allocation)
+{
+    *allocation = NULL;
+    if (size <= 0 || size > INT32_MAX - 4)
+        return 1;
+    uint32 base, tag, extent;
+    if (!cf_system_block(pointer, &base, &tag))
+        return 0;
+    if (tag == cf_heap_ptr_tag) {
+        if (!cf_heap_call(reference, cf_heap_get_ptr_size, &base, 1, &extent))
+            return 0;
+    }
+    else if (tag == cf_heap_handle_tag) {
+        uint32 handle;
+        if (!cf_heap_call(reference, cf_heap_recover_handle, &base, 1, &handle) || !handle ||
+            !cf_heap_call(reference, cf_heap_get_handle_size, &handle, 1, &extent))
+            return 0;
+    }
+    else
+        return 1;
+    if ((int32)extent < 4)
+        return 1;
+
+    if (!cf_system_allocate_checked(reference, size, allocation))
+        return 0;
+    if (*allocation) {
+        const size_t copy = MIN((uint32)size, extent - 4);
+        const void* source = copy ? ROMlib_carbon_guest_memory(base + 4, copy, 0) : NULL;
+        if (copy && !source)
+            return 0;
+        if (copy)
+            memmove(*allocation, source, copy);
+    }
+    /* The 1.4 system callback consumes the original block even when the
+       destination could not be allocated. */
+    return cf_system_dispose(reference, base, tag);
+}
+
+static void* cf_system_reallocate(const ROMlib_carbon_reference* reference, void* pointer, LONGINT size)
+{
+    void* allocation;
+    return cf_system_reallocate_checked(reference, pointer, size, &allocation) ? allocation : NULL;
+}
+
 /* Report an unhandled allocator separately from a failure after dispatch.
    In particular, a null result from a system allocation must not retry. */
 int ROMlib_carbon_cf_try_system_allocation(const ROMlib_carbon_reference* reference, const uint32* args,
@@ -175,13 +220,16 @@ int ROMlib_carbon_cf_try_system_allocation(const ROMlib_carbon_reference* refere
 {
     const int allocate = count == 3 && cf_reference_is_14(reference, 0x1752c);
     const int deallocate = count == 2 && !result && cf_reference_is_14(reference, 0x17694);
-    if ((!allocate && !deallocate) || !args[0])
+    const int reallocate = count == 4 && cf_reference_is_14(reference, 0x175a0) && args[1] && (LONGINT)args[2] > 0;
+    if ((!allocate && !deallocate && !reallocate) || !args[0])
         return 0;
 
     const void* allocator = ROMlib_carbon_try_guest_memory(args[0], 48, 0);
     ROMlib_carbon_reference system;
-    if (!allocator || !cf_system_callback(allocator, cf_word(allocator, allocate ? 32 : 40),
-                                          allocate ? 0x125c : 0x126c, allocate ? 0x16ee4 : 0x16fcc, &system))
+    const unsigned field = allocate ? 32 : reallocate ? 36 : 40;
+    const unsigned descriptor = allocate ? 0x125c : reallocate ? 0x1264 : 0x126c;
+    const uint32 worker = allocate ? 0x16ee4 : reallocate ? 0x17048 : 0x16fcc;
+    if (!allocator || !cf_system_callback(allocator, cf_word(allocator, field), descriptor, worker, &system))
         return 0;
     if (allocate) {
         void* pointer;
@@ -191,46 +239,23 @@ int ROMlib_carbon_cf_try_system_allocation(const ROMlib_carbon_reference* refere
             *result = US_TO_SYN68K_CHECK0(pointer);
         return 1;
     }
+    if (reallocate) {
+        void* allocation;
+        void* pointer = ROMlib_carbon_try_guest_memory(args[1], 1, 0);
+        if (!pointer)
+            return 0;
+        if (!cf_system_reallocate_checked(&system, pointer, (LONGINT)args[2], &allocation))
+            return -1;
+        if (result)
+            *result = US_TO_SYN68K_CHECK0(allocation);
+        return 1;
+    }
     if (!args[1])
         return 1;
     const void* header = args[1] >= 4 ? ROMlib_carbon_try_guest_memory(args[1] - 4, 4, 0) : NULL;
     if (!header)
         return 0;
     return cf_system_dispose(&system, args[1] - 4, cf_word(header, 0)) ? 1 : -1;
-}
-
-static void* cf_system_reallocate(const ROMlib_carbon_reference* reference, void* pointer, LONGINT size)
-{
-    uint32 base, tag, extent;
-    if (size <= 0 || size > INT32_MAX - 4 || !cf_system_block(pointer, &base, &tag))
-        return NULL;
-    if (tag == cf_heap_ptr_tag) {
-        if (!cf_heap_call(reference, cf_heap_get_ptr_size, &base, 1, &extent))
-            return NULL;
-    }
-    else if (tag == cf_heap_handle_tag) {
-        uint32 handle;
-        if (!cf_heap_call(reference, cf_heap_recover_handle, &base, 1, &handle) || !handle ||
-            !cf_heap_call(reference, cf_heap_get_handle_size, &handle, 1, &extent))
-            return NULL;
-    }
-    else
-        return NULL;
-    if ((int32)extent < 4)
-        return NULL;
-
-    void* moved = cf_system_allocate(reference, size);
-    if (moved) {
-        const size_t copy = MIN((uint32)size, extent - 4);
-        const void* source = copy ? ROMlib_carbon_guest_memory(base + 4, copy, 0) : NULL;
-        if (copy && !source)
-            return NULL;
-        if (copy)
-            memmove(moved, source, copy);
-    }
-    /* The 1.4 system callback consumes the original block even when the
-       destination could not be allocated. */
-    return cf_system_dispose(reference, base, tag) ? moved : NULL;
 }
 
 static int cf_system_worker_reference(ROMlib_carbon_reference* reference)
@@ -584,6 +609,18 @@ static void* cf_object_allocator(const void* object, const void* toc)
     if (info & 0x80)
         return (void*)cf_pointer(toc, 0x3164);
     return (void*)cf_pointer((const Byte*)object - 4, 0);
+}
+
+int ROMlib_carbon_cf_try_get_allocator(const ROMlib_carbon_reference* reference, uint32 address, uint32* result)
+{
+    if (address < 4 || !cf_reference_is_14(reference, 0x53844))
+        return 0;
+    const Byte* header = ROMlib_carbon_try_guest_memory(address - 4, 16, 0);
+    if (!header)
+        return 0;
+    void* allocator = cf_object_allocator(header + 4, reference->toc);
+    *result = US_TO_SYN68K_CHECK0(allocator);
+    return 1;
 }
 
 void* ROMlib_carbon_cf_get_allocator(const void* object)

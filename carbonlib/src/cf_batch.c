@@ -54,6 +54,8 @@ static int cfp_try_scalar_query(const ROMlib_carbon_reference* reference, uint32
     case 0x53394: /* CFGetTypeID */
         field = 4;
         break;
+    case 0x53844: /* CFGetAllocator */
+        return ROMlib_carbon_cf_try_get_allocator(reference, object, result);
     default:
         return 0;
     }

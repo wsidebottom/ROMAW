@@ -117,18 +117,23 @@ uint32 ROMlib_cfc_storage_index(const ROMlib_carbon_reference* reference, uint32
     return result;
 }
 
-uint32 ROMlib_cfc_CFStorageCreate(uint32 allocator, uint32 size)
+uint32 ROMlib_cfc_storage_create(const ROMlib_carbon_reference* reference, uint32 allocator, uint32 size)
 {
-    ROMlib_carbon_reference reference;
-    uint32 arguments[] = {allocator, size}, result = 0;
-    if (!cfp_reference("CFStorageCreate", 0x4acb0, arguments, 2, &reference, &result))
-        return result;
-    result = cfc_allocate_instance(&reference, allocator, cfp_toc(&reference, 0x9ec), 36);
+    uint32 result = cfc_allocate_instance(reference, allocator, cfp_toc(reference, 0x9ec), 36);
     if (!result)
         return 0;
     if (!cfp_write(result + 8, size) || !storage_invalidate(result) || !cfp_clear(result + 24, 20) ||
         !cfc_byte(result + 28, 1))
         return 0;
+    return result;
+}
+
+uint32 ROMlib_cfc_CFStorageCreate(uint32 allocator, uint32 size)
+{
+    ROMlib_carbon_reference reference;
+    uint32 arguments[] = {allocator, size}, result = 0;
+    if (cfp_reference("CFStorageCreate", 0x4acb0, arguments, 2, &reference, &result))
+        return ROMlib_cfc_storage_create(&reference, allocator, size);
     return result;
 }
 
@@ -162,71 +167,106 @@ uint32 ROMlib_cfc_CFStorageGetValueAtIndex(uint32 object, uint32 index, uint32 r
     return result;
 }
 
-void ROMlib_cfc_CFStorageInsertValues(uint32 object, uint32 location, uint32 length)
+int ROMlib_cfc_storage_insert(const ROMlib_carbon_reference* reference, uint32 object, uint32 location,
+                              uint32 length)
 {
-    ROMlib_carbon_reference reference;
-    uint32 arguments[] = {object, location, length}, ignored = 0, size, position, remaining;
-    if (!cfp_reference("CFStorageInsertValues", 0x4ae28, arguments, 3, &reference, &ignored) ||
-        !storage_size(object, &size) || !cfc_product(location, size, &position) ||
+    uint32 size, position, remaining;
+    if (!storage_size(object, &size) || !cfc_product(location, size, &position) ||
         !cfc_product(length, size, &remaining))
-        return;
+        return 0;
     while (remaining) {
         uint32 chunk = remaining;
         if (chunk > 65536)
             chunk = (65536 / size) * size;
-        if (!chunk) {
-            cfp_failure("Native Carbon CFStorage insertion value exceeds node extent");
-            return;
-        }
+        if (!chunk)
+            return cfp_failure("Native Carbon CFStorage insertion value exceeds node extent");
         uint32 insert[] = {object, object + 24, position, chunk}, node = 0;
-        if (!cfp_private(&reference, 0x4a484, insert, 4, &node))
-            return;
+        if (!cfp_private(reference, 0x4a484, insert, 4, &node))
+            return 0;
         if (node) {
-            uint32 allocate[] = {object, 0, 0}, root = 0;
-            if (!cfp_private(&reference, 0x49c24, allocate, 3, &root) || !root || !cfp_move(root, object + 24, 20) ||
+            uint32 allocator, root;
+            if (!cfp_call("CFGetAllocator", &object, 1, &allocator))
+                return 0;
+            const uint32 allocate[] = {allocator, 20, 0};
+            if (!cfp_call("CFAllocatorAllocate", allocate, NELEM(allocate), &root) || !root)
+                return cfp_failure("Native Carbon CFStorage root allocation failed");
+            uint32 first_span, second_span;
+            if (!cfp_move(root, object + 24, 20) || !cfp_get(root, &first_span) || !cfp_get(node, &second_span) ||
                 !cfc_byte(object + 28, 0) || !cfp_write(object + 32, root) || !cfp_write(object + 36, node) ||
-                !cfp_write(object + 40, 0) || !cfp_write(object + 24, cfp_read(root) + cfp_read(node)))
-                return;
+                !cfp_write(object + 40, 0) || !cfp_write(object + 24, first_span + second_span))
+                return 0;
         }
         remaining -= chunk;
         position += chunk;
     }
-    storage_invalidate(object);
+    return storage_invalidate(object);
+}
+
+void ROMlib_cfc_CFStorageInsertValues(uint32 object, uint32 location, uint32 length)
+{
+    ROMlib_carbon_reference reference;
+    uint32 arguments[] = {object, location, length}, ignored = 0;
+    if (cfp_reference("CFStorageInsertValues", 0x4ae28, arguments, 3, &reference, &ignored))
+        ROMlib_cfc_storage_insert(&reference, object, location, length);
+}
+
+static int storage_child_count(uint32 node, uint32* children, int* is_leaf)
+{
+    const Byte* leaf = ROMlib_carbon_guest_memory(node + 4, 1, 0);
+    if (!leaf)
+        return 0;
+    *is_leaf = *leaf != 0;
+    *children = 0;
+    if (*is_leaf)
+        return 1;
+    for (unsigned index = 3; index; --index) {
+        uint32 child;
+        if (!cfp_get(node + index * 4 + 4, &child))
+            return 0;
+        if (child) {
+            *children = index;
+            break;
+        }
+    }
+    return 1;
+}
+
+int ROMlib_cfc_storage_delete(const ROMlib_carbon_reference* reference, uint32 object, uint32 location,
+                              uint32 length)
+{
+    uint32 size, position, bytes;
+    if (!storage_size(object, &size) || !cfc_product(location, size, &position) ||
+        !cfc_product(length, size, &bytes))
+        return 0;
+    const uint32 root = object + 24;
+    const uint32 remove[] = {object, root, position, bytes, 1};
+    if (!cfp_private(reference, 0x49e20, remove, NELEM(remove), NULL))
+        return 0;
+    uint32 children;
+    int leaf;
+    if (!storage_child_count(root, &children, &leaf))
+        return 0;
+    while (children == 1) {
+        uint32 node, owner;
+        if (!cfp_get(root + 8, &node) || !node || node == root || !cfp_move(root, node, 20) ||
+            !cfp_call("CFGetAllocator", &object, 1, &owner))
+            return 0;
+        const uint32 cleanup[] = {owner, node};
+        if (!cfp_call("CFAllocatorDeallocate", cleanup, NELEM(cleanup), NULL) ||
+            !storage_child_count(root, &children, &leaf))
+            return 0;
+    }
+    if (!children && !leaf && (!cfc_byte(root + 4, 1) || !cfp_write(root + 8, 0) || !cfp_write(root + 12, 0)))
+        return 0;
+    return storage_invalidate(object);
 }
 
 void ROMlib_cfc_CFStorageDeleteValues(uint32 object, uint32 location, uint32 length)
 {
     ROMlib_carbon_reference reference;
-    uint32 arguments[] = {object, location, length}, ignored = 0, size, position, bytes;
-    if (!cfp_reference("CFStorageDeleteValues", 0x4af34, arguments, 3, &reference, &ignored) ||
-        !storage_size(object, &size) || !cfc_product(location, size, &position) || !cfc_product(length, size, &bytes))
-        return;
-    uint32 remove[] = {object, object + 24, position, bytes, 1};
-    if (!cfp_private(&reference, 0x49e20, remove, 5, NULL))
-        return;
-    uint32 root = object + 24;
-    for (;;) {
-        uint32 children = 0;
-        if (!cfp_private(&reference, 0x49dc0, &root, 1, &children))
-            return;
-        if (children != 1)
-            break;
-        uint32 node;
-        if (!cfp_get(object + 32, &node) || !cfp_move(root, node, 20))
-            return;
-        uint32 owner = cfc_public("CFGetAllocator", &object, 1), cleanup[] = {owner, node};
-        if (!cfp_call("CFAllocatorDeallocate", cleanup, 2, NULL))
-            return;
-    }
-    uint32 children = 0;
-    if (!cfp_private(&reference, 0x49dc0, &root, 1, &children))
-        return;
-    const Byte* leaf = ROMlib_carbon_guest_memory(object + 28, 1, 0);
-    if (!leaf)
-        return;
-    if (!children && !*leaf && (!cfc_byte(object + 28, 1) || !cfp_write(object + 32, 0) || !cfp_write(object + 36, 0)))
-        return;
-    storage_invalidate(object);
+    uint32 arguments[] = {object, location, length}, ignored = 0;
+    if (cfp_reference("CFStorageDeleteValues", 0x4af34, arguments, 3, &reference, &ignored))
+        ROMlib_cfc_storage_delete(&reference, object, location, length);
 }
 
 int ROMlib_cfc_storage_transfer(const ROMlib_carbon_reference* reference, uint32 object, uint32 location, uint32 length,
