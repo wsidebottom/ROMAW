@@ -155,6 +155,21 @@ def fpu_board():
         words.extend((0x0CB9, bits >> 16, bits & 0xFFFF, 0, address))
         fail_branches.append(len(words))
         words.extend((0x6600, 0))
+    # Enable floating-format SNAN and observe the pre-instruction frame.
+    struct.pack_into(">6H", data, 0x6220, 0x222F, 2, 0x342F, 6, 0xF311, 0x4E73)
+    words.extend((0x23FC, 0, 0x6220, 0, 54 * 4))  # Install the observing handler.
+    words.extend((0xF23C, 0x9000, 0, 0x4000))
+    for command in (0x6400, 0x6800, 0x7400):  # FMOVE.S, FMOVE.X, FMOVE.D
+        words.extend((0xF210, command))
+        words.extend((0x0CB9, 0x8123, 0x4567, 0, 0xA200))
+        fail_branches.append(len(words))
+        words.extend((0x6600, 0))
+        pending_pc = 0x8014 + 2 * len(words)
+        words.extend((0xF280, 0, 0x0C81, 0, pending_pc))  # FNOP; CMP.L saved PC,D1.
+        fail_branches.append(len(words))
+        words.extend((0x6600, 0, 0x0C42, 0x00D8))  # Compare saved format/vector in D2.
+        fail_branches.append(len(words))
+        words.extend((0x6600, 0))
     words.extend((0x4E72, 0x2700))
     failure = len(words)
     words.extend((0x4E72, 0x2700))
