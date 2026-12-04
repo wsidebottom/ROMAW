@@ -18,6 +18,17 @@
 #include "mapped-cache040-test.c"
 #undef main
 
+static unsigned checked_translations;
+
+Syn68kMMU040Result __real_syn68k_mmu040_translate(Syn68kMMU040*, const Syn68kMMU040Bus*, uint32_t, unsigned, int);
+
+Syn68kMMU040Result __wrap_syn68k_mmu040_translate(Syn68kMMU040* state, const Syn68kMMU040Bus* bus, uint32_t logical,
+                                                  unsigned fc, int writing)
+{
+    ++checked_translations;
+    return __real_syn68k_mmu040_translate(state, bus, logical, fc, writing);
+}
+
 static unsigned callbacks, fail_at;
 static unsigned irq_read_address = ~0u;
 static unsigned char saved_ram[sizeof ram];
@@ -325,6 +336,102 @@ static void aligned_master_interrupt(unsigned mode)
     assert(run.reason == SYN68K_MAPPED_BUDGET && run.completed == 1 && cpu.pc == resume);
     assert(EM_A7 == master + 8 && cpu_state.isp == interrupt + 8 && COMPUTE_SR_FROM_CPU_STATE() == sr);
     ++cases;
+}
+
+/* Both IRQ frames cross page boundaries. A failure on MSP must leave ISP
+   untouched; a failure on ISP must retain the entire master frame. */
+static void paged_master_interrupt(unsigned mode)
+{
+    enum { NO_FAULT, NONRESIDENT, WRITE_PROTECTED, BUS_ERROR };
+
+    const unsigned vector = 27, level = 3, handler = 0x8100, saved_sr = 0x3211;
+    for (unsigned page8k = 0; page8k < 2; ++page8k)
+        for (unsigned failure = NO_FAULT; failure <= BUS_ERROR; ++failure)
+            for (unsigned failed_beat = 0; failed_beat < (failure ? 4u : 1u); ++failed_beat) {
+                const unsigned shift = page8k ? 13 : 12, page_size = 1u << shift;
+                const unsigned master = 0x40000 - 4, interrupt = 0x80000 - 4;
+                const unsigned logical[] = {master, master + 4, interrupt, interrupt + 4};
+                const unsigned physical[] = {0x10000 - 4, 0x14000, 0x18000 - 4, 0x1c000};
+                const unsigned frame[] = {saved_sr << 16, 0x80000000 | vector * 4, saved_sr << 16,
+                                          0x80001000 | vector * 4};
+                Syn68kMappedCPU cpu = odd_stack_setup(mode, saved_sr & ~31u, master + 8);
+                cpu_state.isp = interrupt + 8;
+                cpu_state.ccc = cpu_state.ccx = 1;
+                cpu_state.interrupt_pending[level] = 1;
+                mmu.dtt[0] = mmu.itt[0] = 0;
+                mmu.srp = 0x1000;
+                mmu.tc = 0x8000 | (page8k ? 0x4000 : 0);
+                memory.tables = (Syn68kMMU040Bus){ram, read_table, update_table};
+                put(0x1000, 4, 0x2002);
+                put(0x2000, 4, 0x3002);
+                put(0x2004, 4, 0x4002);
+                put(0x2008, 4, 0x5002);
+                put(0x3000, 4, 0x6001);
+                put(0x3000 + 4 * (0x8000 >> shift), 4, 0x8001);
+                put(0x6000 + vector * 4, 4, handler);
+                put(handler, 2, 0x4e73);
+                unsigned pte[4];
+                for (unsigned beat = 0; beat < 4; ++beat) {
+                    unsigned table = 0x3000 + ((logical[beat] >> 18) << 12);
+                    pte[beat] = table + 4 * ((logical[beat] & 0x3ffff) >> shift);
+                    unsigned descriptor = (physical[beat] & ~(page_size - 1)) | 1;
+                    if (beat == failed_beat && (failure == NONRESIDENT || failure == WRITE_PROTECTED))
+                        descriptor = failure == NONRESIDENT ? 0 : descriptor | 4;
+                    put(pte[beat], 4, descriptor);
+                    put(physical[beat], 4, 0xa5a5a5a5);
+                }
+                fail_at = failure == BUS_ERROR ? physical[failed_beat] : ~0u;
+
+                Syn68kMappedRun run;
+                assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+                assert(run.reason == SYN68K_MAPPED_INTERRUPT && run.interrupt_level == level && !run.completed);
+                Syn68kIntegerStep record = {.vector = vector, .exception_pc = cpu.pc};
+                Syn68kMappedDelivery delivery;
+                checked_translations = 0;
+                assert(syn68k_mapped_exception_enter(&cpu, &record, level, &delivery));
+                unsigned expected_translations = failure ? failed_beat + 1 : 5;
+                if (checked_translations != (mode ? 0u : expected_translations)) {
+                    fprintf(stderr, "IRQ frame translation dispatch mode=%u failure=%u beat=%u: %u checked calls\n",
+                            mode, failure, failed_beat, checked_translations);
+                    abort();
+                }
+                unsigned written = failure ? failed_beat : 4;
+                for (unsigned beat = 0; beat < 4; ++beat) {
+                    assert(get(physical[beat], 4) == (beat < written ? frame[beat] : 0xa5a5a5a5));
+                    unsigned bits = beat < written || (beat == failed_beat && failure == BUS_ERROR) ? 0x19 : 1;
+                    if (beat == failed_beat && (failure == NONRESIDENT || failure == WRITE_PROTECTED))
+                        bits = failure == NONRESIDENT ? 0 : 0x0d;
+                    assert((get(pte[beat], 4) & 31) == bits);
+                }
+
+                if (failure) {
+                    assert(delivery.reason == SYN68K_DELIVERY_DOUBLE_FAULT && delivery.stacking);
+                    assert(cpu.halted == SYN68K_HALT_DOUBLE_FAULT && cpu.pc == 0x8000);
+                    assert(cpu_state.interrupt_pending[level] && !(get(0x3000, 4) & 8));
+                    assert(delivery.access.request == logical[failed_beat] &&
+                           delivery.access.logical == logical[failed_beat] && delivery.access.fc == 5 &&
+                           delivery.access.size == 4 && !delivery.access.completed && delivery.access.writing);
+                    assert(delivery.access.bus_error == (failure == BUS_ERROR));
+                    assert(delivery.access.translation.fault == (failure == NONRESIDENT       ? MMU040_INVALID
+                                                                 : failure == WRITE_PROTECTED ? MMU040_WRITE_PROTECTED
+                                                                                              : MMU040_OK));
+                    assert(EM_A7 == (failed_beat < 2 ? master : interrupt));
+                    assert(cpu_state.isp == interrupt + 8);
+                    assert((cpu_state.sr & 0x3700) == (failed_beat < 2 ? 0x3300u : 0x2300u));
+                    if (failed_beat >= 2)
+                        assert(cpu_state.msp == master);
+                    frozen(&cpu);
+                }
+                else {
+                    assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == handler && EM_A7 == interrupt);
+                    assert(cpu_state.msp == master && !cpu_state.interrupt_pending[level]);
+                    assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+                    assert(run.reason == SYN68K_MAPPED_BUDGET && run.completed == 1 && cpu.pc == 0x8000);
+                    assert(EM_A7 == master + 8 && cpu_state.isp == interrupt + 8);
+                    assert(COMPUTE_SR_FROM_CPU_STATE() == saved_sr);
+                }
+                ++cases;
+            }
 }
 
 static void aligned_rte_header_faults(unsigned mode)
@@ -1063,6 +1170,7 @@ int main(int argc, char** argv)
         double_faults(mode);
         aligned_exception_stacks(mode);
         aligned_master_interrupt(mode);
+        paged_master_interrupt(mode);
         aligned_rte_header_faults(mode);
         odd_exception_stacks(mode);
         exception_stack_translation(mode, 0);

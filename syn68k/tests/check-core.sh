@@ -653,7 +653,7 @@ EOF
       "$fixture/cache-store-test.exe" "$(wslpath -m "$fixture/cache-store")"
       "$cc" -std=gnu17 -g -O0 -Isyn68k/obj/src/include -Isyn68k/src/include \
         -Isyn68k/src/runtime/include syn68k/tests/mapped-halt-test.c syn68k/obj/src/runtime/libsyn68k.a \
-        -o "$fixture/halt-test.exe"
+        -Wl,--wrap=syn68k_mmu040_translate -o "$fixture/halt-test.exe"
       "$fixture/halt-test.exe" "$(wslpath -m "$fixture/halt")"
       "$fixture/halt-test.exe" "$(wslpath -m "$fixture/halt")"
       "$cc" -std=gnu17 -g -O0 -Isyn68k/obj/src/include -Isyn68k/src/include \
@@ -1212,7 +1212,7 @@ EOF
       "${CC:-${WINDOWS_TARGET:-x86_64-w64-mingw32}-gcc}" -std=gnu17 -g -O0 \
         -Isyn68k/obj/src/include -Isyn68k/src/include -Isyn68k/src/runtime/include \
         syn68k/tests/mapped-halt-test.c syn68k/obj/src/runtime/libsyn68k.a \
-        -o "$output/halt-test.exe"
+        -Wl,--wrap=syn68k_mmu040_translate -o "$output/halt-test.exe"
       "$output/halt-test.exe"
       "${CC:-${WINDOWS_TARGET:-x86_64-w64-mingw32}-gcc}" -std=gnu17 -g -O0 \
         -Isyn68k/obj/src/include -Isyn68k/src/include -Isyn68k/src/runtime/include \

@@ -1196,6 +1196,11 @@ static Syn68kMMU040Access exception_access(Syn68kMappedCPU* cpu, uint32 address,
                                            uint32* value)
 {
     Syn68kMMU040Memory memory = *cpu->memory;
+#ifdef GENERATE_X64_CODE
+    Syn68kMMU040Native native;
+    if (cpu->native && !memory.native)
+        (void)syn68k_native040_memory(&memory, &native, (Syn68kNative040RAM){0});
+#endif
     Syn68kMMU040Cache cache;
     if (memory.cache) {
         cache = *memory.cache;
