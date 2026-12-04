@@ -760,6 +760,22 @@ bit intact, acknowledge inexact through FPSR, and restore the saved frame.
 The writeback commits the normalized result before any younger E1
 arithmetic resumes. Guest RTE then retries the intervening instruction.
 
+### Preserving packed-input inexact status
+
+FPSP uses S/X-marked busy frames to report the packed-decimal input
+exception INEX1. An enabled INEX1 in the older E3 stage reaches vector
+49 before a younger E1 exception. A completed conversion-unit operation
+can post that notification with an empty WBTEMP. FRESTORE preserves the
+result that FPSP already stored, including after the handler acknowledges
+the exception and restores the frame.
+
+For a resumed arithmetic operation, the FPSP conversion marker and
+shadow FPSR identify the input INEX1 status to carry into the resulting
+FPSR. Arithmetic can add INEX2. Either enable delivers vector 49, and a
+new busy frame retains the software provenance for subsequent restoration.
+The bundled Motorola FPSP fixture checks packed FMOVE and FDIV under all
+four inexact enable settings at both load addresses.
+
 ## Partial cached-read diagnostics (2026-11-26)
 
 Cached reads now retain the successful operand prefix on a later physical,

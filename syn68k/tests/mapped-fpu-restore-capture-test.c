@@ -846,23 +846,35 @@ static void writeback_overflow_bit(void)
                     }
 }
 
-static void guest_writeback_overflow_bit(void)
+static void guest_writeback_recovery(void)
 {
     for (unsigned page = 0; page < 2; ++page)
         for (unsigned config = 0; config < 4; ++config)
             for (unsigned negative = 0; negative < 2; ++negative)
-                for (unsigned younger = 0; younger < 2; ++younger) {
+                for (unsigned variant = 0; variant < 4; ++variant) {
+                    int younger = variant & 1, decimal = variant >= 2;
+                    int notification = decimal && !younger, younger_snan = decimal && younger;
+                    unsigned control = younger_snan ? 0x4100 : decimal ? 0x0100 : 0x0200;
                     const unsigned frame = 0x20000 + (page ? 8192 : 4096) - 48;
-                    const unsigned output = 0x20240, handler = 0x10100;
-                    Syn68kMappedCPU cpu = setup(config, page, younger ? 6 : 4, frame, 1, 0, 0x0200);
+                    const unsigned output = 0x20240, handler = 0x10100, snan_handler = 0x10120;
+                    Syn68kMappedCPU cpu = setup(config, page, younger ? 6 : 4, frame, 1, 0, control);
                     const unsigned sp = EM_A7;
-                    cpu_state.fpu.fpsr = 0x0208;
+                    cpu_state.fpu.fpsr = control | 8;
+                    if (notification)
+                        cpu_state.fpu.regs[0] = (Syn68kFP80){0x3ffe | negative << 15, UINT64_C(0xb333333333333333)};
                     cpu_state.fpu.regs[1] = (Syn68kFP80){0x4002, UINT64_C(0xe000000000000000)};
                     Syn68kFPUState before = cpu_state.fpu;
-                    put32(physical(frame + 0x18), (0x3fffU | negative << 15) << 16);
-                    put32(physical(frame + 0x1c), 0x80000000); /* With WBTM66, the magnitude is 3. */
-                    ram[physical(frame + 0x3c)] = 4;
-                    put32(physical(frame + 0x40), 0x00a20000); /* Younger FADD to FP1. */
+                    put32(physical(frame + 0x18), notification ? 0 : (0x3fffU | negative << 15) << 16);
+                    put32(physical(frame + 0x1c), notification ? 0 : 0x80000000);
+                    ram[physical(frame + 0x3c)] = notification ? 0 : 4; /* WBTM66 makes the magnitude 3. */
+                    put32(physical(frame + 0x40), notification ? 0x48000000 : 0x00a20000);
+                    if (notification)
+                        put32(physical(frame + 0x34), 0);
+                    if (decimal) {
+                        put32(physical(frame + 0x24), cpu_state.fpu.fpsr);
+                        ram[physical(frame + 0x48)] |= 1;
+                        ram[physical(frame + 0x49)] |= 0x80;
+                    }
                     unsigned char saved[100];
                     for (unsigned i = 0; i < sizeof saved; ++i)
                         saved[i] = ram[physical(frame + i)];
@@ -874,7 +886,12 @@ static void guest_writeback_overflow_bit(void)
                     code_word(handler + 4, 0x8800);
                     code_word(handler + 6, 0xf351); /* FRESTORE (A1). */
                     code_word(handler + 8, 0x4e73);
-                    EM_D0 = 8; /* Acknowledge inexact while retaining accrued inexact. */
+                    put32(physical(cpu_state.vbr + 4 * 54), snan_handler);
+                    code_word(snan_handler, 0xf312); /* FSAVE (A2). */
+                    code_word(snan_handler + 2, 0x4e73);
+                    EM_D0 = younger_snan ? 0x4008 : 8; /* Acknowledge inexact. */
+                    EM_A2 = output + 0x100;
+                    memset(ram + physical(EM_A2), 0xa5, 100);
                     EM_A1 = output;
                     memset(ram + physical(output), 0xa5, sizeof saved);
 
@@ -902,7 +919,7 @@ static void guest_writeback_overflow_bit(void)
                     assert(!cpu_state.fpu.frame_size && !cpu_state.fpu.pending_vector);
                     assert(!memcmp(ram + physical(output), saved, sizeof saved));
                     assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
-                    assert(run.reason == SYN68K_MAPPED_BUDGET && cpu.pc == handler + 6 && cpu_state.fpu.fpsr == 8);
+                    assert(run.reason == SYN68K_MAPPED_BUDGET && cpu.pc == handler + 6 && cpu_state.fpu.fpsr == EM_D0);
 #ifdef VERIFY_NATIVE_RESTORE_IMAGE
                     expect_direct_restore = config & 1;
 #endif
@@ -911,11 +928,15 @@ static void guest_writeback_overflow_bit(void)
                     expect_direct_restore = 0;
 #endif
                     assert(run.reason == SYN68K_MAPPED_BUDGET && cpu.pc == handler + 8 && EM_A1 == output);
-                    assert(!cpu_state.fpu.frame_size && !cpu_state.fpu.pending_vector);
-                    assert(cpu_state.fpu.fpsr == 8 && cpu_state.fpu.fpcr == 0x0200);
-                    assert(cpu_state.fpu.regs[0].exponent == (0x4000 | negative << 15) &&
-                           cpu_state.fpu.regs[0].significand == UINT64_C(0xc000000000000000));
-                    if (younger) {
+                    assert(cpu_state.fpu.frame_size == (younger_snan ? 100u : 0) &&
+                           cpu_state.fpu.pending_vector == (younger_snan ? 54u : 0));
+                    assert(cpu_state.fpu.fpsr == EM_D0 && cpu_state.fpu.fpcr == control);
+                    if (notification)
+                        assert(!memcmp(cpu_state.fpu.regs, before.regs, sizeof before.regs));
+                    else
+                        assert(cpu_state.fpu.regs[0].exponent == (0x4000 | negative << 15) &&
+                               cpu_state.fpu.regs[0].significand == UINT64_C(0xc000000000000000));
+                    if (younger && !younger_snan) {
                         assert(cpu_state.fpu.regs[1].exponent == 0x4000 &&
                                cpu_state.fpu.regs[1].significand == UINT64_C(0xc000000000000000));
                         assert(cpu_state.fpu.fpiar == 0x13572468);
@@ -924,6 +945,19 @@ static void guest_writeback_overflow_bit(void)
                         assert(!memcmp(cpu_state.fpu.regs + 1, before.regs + 1, sizeof before.regs[1]));
                     assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
                     assert(run.reason == SYN68K_MAPPED_BUDGET && cpu.pc == 0x10002 && EM_A7 == sp);
+                    if (younger_snan) {
+                        assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+                        assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.step.vector == 54 && !run.completed);
+                        assert(syn68k_mapped_exception_enter(&cpu, &run.step, 0, &delivery));
+                        assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == snan_handler);
+                        assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+                        assert(run.reason == SYN68K_MAPPED_BUDGET && cpu.pc == snan_handler + 2);
+                        assert(!cpu_state.fpu.pending_vector && !cpu_state.fpu.frame_size);
+                        assert(ram[physical(EM_A2)] == 0x41 && ram[physical(EM_A2 + 1)] == 0x30);
+                        assert(ram[physical(EM_A2 + 52)] == 0xa5);
+                        assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+                        assert(run.reason == SYN68K_MAPPED_BUDGET && cpu.pc == 0x10002 && EM_A7 == sp);
+                    }
                     assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
                     assert(run.reason == SYN68K_MAPPED_BUDGET && cpu.pc == 0x10006);
                     ++cases;
@@ -1036,7 +1070,7 @@ int CAPTURE_TEST_ENTRY(int argc, char** argv)
     stage_free_conversion_replay();
     reposted_numeric_guest_roundtrips();
     writeback_overflow_bit();
-    guest_writeback_overflow_bit();
+    guest_writeback_recovery();
     software_inexact_writeback();
     malformed_frame_exits();
     uint64_t emitted = syn68k_native_compile_count() - compiled, loaded = syn68k_aot_hit_count() - hits;
