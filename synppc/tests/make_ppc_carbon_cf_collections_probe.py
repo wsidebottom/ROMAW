@@ -405,7 +405,50 @@ class CollectionsProbe(ValuesProbe):
         for side in (0, 1):
             self.call("CFStorageDeleteValues", [storage, 0, 2], side)
         self.scalar("CFStorageGetCount", [storage], 0)
+        for side in (0, 1):
+            self.call("CFStorageInsertValues", [storage, 0, 16000], side)
+            for location in (96, 100, 15996):
+                self.call("CFStorageReplaceValues", [storage, location, 4, data], side)
+            self.call("CFStorageInsertValues", [storage, 100, 500], side)
+        self.scalar("CFStorageGetCount", [storage], 16500)
+        for location in (96, 600, 16496):
+            self.output("CFStorageGetValues", [storage, location, 4, ("output", 0x1C00)], 16)
+            self.p.emit(0x807E1C00)
+            self.p.expect(1, "a leaf split preserves initialized values")
+
+        # The saved overflow branch updates the left leaf's logical size
+        # without extending its materialized buffer for the later deletion.
+        self.call("CFStorageInsertValues", [storage, 100, 16300])
+        self.call("CFStorageInsertValues", [storage, 32800, 50000])
+        self.call("CFStorageGetCount", [storage])
+        self.p.expect(82800, "cascading splits preserve storage length")
+        for location in (96, 16900, 32796):
+            self.call("CFStorageGetValues", [storage, location, 4, self.ptr(0x1C00)])
+            for i, word in enumerate((1, 2, 3, 4)):
+                self.p.emit(0x807E1C00 | i * 4)
+                self.p.expect(word, "cascading splits preserve each initialized value")
+        self.call("CFStorageDeleteValues", [storage, 100, 16800])
+        self.call("CFStorageDeleteValues", [storage, 16000, 50000])
+        self.call("CFStorageGetCount", [storage])
+        self.p.expect(16000, "removing inserted values restores storage length")
+        for location in (96, 100, 15996):
+            self.call("CFStorageGetValues", [storage, location, 4, self.ptr(0x1C00)])
+            for i, word in enumerate((1, 2, 3, 4)):
+                self.p.emit(0x807E1C00 | i * 4)
+                self.p.expect(word, "removing inserted values preserves both sides of the former split")
         self.release(storage)
+
+        # The native tree keeps whole elements together when the value size
+        # does not divide the 64 KiB leaf limit.
+        odd = self.factory("CFStorageCreate", [0, 3], False)
+        sample = self.raw(bytes(range(1, 10)))
+        self.call("CFStorageInsertValues", [odd, 0, 24000])
+        self.call("CFStorageReplaceValues", [odd, 21844, 3, sample])
+        self.call("CFStorageGetValues", [odd, 21844, 3, self.ptr(0x1C00)])
+        for i in range(9):
+            self.p.emit(0x887E1C00 | i)
+            self.p.expect(i + 1, "three-byte storage elements survive a cross-leaf transfer")
+        self.release(odd)
 
     def runtime(self):
         if self.library != "CoreFoundationLib":

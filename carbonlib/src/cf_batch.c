@@ -82,12 +82,15 @@ int cfp_call(const char* name, const uint32* arguments, unsigned count, uint32* 
     if (count == 1 && arguments) {
         if (result && cfp_try_scalar_query(&reference, arguments[0], result))
             return 1;
-        const int retain = !strcmp(name, "CFRetain");
-        if ((retain || (!result && !strcmp(name, "CFRelease"))) &&
-            ROMlib_carbon_cf_try_inline_reference(&reference, retain, arguments[0])) {
+        if (!strcmp(name, "CFRetain") && ROMlib_carbon_cf_try_inline_retain(&reference, arguments[0])) {
             if (result)
                 *result = arguments[0];
             return 1;
+        }
+        if (!result && !strcmp(name, "CFRelease")) {
+            const int released = ROMlib_carbon_cf_try_release(&reference, arguments[0]);
+            if (released)
+                return released > 0;
         }
     }
     else if (arguments) {

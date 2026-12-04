@@ -1614,9 +1614,11 @@ equal. CFSet, CFBag and CFDictionary use the live CoreFoundation class IDs and
 capacity table for native construction and growth. Bucket lookup uses the
 saved fragment's probe sequence and calls the live hash and equality descriptors.
 Native CFArray operations handle inline arrays, deque resizing, CFStorage
-transitions and range release. CFStorage allocates leaf buffers in C and uses the
-original balanced-node update workers. CFArray finalization uses the native
-release traversal when the registered descriptor matches the reference class.
+transitions and range release. CFStorage handles leaf allocation, insertion,
+deletion, branch splits, and repacking in C with the live allocator. Splits keep
+whole elements in each leaf when the element size does not divide 64 KiB.
+CFArray and CFStorage use native finalization for their verified class
+descriptors. Other class finalizers retain their registered callbacks.
 Custom callbacks run through Mixed Mode.
 
 Shared CoreFoundation calls use native string readers for the verified string

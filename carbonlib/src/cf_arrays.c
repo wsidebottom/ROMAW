@@ -236,13 +236,12 @@ int ROMlib_cfarray_try_finalize(const ROMlib_carbon_reference* reference, uint32
     return array_release_range(reference, array, 0, count, 1) ? 1 : -1;
 }
 
-static int array_storage_resize(const ROMlib_carbon_reference* reference, uint32 storage, uint32 location,
-                                uint32 removed, uint32 inserted)
+static int array_storage_resize(uint32 storage, uint32 location, uint32 removed, uint32 inserted)
 {
     if (inserted > removed)
-        return ROMlib_cfc_storage_insert(reference, storage, location + removed, inserted - removed);
+        return ROMlib_cfc_storage_insert(storage, location + removed, inserted - removed);
     if (removed > inserted)
-        return ROMlib_cfc_storage_delete(reference, storage, location + inserted, removed - inserted);
+        return ROMlib_cfc_storage_delete(storage, location + inserted, removed - inserted);
     return 1;
 }
 
@@ -275,7 +274,7 @@ static int array_create_tree(const ROMlib_carbon_reference* reference, uint32 ar
     const uint32 storage = ROMlib_cfc_storage_create(reference, allocator, 4);
     if (!storage)
         return cfp_failure("Native Carbon CFArray storage allocation failed");
-    if (!ROMlib_cfc_storage_insert(reference, storage, 0, count) ||
+    if (!ROMlib_cfc_storage_insert(storage, 0, count) ||
         (values && !ROMlib_cfc_storage_transfer(storage, 0, count, values, 1))) {
         cfp_call("CFRelease", &storage, 1, NULL);
         return 0;
@@ -401,7 +400,7 @@ static int array_replace(const ROMlib_carbon_reference* reference, uint32 array,
         mode = cfp_read(array + 4) & 3;
         uint32 storage = cfp_read(array + 12);
         if (mode == 3) {
-            if (!array_storage_resize(reference, storage, location, removed, inserted) ||
+            if (!array_storage_resize(storage, location, removed, inserted) ||
                 (required <= 127 && !array_downgrade_storage(array, allocator, storage, (uint32)required)))
                 return 0;
         }
@@ -422,7 +421,7 @@ static int array_replace(const ROMlib_carbon_reference* reference, uint32 array,
             const uint32 release[] = {allocator, storage};
             if (!array_slot(array, 0, &base) || !array_create_tree(reference, array, allocator, count, base) ||
                 !cfp_call("CFAllocatorDeallocate", release, NELEM(release), NULL) ||
-                !array_storage_resize(reference, cfp_read(array + 12), location, removed, inserted))
+                !array_storage_resize(cfp_read(array + 12), location, removed, inserted))
                 return 0;
         }
         else if (inserted != removed &&

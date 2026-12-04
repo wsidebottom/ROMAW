@@ -551,12 +551,12 @@ static int cf_adjust_inline_count(void* object, int retain)
     return 1;
 }
 
-int ROMlib_carbon_cf_try_inline_reference(const ROMlib_carbon_reference* reference, int retain, uint32 address)
+int ROMlib_carbon_cf_try_inline_retain(const ROMlib_carbon_reference* reference, uint32 address)
 {
-    if (!address || !cf_reference_is_14(reference, retain ? 0x533e4 : 0x53488))
+    if (!address || !cf_reference_is_14(reference, 0x533e4))
         return 0;
     void* object = ROMlib_carbon_try_guest_memory(address, 8, 1);
-    return object && cf_adjust_inline_count(object, retain);
+    return object && cf_adjust_inline_count(object, 1);
 }
 
 void* ROMlib_carbon_cf_retain(void* object)
@@ -653,6 +653,58 @@ static int cf_allocator_dispose(void* object)
     return parent == 0x221 || cf_deallocate(SYN68K_TO_US_CHECK0(parent), object);
 }
 
+static int cf_release_14(const ROMlib_carbon_reference* reference, void* object)
+{
+    if (cf_adjust_inline_count(object, 0))
+        return 1;
+    if (cf_word(object, 4) >> 16) {
+        uint32 high, count;
+        if (!cf_overflow(reference->toc, object, "CFDictionaryGetValue", 0, &high))
+            return 0;
+        if (high == 1) {
+            if (!cf_overflow(reference->toc, object, "CFDictionaryRemoveValue", 0, NULL))
+                return 0;
+            count = 0x7fff;
+        }
+        else {
+            if (!cf_overflow(reference->toc, object, "CFDictionarySetValue", high - 1, NULL))
+                return 0;
+            count = 0xffff;
+        }
+        cf_store_word(object, 4, (count << 16) | (cf_word(object, 4) & 0xffff));
+        return 1;
+    }
+    const uint32 type = (cf_word(object, 4) >> 8) & 255;
+    if (type == 2)
+        return cf_allocator_dispose(object);
+    const void* klass = cf_pointer(reference->toc, 0x65c4 + type * 4);
+    const uint32 argument = US_TO_SYN68K(object);
+    if (!klass)
+        return ROMlib_carbon_invoke_callback(NULL, &argument, 1, NULL);
+    const uint32 finalize = cf_word(klass, 16);
+    if (finalize) {
+        int finalized = ROMlib_cfarray_try_finalize(reference, finalize, argument);
+        if (!finalized)
+            finalized = ROMlib_cfc_storage_try_finalize(reference, finalize, argument);
+        if (finalized < 0 ||
+            (!finalized && !ROMlib_carbon_invoke_callback(SYN68K_TO_US_CHECK0(finalize), &argument, 1, NULL)))
+            return 0;
+    }
+
+    if (cf_word(object, 4) & 0x80)
+        return cf_deallocate(cf_pointer(reference->toc, 0x3164), object);
+    void* allocator = cf_object_allocator(object, reference->toc);
+    return cf_deallocate(allocator, (Byte*)object - 4) && allocator && cf_release_14(reference, allocator);
+}
+
+int ROMlib_carbon_cf_try_release(const ROMlib_carbon_reference* reference, uint32 address)
+{
+    if (!address || !cf_reference_is_14(reference, 0x53488))
+        return 0;
+    void* object = ROMlib_carbon_try_guest_memory(address, 8, 1);
+    return object ? (cf_release_14(reference, object) ? 1 : -1) : 0;
+}
+
 void ROMlib_carbon_cf_release(void* object)
 {
     if (!object)
@@ -660,53 +712,11 @@ void ROMlib_carbon_cf_release(void* object)
     ROMlib_carbon_reference reference;
     if (!ROMlib_carbon_reference_function("CoreFoundationLib", "CFRelease", &reference))
         return;
-    uint32 argument = US_TO_SYN68K(object);
-    if (!cf_reference_is_14(&reference, 0x53488)) {
-        ROMlib_carbon_invoke_callback(reference.function, &argument, 1, NULL);
-        return;
-    }
-    if (cf_adjust_inline_count(object, 0))
-        return;
-    if (cf_word(object, 4) >> 16) {
-        uint32 high, count;
-        if (!cf_overflow(reference.toc, object, "CFDictionaryGetValue", 0, &high))
-            return;
-        if (high == 1) {
-            if (!cf_overflow(reference.toc, object, "CFDictionaryRemoveValue", 0, NULL))
-                return;
-            count = 0x7fff;
-        }
-        else {
-            if (!cf_overflow(reference.toc, object, "CFDictionarySetValue", high - 1, NULL))
-                return;
-            count = 0xffff;
-        }
-        cf_store_word(object, 4, (count << 16) | (cf_word(object, 4) & 0xffff));
-        return;
-    }
-    uint32 info = cf_word(object, 4), type = (info >> 8) & 255;
-    if (type == 2) {
-        cf_allocator_dispose(object);
-        return;
-    }
-    const void* klass = cf_pointer(reference.toc, 0x65c4 + type * 4);
-    if (!klass) {
-        ROMlib_carbon_invoke_callback(NULL, &argument, 1, NULL);
-        return;
-    }
-    uint32 finalize = cf_word(klass, 16);
-    if (finalize) {
-        const int finalized = ROMlib_cfarray_try_finalize(&reference, finalize, argument);
-        if (finalized < 0 ||
-            (!finalized && !ROMlib_carbon_invoke_callback(SYN68K_TO_US_CHECK0(finalize), &argument, 1, NULL)))
-            return;
-    }
-    if (cf_word(object, 4) & 0x80)
-        cf_deallocate(cf_pointer(reference.toc, 0x3164), object);
+    if (cf_reference_is_14(&reference, 0x53488))
+        cf_release_14(&reference, object);
     else {
-        void* allocator = cf_object_allocator(object, reference.toc);
-        if (cf_deallocate(allocator, (Byte*)object - 4))
-            ROMlib_carbon_cf_release(allocator);
+        const uint32 argument = US_TO_SYN68K(object);
+        ROMlib_carbon_invoke_callback(reference.function, &argument, 1, NULL);
     }
 }
 
