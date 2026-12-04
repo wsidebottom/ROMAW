@@ -885,11 +885,21 @@ int main(int argc, char** argv)
     RUN(11, 0xf23c, 0x4401, 0x7f80, 1); /* FPSP sees the original SNAN too. */
     RUN(0, 0xf310);
     assert(READUL(0x222c) == 0x80000100 && READUB(0x220c) == 0x60);
-    fp(0, 0x7fff, UINT64_C(0x8000000000000001));
-    EM_A0 = 0x2200;
-    RUN(54, 0xf210, 0x6800);
-    assert(frame == 0x30d8 && stacked_pc == 0x1004);
-    RUN(0, 0xf311);
+    const uint16 float_stores[] = {0x6400, 0x6800, 0x7400};
+    for (unsigned i = 0; i < sizeof float_stores / sizeof *float_stores; ++i) {
+        cpu_state.fpu.fpcr = 0x4000;
+        fp(0, 0x7fff, UINT64_C(0x8000000000000001));
+        EM_A0 = 0x2200;
+        for (unsigned offset = 0; offset < 12; offset += 4)
+            WRITEUL(0x2200 + offset, 0x12345678);
+        RUN(0, 0xf210, float_stores[i]);
+        assert(cpu_state.fpu.pending_vector == 54);
+        for (unsigned offset = 0; offset < 12; offset += 4)
+            assert(READUL(0x2200 + offset) == 0x12345678);
+        RUN(54, 0xf280, 0);
+        assert(frame == 0x00d8 && stacked_pc == 0x1000);
+        RUN(0, 0xf311);
+    }
     cpu_state.fpu.fpcr = 0;
     RUN(0, 0xf210, 0x6800);
     assert(READUL(0x2204) == 0xc0000000 && READUL(0x2208) == 1);

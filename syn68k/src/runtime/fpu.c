@@ -470,9 +470,10 @@ static void destination_value(FPUContext* context, unsigned extension, unsigned 
         context->replay_ea_size = mode == 3 || mode == 4 ? 12 : 0;
         context->replay_fpsr = cpu_state.fpu.fpsr;
     }
-    /* The 68040 writes the raw integer payload for a nonmaskable SNAN.
-       A fault on that write precedes post-instruction exception delivery. */
-    if (context->deferred_vector != 54 || format == 0 || format == 4 || format == 6) {
+    /* Integer SNAN writes the raw payload before taking a post-instruction
+       exception. An enabled floating-format SNAN posts without a write. */
+    unsigned posts_snan = context->deferred_vector == 54 && (format == 1 || format == 2 || format == 5);
+    if (!posts_snan) {
         if (format == 2)
             write_extended(context, ea.address, value, 1, 1);
         else if (format == 5) {
@@ -491,7 +492,8 @@ static void destination_value(FPUContext* context, unsigned extension, unsigned 
     }
     if (context->deferred_vector) {
         destination_exception_frame(context);
-        fault(context, context->deferred_vector);
+        if (!posts_snan)
+            fault(context, context->deferred_vector);
     }
 }
 
