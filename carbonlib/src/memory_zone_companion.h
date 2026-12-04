@@ -17,7 +17,7 @@ static int carbon_memory_zone_reference(const char* name, uint32 offset, ROMlib_
     if (!ROMlib_carbon_load_reference("MemoryMgr", name, reference))
         return 0;
     if (reference->code_offset == offset && reference->code_size == 0xc9a8 && reference->toc &&
-        reference->toc_offset == 0xc0 && reference->toc_size == 0x3ac)
+        reference->toc_offset == 0xc0 && reference->toc_size == 0x2ec)
         return 1;
     return ROMlib_carbon_invoke_frame(reference->function, call) ? 2 : 0;
 }

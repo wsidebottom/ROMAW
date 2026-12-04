@@ -1053,4 +1053,157 @@ static int carbon_navigation_real_IdleNavigationPanel(ROMlib_carbon_ppc_frame* c
     return navigation_panel_leave(&ref, &scope) && completed;
 }
 
+static bool navigation_panel_selection_query(const ROMlib_carbon_reference* ref, uint32 panel, bool leaf,
+                                             uint32* result)
+{
+    uint32 selection, empty, items;
+    if (!cfp_private(ref, 0x4b900, &panel, 1, &selection) || !selection)
+        return false;
+    const uint32 check_selection[] = {selection, UINT32_MAX};
+    if (!cfp_private(ref, 0x24e00, check_selection, NELEM(check_selection), &empty))
+        return false;
+    *result = 0;
+    if ((Byte)empty)
+        return true;
+    if (!cfp_get(selection + 4, &items))
+        return false;
+
+    _Alignas(4) Byte iterator[16], descriptor[8];
+    uint32 item, available;
+    const uint32 stack = US_TO_SYN68K(iterator), desc = US_TO_SYN68K(descriptor);
+    const uint32 setup[] = {stack, items, 0};
+    const uint32 next[] = {stack, US_TO_SYN68K(&item)};
+    const uint32 destroy[] = {stack, UINT32_MAX};
+    const uint32 dispose[] = {desc, UINT32_MAX};
+    if (!cfp_private(ref, 0x32748, setup, NELEM(setup), NULL))
+        return false;
+    bool completed = true, leaf_blocked = false, missing = false;
+    while ((completed = cfp_private(ref, 0x328bc, next, NELEM(next), &available)) && (Byte)available) {
+        uint32 guest_item, object, value;
+        completed = cfp_get(next[1], &guest_item);
+        if (!completed)
+            break;
+        const uint32 find[] = {panel, guest_item};
+        completed = cfp_private(ref, 0x4b8a0, find, NELEM(find), &object) && cfp_private(ref, 0x6d7ac, &desc, 1, NULL);
+        if (!completed)
+            break;
+        if (object) {
+            completed = navigation_panel_method(object, leaf ? 0xa8 : 0x6c, &object, 1, &value);
+            if (completed) {
+                if (!leaf) {
+                    *result = (Byte)value;
+                }
+                else {
+                    *result = (Byte)value == 5;
+                    if (!*result) {
+                        const Byte* flags = ROMlib_carbon_guest_memory(object + 0x22, 1, 0);
+                        completed = flags != NULL;
+                        leaf_blocked |= flags && (*flags & 0x80);
+                    }
+                }
+            }
+        }
+        else if (leaf) {
+            missing = true;
+            *result = 0;
+        }
+        completed = cfp_private(ref, 0x6d7c4, dispose, NELEM(dispose), NULL) && completed;
+        if (!completed || missing)
+            break;
+    }
+    if (leaf && !leaf_blocked && !missing)
+        *result = 1;
+    return cfp_private(ref, 0x327a0, destroy, NELEM(destroy), NULL) && completed;
+}
+
+static int carbon_navigation_real_CanNavigateObjectNavigationPanel(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition =
+        navigation_real_companion_reference("CanNavigateObjectNavigationPanel", 0x52214, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    uint32 result;
+    return navigation_panel_selection_query(&ref, call->words[0], false, &result) &&
+           navigation_panel_result(call, result);
+}
+
+static int carbon_navigation_real_ObjectIsLeafNavigationPanel(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = navigation_real_companion_reference("ObjectIsLeafNavigationPanel", 0x521f4, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    uint32 result;
+    return navigation_panel_selection_query(&ref, call->words[0], true, &result) &&
+           navigation_panel_result(call, result);
+}
+
+static int carbon_navigation_real_GetLocationDataNavigationPanel(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = navigation_real_companion_reference("GetLocationDataNavigationPanel", 0x51eb0, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 panel = call->words[0], location = call->words[1], list = call->words[2];
+    if (!panel)
+        return navigation_panel_result(call, (uint32)paramErr);
+    if (!ROMlib_carbon_guest_memory(location, 4, 1) || !ROMlib_carbon_guest_memory(list, 8, 1))
+        return 0;
+
+    navigation_panel_scope scope;
+    if (!navigation_panel_enter(&ref, &scope, panel))
+        return 0;
+    uint32 view, path, components;
+    bool completed = navigation_panel_member(&ref, 0x26, &view) && view && cfp_get(view + 0x18, &path) && path &&
+                     cfp_get(path + 0x20, &components) && components;
+    _Alignas(4) Byte descriptor[8];
+    const uint32 desc = US_TO_SYN68K(descriptor);
+    const uint32 dispose[] = {desc, UINT32_MAX};
+    const uint32 insert[] = {list, 0, desc};
+    for (uint32 index = 0; completed; ++index) {
+        uint32 count, component, object;
+        completed = navigation_panel_method(components, 0xc, &components, 1, &count);
+        if (!completed || (int32)index >= (int32)count)
+            break;
+        if (!cfp_private(&ref, 0x6d7ac, &desc, 1, NULL)) {
+            completed = false;
+            break;
+        }
+        const uint32 at[] = {components, index};
+        completed = navigation_panel_method(components, 0x18, at, NELEM(at), &component);
+        if (completed) {
+            const uint32 key = component + 6;
+            completed = cfp_private(&ref, 0x1fb64, &key, 1, &object);
+            if (completed && object) {
+                const uint32 export_descriptor[] = {object, desc, 1, 0};
+                completed = navigation_panel_method(object, 0x38, export_descriptor, NELEM(export_descriptor), NULL) &&
+                            cfp_private(&ref, 0x6d820, insert, NELEM(insert), NULL);
+            }
+        }
+        completed = cfp_private(&ref, 0x6d7c4, dispose, NELEM(dispose), NULL) && completed;
+    }
+    if (completed && cfp_private(&ref, 0x6d7ac, &desc, 1, NULL)) {
+        uint32 count, status, location_info, location_id;
+        const uint32 count_items[] = {list, US_TO_SYN68K(&count)};
+        completed = cfp_private(&ref, 0x6d820, insert, NELEM(insert), NULL) &&
+                    cfp_import(&ref, 0x89a60, "InterfaceLib", "AECountItems", count_items, NELEM(count_items), &status);
+        if (completed && !(int16)status) {
+            uint32 count_value;
+            completed = cfp_get(count_items[1], &count_value);
+            if (completed) {
+                const uint32 remove[] = {list, count_value};
+                completed = cfp_import(&ref, 0x89a78, "InterfaceLib", "AEDeleteItem", remove, NELEM(remove), NULL);
+            }
+        }
+        completed = completed && cfp_get(path + 0x1c, &location_info) && location_info &&
+                    cfp_get(location_info + 4, &location_id) && cfp_write(location, location_id);
+        completed = cfp_private(&ref, 0x6d7c4, dispose, NELEM(dispose), NULL) && completed;
+    }
+    else {
+        completed = false;
+    }
+    return navigation_panel_leave(&ref, &scope) && completed && navigation_panel_result(call, 0);
+}
+
 #endif

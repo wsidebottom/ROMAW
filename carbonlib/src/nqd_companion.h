@@ -2765,7 +2765,6 @@ static int carbon_nqd_QDRestoreRegionBits(ROMlib_carbon_ppc_frame* call)
            cfp_private(&ref, 0x3d3a4, &restore[2], 1, &call->words[0]);
 }
 
-
 static int nqd_unpack_row_bytes(uint32 pixmap, uint16 encoded, uint32* row_bytes)
 {
     *row_bytes = encoded & 0x7fff;
@@ -2795,8 +2794,8 @@ static int carbon_nqd_BitsToPix(ROMlib_carbon_ppc_frame* call)
     if (!cfp_get(bitmap, &base) || !toolbox_utils_read_half(bitmap + 4, &raw_rows))
         return 0;
     if ((raw_rows & 0xc000) == 0xc000) {
-        if (!base || !cfp_get(base, &bitmap) || !bitmap || bitmap > UINT32_MAX - 0x31 ||
-            !cfp_get(bitmap, &base) || !toolbox_utils_read_half(bitmap + 4, &raw_rows))
+        if (!base || !cfp_get(base, &bitmap) || !bitmap || bitmap > UINT32_MAX - 0x31 || !cfp_get(bitmap, &base) ||
+            !toolbox_utils_read_half(bitmap + 4, &raw_rows))
             return 0;
     }
     Rect bounds;
@@ -3024,7 +3023,8 @@ static int carbon_nqd_MakeScaleTable(ROMlib_carbon_ppc_frame* call)
         uint32 pixel;
         uint16 index;
         if (flags & 0x4000) {
-            if (!toolbox_utils_read_half(entry, &index) || !cfp_private(&ref, 0x3d5b4, (uint32[]){index & 255}, 1, &pixel))
+            if (!toolbox_utils_read_half(entry, &index) ||
+                !cfp_private(&ref, 0x3d5b4, (uint32[]){index & 255}, 1, &pixel))
                 return 0;
             if (!toolbox_utils_read_half(0xd6e, &index))
                 return 0;
@@ -4779,6 +4779,238 @@ static int carbon_nqd_QDNativeDeviceLoop(ROMlib_carbon_ppc_frame* call)
     if (temporary)
         DisposeRgn(temporary);
     return drawn;
+}
+
+static int nqd_companion_apply_pixpat(ROMlib_carbon_ppc_frame* call, const ROMlib_carbon_reference* reference,
+                                      void (*apply)(PixPatHandle))
+{
+    uint32 data;
+    uint16 type;
+    const uint32 handle = call->words[0];
+    if (!handle || (cfp_get(handle, &data) && !data)) {
+        QDErr_H = CWC(paramErr);
+        return 1;
+    }
+    if (!cfp_get(handle, &data) || !toolbox_utils_read_half(data, &type))
+        return 0;
+    if (type > 3) {
+        QDErr_H = CWC(paramErr);
+        return 1;
+    }
+    const PixPatHandle pattern = nqd_companion_draw_pixpat(handle);
+    if (!thePort || !pattern)
+        return nqd_companion_saved(reference, call);
+    QDErr_H = CWC(noErr);
+    apply(pattern);
+    return 1;
+}
+
+static int carbon_nqd_NQDBackPixPat(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = nqd_companion_reference("NQDBackPixPat", 0x165b8, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return nqd_companion_apply_pixpat(call, &reference, C_BackPixPat);
+}
+
+static int carbon_nqd_NQDPenPixPat(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = nqd_companion_reference("NQDPenPixPat", 0x18770, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return nqd_companion_apply_pixpat(call, &reference, C_PenPixPat);
+}
+
+static int carbon_nqd_NQDInvertColor(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = nqd_companion_reference("NQDInvertColor", 0x890, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    if (!call->words[0]) {
+        QDErr_H = CWC(paramErr);
+        return 1;
+    }
+    RGBColor* color = ROMlib_carbon_guest_memory(call->words[0], sizeof *color, 1);
+    if (!color)
+        return 0;
+    const GDHandle device = MR(TheGDevice);
+    if (device && STARH(device) && GD_COMP_PROC(device))
+        return nqd_companion_saved(&reference, call);
+    C_InvertColor(color);
+    QDErr_H = CWC(noErr);
+    return 1;
+}
+
+static int carbon_nqd_NQDPtToAngle(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = nqd_companion_reference("NQDPtToAngle", 0x11104, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    if (!call->words[0] || !call->words[2]) {
+        QDErr_H = CWC(paramErr);
+        return 1;
+    }
+    Rect* bounds = ROMlib_carbon_guest_memory(call->words[0], sizeof *bounds, 0);
+    INTEGER* angle = ROMlib_carbon_guest_memory(call->words[2], sizeof *angle, 1);
+    if (!bounds || !angle)
+        return 0;
+    QDErr_H = CWC(noErr);
+    C_PtToAngle(bounds, font_manager_companion_point(call->words[1]), angle);
+    return 1;
+}
+
+static int carbon_nqd_NQDGetCPixel(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = nqd_companion_reference("NQDGetCPixel", 0xf0b8, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 output = call->words[2];
+    QDErr_H = CW(output ? noErr : paramErr);
+    if (!output)
+        return 1;
+    RGBColor* color = ROMlib_carbon_guest_memory(output, sizeof *color, 1);
+    if (!color)
+        return 0;
+    C_GetCPixel((int16)call->words[0], (int16)call->words[1], color);
+    return 1;
+}
+
+static int carbon_nqd_NQDGetPixel(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = nqd_companion_reference("NQDGetPixel", 0xf1e8, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    QDErr_H = CWC(noErr);
+    call->words[0] = thePort && C_GetPixel((int16)call->words[0], (int16)call->words[1]);
+    return 1;
+}
+
+static int carbon_nqd_NQDSetCPixel(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = nqd_companion_reference("NQDSetCPixel", 0x113f4, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 input = call->words[2];
+    QDErr_H = CW(input ? noErr : paramErr);
+    if (!input || !thePort)
+        return 1;
+    if (!nqd_companion_drawing_port())
+        return nqd_companion_saved(&reference, call);
+    RGBColor* color = ROMlib_carbon_guest_memory(input, sizeof *color, 0);
+    if (!color)
+        return 0;
+    const GrafPtr port = thePort;
+    const INTEGER mode = PORT_PEN_MODE_X(port);
+    C_SetCPixel((int16)call->words[0], (int16)call->words[1], color);
+    PORT_PEN_MODE_X(port) = mode;
+    return 1;
+}
+
+static int carbon_nqd_NQDMapRgn(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = nqd_companion_reference("NQDMapRgn", 0x19984, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    if (!call->words[0]) {
+        QDErr_H = CW(-705);
+        return 1;
+    }
+    const RgnHandle region = nqd_companion_draw_region(call->words[0]);
+    Rect* source = ROMlib_carbon_guest_memory(call->words[1], sizeof *source, 0);
+    Rect* destination = ROMlib_carbon_guest_memory(call->words[2], sizeof *destination, 0);
+    if (!region || !source || !destination)
+        return nqd_companion_saved(&reference, call);
+    QDErr_H = CWC(noErr);
+    C_MapRgn(region, source, destination);
+    return 1;
+}
+
+static int carbon_nqd_NQDDrawPicture(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = nqd_companion_reference("NQDDrawPicture", 0x13794, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    uint32 data;
+    const uint32 picture = call->words[0];
+    if (!picture || (cfp_get(picture, &data) && !data)) {
+        QDErr_H = CWC(paramErr);
+        return 1;
+    }
+    if (!nqd_companion_drawing_port())
+        return nqd_companion_saved(&reference, call);
+    PicHandle handle = ROMlib_carbon_guest_memory(picture, sizeof *handle, 1);
+    Rect* bounds = ROMlib_carbon_guest_memory(call->words[1], sizeof *bounds, 0);
+    if (!handle || !bounds)
+        return 0;
+    QDErr_H = CWC(noErr);
+    C_DrawPicture(handle, bounds);
+    return 1;
+}
+
+static int carbon_nqd_NQDMakeRGBPat(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = nqd_companion_reference("NQDMakeRGBPat", 0x17e78, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    if (!call->words[0]) {
+        QDErr_H = CWC(paramErr);
+        return 1;
+    }
+    PixPatHandle pattern = nqd_companion_draw_pixpat(call->words[0]);
+    RGBColor* color = ROMlib_carbon_guest_memory(call->words[1], sizeof *color, 0);
+    if (!pattern || !color)
+        return nqd_companion_saved(&reference, call);
+    QDErr_H = CWC(noErr);
+    C_MakeRGBPat(pattern, color);
+    QDErr_H = CW(MemError());
+    return 1;
+}
+
+static int carbon_nqd_NQDStdLine(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = nqd_companion_reference("NQDStdLine", 0x1ae4c, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    if (!thePort)
+        return nqd_companion_saved(&reference, call);
+    if (!nqd_companion_drawing_port())
+        return nqd_companion_saved(&reference, call);
+    QDErr_H = CWC(noErr);
+    C_StdLine(font_manager_companion_point(call->words[0]));
+    return 1;
+}
+
+static int carbon_nqd_NQDStdPutPic(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = nqd_companion_reference("NQDStdPutPic", 0x147a8, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 source = call->words[0];
+    const int16 count = call->words[1];
+    if (!source || count < 0) {
+        QDErr_H = CWC(paramErr);
+        return 1;
+    }
+    QDErr_H = CWC(noErr);
+    if (!thePort || !PORT_PIC_SAVE(thePort) || !count)
+        return 1;
+    Ptr bytes = ROMlib_carbon_guest_memory(source, count, 0);
+    if (!bytes)
+        return 0;
+    C_StdPutPic(bytes, count);
+    return 1;
 }
 
 #endif

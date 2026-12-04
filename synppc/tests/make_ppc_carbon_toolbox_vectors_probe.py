@@ -20804,6 +20804,26 @@ def appearance_state_operations(probe):
 ADDITIONAL_COMPANION_IMPORTS = {
     "Apple;Carbon;Multimedia": ("NewStdPixUPP", "InvokeStdPixUPP", "DisposeStdPixUPP"),
     "DriverServicesLib": (
+        "AddAtomic16",
+        "BitXorAtomic16",
+        "IncrementAtomic8",
+        "CompareAndSwap",
+        "TestAndClear",
+        "TestAndSet",
+        "SynchronizeIO",
+        "DelayForHardware",
+        "LookupRootSet",
+        "LookupParentMember",
+        "ChangeInterruptSetOptions",
+        "GetInterruptSetOptions",
+        "LookupInterruptMembers",
+        "PBQueueInit",
+        "PBEnqueue",
+        "PBEnqueueLast",
+        "PBDequeue",
+        "PBDequeueFirst",
+        "PBDequeueLast",
+        "GetIOCommandInfo",
         "CStrCopy",
         "PStrCopy",
         "CStrNCopy",
@@ -21482,6 +21502,151 @@ def driver_services_string_operations(probe):
     call("CStrToPStr", output, right)
     probe.arguments((probe.slot(offset),), 0)
     p.expect(0x03646566, "Driver Services converts a C string to an exact Pascal string")
+
+
+def driver_services_queue_operations(probe):
+    p = probe.p
+
+    def call(name, *arguments):
+        probe.arguments(arguments, 0)
+        p.call(name, library="DriverServicesLib")
+
+    def expect_link(offset, target, message):
+        probe.arguments((target, probe.slot(offset)), 0)
+        p.emit(0x7C632050)  # subf r3,r3,r4
+        p.expect(0, message)
+
+    queue, queue_offset = fixture_pointer_and_offset(probe, b"\xFF" * 12)
+    first, first_offset = fixture_pointer_and_offset(probe, bytes(8))
+    second, second_offset = fixture_pointer_and_offset(probe, bytes(8))
+    third, _ = fixture_pointer_and_offset(probe, bytes(8))
+    output, output_offset = fixture_pointer_and_offset(probe, bytes(12))
+    call("PBQueueInit", queue)
+    p.expect(0, "Driver Services initializes a packed queue header")
+    probe.arguments((probe.slot(queue_offset),), 0)
+    p.expect(0, "Driver Services clears flags and the start of the head field")
+    probe.arguments((probe.slot(queue_offset + 6),), 0)
+    p.expect(0, "Driver Services clears the packed tail field")
+    probe.arguments((queue, 0x12345678), 0)
+    p.emit(0x90830006)  # stw r4,6(r3)
+
+    call("PBEnqueue", second, queue)
+    call("PBEnqueue", first, queue)
+    call("PBEnqueueLast", third, queue)
+    p.expect(0, "Driver Services appends to a nonempty queue")
+    expect_link(first_offset, second, "Driver Services prepends using qLink")
+    expect_link(second_offset, third, "Driver Services finds the last qLink without qTail")
+    call("PBDequeue", second, queue)
+    p.expect(0, "Driver Services unlinks the requested interior node")
+    expect_link(first_offset, third, "Driver Services reconnects the previous and following nodes")
+    expect_link(second_offset, 0, "Driver Services clears the removed node link")
+    call("PBDequeueLast", queue, output)
+    p.expect(0, "Driver Services removes the final node")
+    expect_link(output_offset, third, "Driver Services returns the final node")
+    call("PBDequeueFirst", queue, output)
+    p.expect(0, "Driver Services removes the remaining head")
+    expect_link(output_offset, first, "Driver Services returns the first node")
+    call("PBDequeueFirst", queue, output)
+    p.expect(-1, "Driver Services reports an empty queue")
+    expect_link(output_offset, 0, "Driver Services clears the empty queue result")
+    probe.arguments((probe.slot(queue_offset + 6),), 0)
+    p.expect(0x12345678, "Driver Services leaves the legacy tail field unchanged")
+
+    command, _ = fixture_pointer_and_offset(probe, b"\x00" * 6 + b"\x81\xFE")
+    call("GetIOCommandInfo", command, output, probe.ptr(output_offset + 4), probe.ptr(output_offset + 8))
+    p.expect(0, "Driver Services decodes the I/O command word")
+    expect_link(output_offset, command, "Driver Services returns the original I/O command contents")
+    expect_link(output_offset + 4, 0xFE, "Driver Services zero-extends the command code")
+    expect_link(output_offset + 8, 0x81, "Driver Services zero-extends the command kind")
+
+
+def driver_services_interrupt_records(probe):
+    p = probe.p
+
+    def call(name, *arguments):
+        probe.arguments(arguments, 0)
+        p.call(name, library="DriverServicesLib")
+
+    def write(offset, value):
+        probe.arguments((probe.ptr(offset), value), 0)
+        p.emit(0x90830000)  # stw r4,0(r3)
+
+    def expect(offset, value, message):
+        probe.arguments((probe.slot(offset),), 0)
+        p.expect(value, message)
+
+    root, root_offset = fixture_pointer_and_offset(probe, bytes(0x50))
+    child, child_offset = fixture_pointer_and_offset(probe, bytes(0x90))
+    output, output_offset = fixture_pointer_and_offset(probe, b"\xA5" * 64)
+    write(root_offset + 0x08, 0x11223344)
+    write(root_offset + 0x0C, 1)
+    write(root_offset + 0x34, root)
+    write(root_offset + 0x38, child)
+    write(root_offset + 0x3C, 1)
+    write(child_offset + 0x04, probe.ptr(root_offset + 0x30))
+    write(child_offset + 0x08, 0x33445566)
+    write(child_offset + 0x0C, 3)
+    write(child_offset + 0x14, root)
+
+    call("ChangeInterruptSetOptions", child, 0xF2)
+    p.expect(0, "Driver Services stores interrupt-set options")
+    call("GetInterruptSetOptions", child, output)
+    p.expect(0, "Driver Services reads interrupt-set options")
+    expect(output_offset, 2, "Driver Services masks unsupported option bits")
+
+    call("LookupRootSet", child, output)
+    p.expect(0, "Driver Services locates a source-tree record")
+    expect(output_offset, 0x11223344, "Driver Services returns the source-tree ID")
+    call("LookupParentMember", child, output)
+    p.expect(0, "Driver Services follows a set's parent member")
+    expect(output_offset, 0x11223344, "Driver Services returns the parent set ID")
+    expect(output_offset + 4, 1, "Driver Services returns the parent's one-based member number")
+
+    call("LookupInterruptMembers", root, 0, 1, 1, output)
+    p.expect(-50, "Driver Services rejects interrupt member zero")
+    call("LookupInterruptMembers", root, 1, 1, 1, output)
+    p.expect(0, "Driver Services enumerates the requested interrupt-member slice")
+    expect(output_offset, 3, "Driver Services records the total number of interrupt members")
+    expect(output_offset + 4, 1, "Driver Services records the returned member count")
+    expect(output_offset + 20, 0xA5A5A5A5, "Driver Services leaves skipped member slots unchanged")
+    expect(output_offset + 28, 0x33445566, "Driver Services emits the child set ID")
+    expect(output_offset + 32, 2, "Driver Services emits the requested one-based member index")
+
+
+def driver_services_atomics(probe):
+    p = probe.p
+
+    def call(name, *arguments):
+        probe.arguments(arguments, 0)
+        p.call(name, library="DriverServicesLib")
+
+    def expect(offset, value, message):
+        probe.arguments((probe.slot(offset),), 0)
+        p.expect(value, message)
+
+    word, offset = fixture_pointer_and_offset(probe, bytes.fromhex("1122334455667788"))
+    lane = probe.ptr(offset + 3)
+    call("AddAtomic16", 0x100, lane)
+    p.expect(0x4411, "Driver Services rotates a final-lane halfword within its reservation word")
+    expect(offset, 0x11223345, "Driver Services stores the wrapped halfword")
+    expect(offset + 4, 0x55667788, "Driver Services leaves the next reservation word alone")
+    call("BitXorAtomic16", 0xFF, lane)
+    p.expect(0x4511, "Driver Services returns the unsigned halfword before a bitwise update")
+    expect(offset, 0xEE223345, "Driver Services wraps the low byte back to the first lane")
+    call("IncrementAtomic8", lane)
+    p.expect(0x45, "Driver Services returns the prior signed byte")
+    call("CompareAndSwap", 0x22334655, 0x01020304, probe.ptr(offset + 1))
+    p.expect(1, "Driver Services compares and swaps a genuinely unaligned word")
+    expect(offset, 0xEE010203, "Driver Services updates the first part of an unaligned word")
+    expect(offset + 4, 0x04667788, "Driver Services updates the second part of an unaligned word")
+    call("TestAndClear", 37, word)
+    p.expect(1, "Driver Services masks bit numbers to the addressed byte")
+    call("TestAndSet", 5, word)
+    p.expect(0, "Driver Services returns the prior cleared bit")
+    call("SynchronizeIO")
+    expect(offset, 0xEE010203, "Driver Services preserves prior lane updates across the I/O barrier")
+    call("DelayForHardware", 0, 50)
+    p.expect(0, "Driver Services completes a short emulated time-base delay")
 
 
 def companion_heap_scaler_operations(probe):
@@ -23157,6 +23322,9 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
             probe.section("Classic Navigation panel and URL handling", lambda: companion_navigation_operations(probe))
             probe.section("Classic heap and scaler streaming", lambda: companion_heap_scaler_operations(probe))
             probe.section("Driver Services strings", lambda: driver_services_string_operations(probe))
+            probe.section("Driver Services queues", lambda: driver_services_queue_operations(probe))
+            probe.section("Driver Services interrupt sets", lambda: driver_services_interrupt_records(probe))
+            probe.section("Driver Services atomics", lambda: driver_services_atomics(probe))
             probe.section("QuickTime callbacks and Classic network records", lambda: classic_multimedia_and_network_records(probe))
             probe.section("Classic Textension object state", lambda: classic_textension_state_operations(probe))
     if file_entries:

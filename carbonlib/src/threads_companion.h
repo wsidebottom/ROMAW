@@ -27,7 +27,7 @@ static int thread_classic_reference(const char* name, uint32 offset, ROMlib_carb
     if (!ROMlib_carbon_load_reference("ThreadsLib", name, ref))
         return 0;
     if (ref->code_offset == offset && ref->code_size == 0x3b40 && ref->toc && ref->toc_offset == 0x54 &&
-        ref->toc_size == 0x170)
+        ref->toc_size == 0x11c)
         return 1;
     return ROMlib_carbon_invoke_frame(ref->function, call) ? 2 : 0;
 }
