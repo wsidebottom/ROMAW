@@ -2482,6 +2482,21 @@ static int carbon_ReleaseWindow(ROMlib_carbon_ppc_frame* call)
     return carbon_window_lifetime(call, -1, "ReleaseWindow", 0x135dc);
 }
 
+/* Mac OS 9.1 Window Manager stores the desktop window in one shared slot. */
+static uint32_t carbon_desktop_window;
+
+static int carbon_GetDesktopWindow(ROMlib_carbon_ppc_frame* call)
+{
+    call->words[0] = carbon_desktop_window;
+    return 1;
+}
+
+static int carbon_SetDesktopWindow(ROMlib_carbon_ppc_frame* call)
+{
+    carbon_desktop_window = call->words[0];
+    return 1;
+}
+
 static int carbon_GetWindowUnicodeTitle(ROMlib_carbon_ppc_frame* call)
 {
     return ROMlib_carbon_window_unicode_title(window_unicode_get, call);
@@ -7450,6 +7465,8 @@ static const ROMlib_carbon_export exports[] = {
     {"GetIndString", carbon_GetIndString, ROMLIB_CARBON_PPC_FRAME, 0xa6fc8, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"GetMenuID", carbon_GetMenuID, ROMLIB_CARBON_PPC_FRAME, 0x75204, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"GetWindowKind", carbon_GetWindowKind, PTR1(2), 0x139b0, NULL, ROMLIB_CARBON_PPC_ONLY},
+    {"GetDesktopWindow", carbon_GetDesktopWindow, ROMLIB_CARBON_PPC_FRAME, 0xac1, "WindowsLib", ROMLIB_CARBON_PPC_ONLY},
+    {"SetDesktopWindow", carbon_SetDesktopWindow, ROMLIB_CARBON_PPC_FRAME, 0xad0, "WindowsLib", ROMLIB_CARBON_PPC_ONLY},
     {"GetWindowTitleLength", carbon_GetWindowTitleLength, PTR2(4), 0xad5, "WindowsLib", ROMLIB_CARBON_PPC_ONLY},
     {"GetWindowVisualClass", carbon_window_GetWindowVisualClass, ROMLIB_CARBON_PPC_FRAME, 0xaec, "WindowsLib",
      ROMLIB_CARBON_PPC_ONLY},

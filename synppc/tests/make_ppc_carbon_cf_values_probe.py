@@ -134,9 +134,10 @@ class ValuesProbe:
             p.expect(0, f"resolve saved export {export}")
             p.emit(0x887E2108)
             p.expect(2, f"saved export {export} is a PPC descriptor")
-            self.load_oracle_vector(index, 3)
-            p.emit(0x80630000, 0x80630000, 0x5463000A, 0x6C631800)
-            p.nonzero(f"saved export {export} starts with a PPC instruction")
+            if not self.rows[index].get("native_overlay"):
+                self.load_oracle_vector(index, 3)
+                p.emit(0x80630000, 0x80630000, 0x5463000A, 0x6C631800)
+                p.nonzero(f"saved export {export} starts with a PPC instruction")
             offset += len(encoded) + 1
 
     def section(self, name, action):

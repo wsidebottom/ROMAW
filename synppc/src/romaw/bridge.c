@@ -9374,6 +9374,13 @@ PRIVATE OSErr ppc_find_connection_symbol(ppc_context* ctx, uint32 connection, co
     fprintf(stderr, "trace: PPC FindSymbol %s:%s\n", fragment ? fragment->name : "invalid", name);
     if (!fragment)
         return fragConnectionIDNotFound;
+    /* Both desktop accessors must use the same Window Manager slot, even
+       for a connection backed by a saved WindowsLib that exports just one. */
+    if (cfm_architecture(ctx) == kPowerPCArch && !strcmp(fragment->name, "WindowsLib") &&
+        (!strcmp(name, "GetDesktopWindow") || !strcmp(name, "SetDesktopWindow"))) {
+        *type = 2;
+        return ppc_resolve(ctx, fragment->name, name, *type, TRUE, value) ? noErr : fragSymbolNotFound;
+    }
     if (fragment->native) {
         const char* library = !strcmp(fragment->name, "PeerNativeInterfaceLib") ? "InterfaceLib" : fragment->name;
         *type = 1;

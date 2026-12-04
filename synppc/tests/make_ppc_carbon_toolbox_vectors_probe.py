@@ -11967,6 +11967,15 @@ def desktop_pattern_fixture():
 
 def desktop_window_operations(probe, base):
     p = probe.p
+    saved_window = base + 84
+    probe.call("GetDesktopWindow", [], side=0)
+    p.emit(0x907E0000 | saved_window)
+    for side, window in ((0, 0x12345678), (1, 0)):
+        probe.call("SetDesktopWindow", [window], side=side)
+        probe.call("GetDesktopWindow", [], side=1 - side)
+        p.expect(window, "CarbonLib and WindowsLib share the desktop window slot")
+    probe.call("SetDesktopWindow", [probe.slot(saved_window)], side=0)
+
     start = probe.far_raw(struct.pack(">2h", 40, 40))
     bounds = probe.far_raw(struct.pack(">4h", 20, 20, 60, 60))
     constraints = probe.far_raw(struct.pack(">8hIH", 10, 10, 80, 80, 0, 0, 100, 100, 0, 0))
@@ -23638,6 +23647,14 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
                 ]
                 + (
                     [{"name": name, "original_library": "ObjectPackingOracle"} for name in AE_OBJECT_PACKING]
+                    if not text_only
+                    else []
+                )
+                + (
+                    [
+                        {"name": name, "original_library": "WindowsLib", "native_overlay": True}
+                        for name in ("GetDesktopWindow", "SetDesktopWindow")
+                    ]
                     if not text_only
                     else []
                 )
