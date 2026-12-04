@@ -9,7 +9,7 @@
 
   Functions: ROMlib_cfdata_append, ROMlib_cfdata_create, ROMlib_cfdata_create_copy, ROMlib_cfdata_create_mutable,
              ROMlib_cfdata_create_mutable_copy, ROMlib_cfdata_create_no_copy, ROMlib_cfdata_delete,
-             ROMlib_cfdata_increase_length, ROMlib_cfdata_replace, ROMlib_cfdata_set_length, ROMlib_cfdata_type_id
+             ROMlib_cfdata_increase_length, ROMlib_cfdata_replace, ROMlib_cfdata_set_length, ROMlib_cfdata_try_finalize, ROMlib_cfdata_type_id
 
   Origin:    Existing repository source in packages/carbonlib/src; original attribution and provenance comments are
              preserved below.
@@ -22,6 +22,37 @@
    real dependencies. This module is part of the 102-entry collection/value cohort. */
 #include "cf_batch.h"
 #include <limits.h>
+
+int ROMlib_cfdata_try_finalize(const ROMlib_carbon_reference* reference, uint32 finalize, uint32 object)
+{
+    if (!cfp_is_original_callback(reference, finalize, 0x1514, 0x1e14c))
+        return 0;
+    uint32 flags, allocator;
+    if (!cfp_get(object + 4, &flags) || !cfp_call("CFGetAllocator", &object, 1, &allocator))
+        return -1;
+    const uint32 mode = (flags >> 2) & 3;
+    uint32 buffer;
+    if (mode == 1) {
+        if (!cfp_get(object + 20, &buffer))
+            return -1;
+        const uint32 args[] = {allocator, buffer};
+        return !buffer || cfp_call("CFAllocatorDeallocate", args, NELEM(args), NULL) ? 1 : -1;
+    }
+    if (mode == 0) {
+        uint32 owner;
+        if (!cfp_get(object + 16, &owner))
+            return -1;
+        if (owner) {
+            if (!cfp_get(object + 20, &buffer))
+                return -1;
+            const uint32 args[] = {owner, buffer};
+            if ((buffer && !cfp_call("CFAllocatorDeallocate", args, NELEM(args), NULL)) ||
+                !cfp_call("CFRelease", &owner, 1, NULL))
+                return -1;
+        }
+    }
+    return 1;
+}
 
 static int data_state(uint32 object, uint32* length, uint32* capacity, uint32* mode)
 {

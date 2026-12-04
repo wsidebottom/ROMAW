@@ -9,7 +9,7 @@
              ROMlib_cfarray_create_copy, ROMlib_cfarray_create_mutable, ROMlib_cfarray_create_mutable_copy,
              ROMlib_cfarray_exchange, ROMlib_cfarray_first, ROMlib_cfarray_insert, ROMlib_cfarray_last,
              ROMlib_cfarray_remove, ROMlib_cfarray_remove_all, ROMlib_cfarray_replace, ROMlib_cfarray_set,
-             ROMlib_cfarray_sort, ROMlib_cfarray_try_finalize
+             ROMlib_cfarray_sort, ROMlib_cfarray_try_call, ROMlib_cfarray_try_finalize
 
   Origin:    Existing repository source in packages/carbonlib/src; original attribution and provenance comments are
              preserved below.
@@ -224,11 +224,7 @@ static int array_release_range(const ROMlib_carbon_reference* reference, uint32 
 
 int ROMlib_cfarray_try_finalize(const ROMlib_carbon_reference* reference, uint32 finalize, uint32 array)
 {
-    const uint32 toc = US_TO_SYN68K(reference->toc);
-    if (finalize != toc + 0x1474)
-        return 0;
-    const uint32 entry = cfp_read(US_TO_SYN68K(reference->function));
-    if (cfp_read(finalize) != entry - reference->code_offset + 0x1b54c || cfp_read(finalize + 4) != toc)
+    if (!cfp_is_original_callback(reference, finalize, 0x1474, 0x1b54c))
         return 0;
     uint32 count;
     if (!cfp_get(array + 8, &count))
@@ -457,50 +453,71 @@ uint32 ROMlib_cfarray_create_mutable(uint32 allocator, uint32 capacity, uint32 c
     return result;
 }
 
+static uint32 array_create_copy(const ROMlib_carbon_reference* reference, uint32 allocator, uint32 source)
+{
+    uint32 count, callbacks = array_callbacks(reference, source);
+    if (!cfp_get(source + 8, &count))
+        return 0;
+    const uint32 array = array_factory(reference, allocator, 0, count, callbacks);
+    if (!array)
+        return 0;
+    const uint32 destination = array + array_header(cfp_read(array + 4));
+    uint32 owner;
+    if (!cfp_call("CFGetAllocator", &array, 1, &owner)) {
+        cfp_call("CFRelease", &array, 1, NULL);
+        return 0;
+    }
+    for (uint32 i = 0; i < count; ++i) {
+        uint32 value;
+        if (!array_value(source, i, &value) || !array_retain_value(reference, callbacks, owner, &value) ||
+            !cfp_write(destination + i * 4, value) || !cfp_write(array + 8, i + 1)) {
+            cfp_call("CFRelease", &array, 1, NULL);
+            return 0;
+        }
+    }
+    return array;
+}
+
 uint32 ROMlib_cfarray_create_copy(uint32 allocator, uint32 source)
 {
     ROMlib_carbon_reference reference;
     uint32 arguments[] = {allocator, source}, result = 0;
-    if (!cfp_reference("CFArrayCreateCopy", 0x1ba84, arguments, 2, &reference, &result))
-        return result;
-    uint32 count = cfp_read(source + 8), callbacks = array_callbacks(&reference, source);
-    result = array_factory(&reference, allocator, 0, count, callbacks);
-    if (!result)
+    if (cfp_reference("CFArrayCreateCopy", 0x1ba84, arguments, 2, &reference, &result))
+        result = array_create_copy(&reference, allocator, source);
+    return result;
+}
+
+static uint32 array_create_mutable_copy(const ROMlib_carbon_reference* reference, uint32 allocator, uint32 capacity,
+                                        uint32 source)
+{
+    uint32 count;
+    if (!cfp_get(source + 8, &count) || (int32)count < 0 || (capacity && count > capacity))
         return 0;
-    uint32 destination = result + array_header(cfp_read(result + 4));
+    const uint32 array = array_factory(reference, allocator, capacity ? 1 : 2, capacity, array_callbacks(reference, source));
+    if (!array)
+        return 0;
     for (uint32 i = 0; i < count; ++i) {
         uint32 value;
-        if (!array_value(source, i, &value))
+        _Alignas(16) uint32 word;
+        if (!array_value(source, i, &value)) {
+            cfp_call("CFRelease", &array, 1, NULL);
             return 0;
-        if (!array_retain_value(&reference, callbacks, allocator, &value))
+        }
+        word = CL(value);
+        if (!array_replace(reference, array, i, 0, US_TO_SYN68K(&word), 1)) {
+            cfp_call("CFRelease", &array, 1, NULL);
             return 0;
-        if (!cfp_write(destination + i * 4, value))
-            return 0;
+        }
     }
-    cfp_write(result + 8, count);
-    return result;
+    return array;
 }
 
 uint32 ROMlib_cfarray_create_mutable_copy(uint32 allocator, uint32 capacity, uint32 source)
 {
     ROMlib_carbon_reference reference;
     uint32 arguments[] = {allocator, capacity, source}, result = 0;
-    if (!cfp_reference("CFArrayCreateMutableCopy", 0x1bc38, arguments, 3, &reference, &result))
-        return result;
-    uint32 count = cfp_read(source + 8);
-    if ((int32)count < 0 || (capacity && count > capacity))
-        return 0;
-    result = array_factory(&reference, allocator, capacity ? 1 : 2, capacity, array_callbacks(&reference, source));
-    if (!result)
-        return 0;
-    for (uint32 i = 0; i < count; ++i) {
-        uint32 value;
-        if (!array_value(source, i, &value))
-            return 0;
-        _Alignas(16) uint32 retained = CL(value);
-        if (!array_replace(&reference, result, cfp_read(result + 8), 0, US_TO_SYN68K(&retained), 1))
-            return 0;
-    }
+    if (cfp_reference("CFArrayCreateMutableCopy", 0x1bc38, arguments, 3, &reference, &result))
+        result = array_create_mutable_copy(&reference, allocator, capacity, source);
     return result;
 }
 
@@ -570,6 +587,12 @@ void ROMlib_cfarray_replace(uint32 array, uint32 location, uint32 length, uint32
         array_replace(&reference, array, location, length, values, count);
 }
 
+static int array_insert_one(const ROMlib_carbon_reference* reference, uint32 array, uint32 index, uint32 value)
+{
+    _Alignas(16) uint32 word = CL(value);
+    return array_replace(reference, array, index, 0, US_TO_SYN68K(&word), 1);
+}
+
 static void array_replace_single(const char* name, uint32 offset, uint32 array, uint32 index, uint32 value,
                                  uint32 append)
 {
@@ -579,8 +602,7 @@ static void array_replace_single(const char* name, uint32 offset, uint32 array, 
         return;
     if (append)
         index = cfp_read(array + 8);
-    _Alignas(16) uint32 word = CL(value);
-    array_replace(&reference, array, index, 0, US_TO_SYN68K(&word), 1);
+    array_insert_one(&reference, array, index, value);
 }
 
 void ROMlib_cfarray_append(uint32 array, uint32 value)
@@ -593,28 +615,31 @@ void ROMlib_cfarray_insert(uint32 array, uint32 index, uint32 value)
     array_replace_single("CFArrayInsertValueAtIndex", 0x1cb74, array, index, value, 0);
 }
 
+static int array_set(const ROMlib_carbon_reference* reference, uint32 array, uint32 index, uint32 value)
+{
+    uint32 count;
+    if (!array_range(array, index, 0, &count))
+        return 0;
+    if (index == count)
+        return array_insert_one(reference, array, index, value);
+
+    const uint32 callbacks = array_callbacks(reference, array);
+    uint32 allocator;
+    if (!cfp_call("CFGetAllocator", &array, 1, &allocator) ||
+        !array_retain_value(reference, callbacks, allocator, &value))
+        return 0;
+    uint32 slot, old;
+    if (!array_slot(array, index, &slot) || !cfp_get(slot, &old) || !cfp_write(slot, value))
+        return 0;
+    return array_release_value(reference, callbacks, allocator, old);
+}
+
 void ROMlib_cfarray_set(uint32 array, uint32 index, uint32 value)
 {
     ROMlib_carbon_reference reference;
-    uint32 arguments[] = {array, index, value}, ignored = 0, count;
-    if (!cfp_reference("CFArraySetValueAtIndex", 0x1c888, arguments, 3, &reference, &ignored))
-        return;
-    if (!array_range(array, index, 0, &count))
-        return;
-    if (index == count) {
-        _Alignas(16) uint32 word = CL(value);
-        array_replace(&reference, array, index, 0, US_TO_SYN68K(&word), 1);
-        return;
-    }
-    uint32 callbacks = array_callbacks(&reference, array), allocator;
-    if (!cfp_call("CFGetAllocator", &array, 1, &allocator))
-        return;
-    if (!array_retain_value(&reference, callbacks, allocator, &value))
-        return;
-    uint32 slot, old;
-    if (!array_slot(array, index, &slot) || !cfp_get(slot, &old) || !cfp_write(slot, value))
-        return;
-    array_release_value(&reference, callbacks, allocator, old);
+    uint32 arguments[] = {array, index, value}, ignored = 0;
+    if (cfp_reference("CFArraySetValueAtIndex", 0x1c888, arguments, 3, &reference, &ignored))
+        array_set(&reference, array, index, value);
 }
 
 void ROMlib_cfarray_exchange(uint32 array, uint32 first, uint32 second)
@@ -664,6 +689,90 @@ void ROMlib_cfarray_append_array(uint32 array, uint32 source, uint32 location, u
         if (!array_replace(&reference, array, cfp_read(array + 8), 0, US_TO_SYN68K(&word), 1))
             return;
     }
+}
+
+static int array_copy_values(uint32 array, uint32 location, uint32 length, uint32 output)
+{
+    if (!length)
+        return 1;
+    if ((cfp_read(array + 4) & 3) == 3)
+        return ROMlib_cfc_storage_transfer(cfp_read(array + 12), location, length, output, 0);
+    uint32 first;
+    return array_slot(array, location, &first) && cfp_move(output, first, length * 4);
+}
+
+int ROMlib_cfarray_try_call(const ROMlib_carbon_reference* reference, const uint32* args, unsigned count, uint32* result)
+{
+    const uint32 operation = reference->code_offset;
+    switch (operation) {
+    case 0x1ba48: /* CFArrayCreateMutable */
+    case 0x1ba84: /* CFArrayCreateCopy */
+    case 0x1bc38: /* CFArrayCreateMutableCopy */
+    case 0x1c134: /* CFArrayGetValueAtIndex */
+    case 0x1c220: /* CFArrayGetValues */
+    case 0x1c830: /* CFArrayAppendValue */
+    case 0x1c888: /* CFArraySetValueAtIndex */
+    case 0x1cb74: /* CFArrayInsertValueAtIndex */
+    case 0x1cf50: /* CFArrayRemoveValueAtIndex */
+    case 0x1cfa0: /* CFArrayRemoveAllValues */
+    case 0x1d4a0: /* CFArrayReplaceValues */
+        break;
+    default:
+        return 0;
+    }
+    if (!cfp_is_reference_14(reference, operation) || !count)
+        return 0;
+    if (operation == 0x1ba48 && count == 3 && result) {
+        *result = array_factory(reference, args[0], args[1] ? 1 : 2, args[1], args[2]);
+        return 1;
+    }
+    const int copy = operation == 0x1ba84 && count == 2 && result;
+    const int mutable_copy = operation == 0x1bc38 && count == 3 && result;
+    const uint32 array = copy ? args[1] : mutable_copy ? args[2] : args[0];
+    if (!array || array > UINT32_MAX - 12)
+        return 0;
+    const void* header = ROMlib_carbon_try_guest_memory(array, 12, 0);
+    if (!header)
+        return 0;
+    uint32 flags, size;
+    memcpy(&flags, (const Byte*)header + 4, 4);
+    memcpy(&size, (const Byte*)header + 8, 4);
+    flags = CL(flags);
+    size = CL(size);
+    const uint32 type = cfp_toc(reference, 0x8c0);
+    if (!type || ((flags >> 8) & 255) != type || size > INT32_MAX / 4)
+        return 0;
+    if (copy || mutable_copy) {
+        *result = mutable_copy ? array_create_mutable_copy(reference, args[0], args[1], array)
+                               : array_create_copy(reference, args[0], array);
+        return 1;
+    }
+    if (operation == 0x1c134 && count == 2 && result && args[1] < size)
+        return array_value(array, args[1], result) ? 1 : -1;
+    if (operation == 0x1c220 && count == 4 && args[1] <= size && args[2] <= size - args[1] &&
+        (!args[2] || args[3])) {
+        if (result)
+            *result = 0; /* The PPC entry returns void. */
+        return array_copy_values(array, args[1], args[2], args[3]) ? 1 : -1;
+    }
+    int handled;
+    if (operation == 0x1c830 && count == 2)
+        handled = array_insert_one(reference, array, size, args[1]);
+    else if (operation == 0x1c888 && count == 3)
+        handled = array_set(reference, array, args[1], args[2]);
+    else if (operation == 0x1cb74 && count == 3)
+        handled = array_insert_one(reference, array, args[1], args[2]);
+    else if (operation == 0x1cf50 && count == 2)
+        handled = array_replace(reference, array, args[1], 1, 0, 0);
+    else if (operation == 0x1cfa0 && count == 1)
+        handled = array_release_range(reference, array, 0, size, 1) && cfp_write(array + 8, 0);
+    else if (operation == 0x1d4a0 && count == 5)
+        handled = array_replace(reference, array, args[1], args[2], args[3], args[4]);
+    else
+        return 0;
+    if (result)
+        *result = 0;
+    return handled ? 1 : -1;
 }
 
 static int array_compare_at(uint32 values, uint32 first, uint32 second, uint32 comparator, uint32 context,

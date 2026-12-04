@@ -278,7 +278,10 @@ class CollectionsProbe(ValuesProbe):
                 self.scalar("CFGetRetainCount", [first])
                 self.scalar("CFGetRetainCount", [equal])
                 self.mutate(family + "RemoveAllValues", [collection])
+                self.mutate(family + "AddValue", [collection, first] + ([equal] if dictionary else []))
                 self.release(collection)
+                self.scalar("CFGetRetainCount", [first], 1)
+                self.scalar("CFGetRetainCount", [equal], 1)
         self.release(equal)
         self.release(first)
 

@@ -654,11 +654,7 @@ static int storage_release_descendants(uint32 allocator, uint32 node, unsigned d
 
 int ROMlib_cfc_storage_try_finalize(const ROMlib_carbon_reference* reference, uint32 finalize, uint32 object)
 {
-    const uint32 toc = US_TO_SYN68K(reference->toc);
-    if (finalize != toc + 0x1ecc)
-        return 0;
-    const uint32 entry = cfp_read(US_TO_SYN68K(reference->function));
-    if (cfp_read(finalize) != entry - reference->code_offset + 0x4ac48 || cfp_read(finalize + 4) != toc)
+    if (!cfp_is_original_callback(reference, finalize, 0x1ecc, 0x4ac48))
         return 0;
     uint32 allocator;
     if (!cfp_call("CFGetAllocator", &object, 1, &allocator) || !storage_invalidate(object))

@@ -8,7 +8,7 @@
 
   Functions: ROMlib_cfc_CFRuntimeCreateInstance, ROMlib_cfc_CFRuntimeGetClassWithTypeID,
              ROMlib_cfc_CFRuntimeRegisterClass, ROMlib_cfc_CFRuntimeSetInstanceTypeID, cfc_allocate_instance, cfc_byte,
-             cfc_product, cfc_public
+             cfc_product, cfc_public, ROMlib_cfc_try_runtime_allocation
 
   Origin:    C reconstruction of CoreFoundationLib 1.4 offsets 0x531d0..0x53390 from the user's local CarbonLib
              disassembly. No Apple bytes included.
@@ -90,6 +90,15 @@ uint32 cfc_allocate_instance(const ROMlib_carbon_reference* reference, uint32 al
     if (initialize && !cfp_callback(initialize, &object, 1, NULL))
         return 0;
     return object;
+}
+
+int ROMlib_cfc_try_runtime_allocation(const ROMlib_carbon_reference* reference, const uint32* args,
+                                     unsigned count, uint32* result)
+{
+    if (count != 4 || !result || !cfp_is_reference_14(reference, 0x53204))
+        return 0;
+    *result = cfc_allocate_instance(reference, args[0], args[1], args[2]);
+    return 1;
 }
 
 uint32 ROMlib_cfc_CFRuntimeRegisterClass(uint32 klass)

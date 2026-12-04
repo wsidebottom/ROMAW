@@ -55,12 +55,6 @@ static void cf_store_word(void* object, size_t offset, uint32 value)
     memcpy((Byte*)object + offset, &encoded, sizeof encoded);
 }
 
-static int cf_reference_is_14(const ROMlib_carbon_reference* reference, uint32 offset)
-{
-    return reference->code_offset == offset && reference->code_size == 0x5dee0 && !reference->toc_offset &&
-           reference->toc && reference->toc_size == 0x72a8;
-}
-
 enum {
     cf_heap_get_ptr_size = 0x24,
     cf_heap_get_zone = 0x28,
@@ -81,7 +75,7 @@ static int cf_system_callback(const void* allocator, uint32 procedure, unsigned 
                               ROMlib_carbon_reference* reference)
 {
     if (!procedure || !ROMlib_carbon_probe_reference("CoreFoundationLib", "CFAllocatorGetDefault", reference) ||
-        !cf_reference_is_14(reference, 0x17344) || allocator != cf_pointer(reference->toc, 0x3164) ||
+        !cfp_is_reference_14(reference, 0x17344) || allocator != cf_pointer(reference->toc, 0x3164) ||
         procedure != US_TO_SYN68K(reference->toc) + descriptor)
         return 0;
     const uint32 entry = cf_word(reference->toc, descriptor);
@@ -219,9 +213,9 @@ static void* cf_system_reallocate(const ROMlib_carbon_reference* reference, void
 int ROMlib_carbon_cf_try_system_allocation(const ROMlib_carbon_reference* reference, const uint32* args,
                                            unsigned count, uint32* result)
 {
-    const int allocate = count == 3 && cf_reference_is_14(reference, 0x1752c);
-    const int deallocate = count == 2 && !result && cf_reference_is_14(reference, 0x17694);
-    const int reallocate = count == 4 && cf_reference_is_14(reference, 0x175a0) && args[1] && (LONGINT)args[2] > 0;
+    const int allocate = count == 3 && cfp_is_reference_14(reference, 0x1752c);
+    const int deallocate = count == 2 && !result && cfp_is_reference_14(reference, 0x17694);
+    const int reallocate = count == 4 && cfp_is_reference_14(reference, 0x175a0) && args[1] && (LONGINT)args[2] > 0;
     if ((!allocate && !deallocate && !reallocate) || !args[0])
         return 0;
 
@@ -262,7 +256,7 @@ int ROMlib_carbon_cf_try_system_allocation(const ROMlib_carbon_reference* refere
 static int cf_system_worker_reference(ROMlib_carbon_reference* reference)
 {
     return ROMlib_carbon_reference_function("CoreFoundationLib", "CFAllocatorGetDefault", reference) &&
-           cf_reference_is_14(reference, 0x17344);
+           cfp_is_reference_14(reference, 0x17344);
 }
 
 static void* cf_allocate_worker(LONGINT size, uint32 hints, uint32 context)
@@ -320,15 +314,6 @@ const ROMlib_carbon_export* ROMlib_carbon_cf_system_allocator_workers(void)
     return workers;
 }
 
-static int cf_callback_is_builtin(const ROMlib_carbon_reference* reference, uint32 procedure, uint32 descriptor,
-                                  uint32 code)
-{
-    const void* callback = SYN68K_TO_US_CHECK0(procedure);
-    return callback == (const Byte*)reference->toc + descriptor &&
-           cf_word(callback, 0) == cf_word(reference->function, 0) - reference->code_offset + code &&
-           cf_word(callback, 4) == US_TO_SYN68K(reference->toc);
-}
-
 /* CoreFoundationLib 1.4's helper at 0x17a2c returns TOC+0x6f24.
    GetDefault 0x17344 reads its allocator word at +4, otherwise the live
    kCFAllocatorSystemDefault word at TOC+0x3164. Keep fallback setters shared. */
@@ -345,7 +330,7 @@ void* ROMlib_carbon_cf_allocator_default(void)
     ROMlib_carbon_reference reference;
     if (!ROMlib_carbon_reference_function("CoreFoundationLib", "CFAllocatorGetDefault", &reference))
         return NULL;
-    if (cf_reference_is_14(&reference, 0x17344))
+    if (cfp_is_reference_14(&reference, 0x17344))
         return cf_allocator_default_value(reference.toc);
     uint32 result;
     if (!ROMlib_carbon_invoke_callback(reference.function, NULL, 0, &result))
@@ -359,7 +344,7 @@ uint32 ROMlib_carbon_cf_allocator_type_id(void)
     uint32 result;
     if (!ROMlib_carbon_reference_function("CoreFoundationLib", "CFAllocatorGetTypeID", &reference))
         return 0;
-    if (cf_reference_is_14(&reference, 0x1733c))
+    if (cfp_is_reference_14(&reference, 0x1733c))
         return cf_word(reference.toc, 0x89c);
     return ROMlib_carbon_invoke_callback(reference.function, NULL, 0, &result) ? result : 0;
 }
@@ -373,7 +358,7 @@ void* ROMlib_carbon_cf_allocator_create(uint32 allocator, const void* context)
     uint32 result;
     if (!ROMlib_carbon_reference_function("CoreFoundationLib", "CFAllocatorCreate", &reference))
         return NULL;
-    if (!cf_reference_is_14(&reference, 0x173f4)) {
+    if (!cfp_is_reference_14(&reference, 0x173f4)) {
         uint32 arguments[] = {allocator, context ? US_TO_SYN68K(context) : 0};
         return ROMlib_carbon_invoke_callback(reference.function, arguments, 2, &result) ? SYN68K_TO_US_CHECK0(result)
                                                                                         : NULL;
@@ -553,7 +538,7 @@ static int cf_adjust_inline_count(void* object, int retain)
 
 int ROMlib_carbon_cf_try_inline_retain(const ROMlib_carbon_reference* reference, uint32 address)
 {
-    if (!address || !cf_reference_is_14(reference, 0x533e4))
+    if (!address || !cfp_is_reference_14(reference, 0x533e4))
         return 0;
     void* object = ROMlib_carbon_try_guest_memory(address, 8, 1);
     return object && cf_adjust_inline_count(object, 1);
@@ -567,7 +552,7 @@ void* ROMlib_carbon_cf_retain(void* object)
     uint32 result;
     if (!ROMlib_carbon_reference_function("CoreFoundationLib", "CFRetain", &reference))
         return NULL;
-    if (!cf_reference_is_14(&reference, 0x533e4)) {
+    if (!cfp_is_reference_14(&reference, 0x533e4)) {
         uint32 argument = US_TO_SYN68K(object);
         return ROMlib_carbon_invoke_callback(reference.function, &argument, 1, &result) ? SYN68K_TO_US_CHECK0(result)
                                                                                         : NULL;
@@ -589,7 +574,7 @@ LONGINT ROMlib_carbon_cf_retain_count(const void* object)
     uint32 high = 0;
     if (!ROMlib_carbon_reference_function("CoreFoundationLib", "CFGetRetainCount", &reference))
         return 0;
-    if (!cf_reference_is_14(&reference, 0x535f0)) {
+    if (!cfp_is_reference_14(&reference, 0x535f0)) {
         uint32 argument = US_TO_SYN68K(object);
         return ROMlib_carbon_invoke_callback(reference.function, &argument, 1, &high) ? (LONGINT)high : 0;
     }
@@ -614,7 +599,7 @@ static void* cf_object_allocator(const void* object, const void* toc)
 
 int ROMlib_carbon_cf_try_get_allocator(const ROMlib_carbon_reference* reference, uint32 address, uint32* result)
 {
-    if (address < 4 || !cf_reference_is_14(reference, 0x53844))
+    if (address < 4 || !cfp_is_reference_14(reference, 0x53844))
         return 0;
     const Byte* header = ROMlib_carbon_try_guest_memory(address - 4, 16, 0);
     if (!header)
@@ -632,7 +617,7 @@ void* ROMlib_carbon_cf_get_allocator(const void* object)
     uint32 result;
     if (!ROMlib_carbon_reference_function("CoreFoundationLib", "CFGetAllocator", &reference))
         return NULL;
-    if (cf_reference_is_14(&reference, 0x53844))
+    if (cfp_is_reference_14(&reference, 0x53844))
         return cf_object_allocator(object, reference.toc);
     uint32 argument = US_TO_SYN68K(object);
     return ROMlib_carbon_invoke_callback(reference.function, &argument, 1, &result) ? SYN68K_TO_US_CHECK0(result)
@@ -686,6 +671,10 @@ static int cf_release_14(const ROMlib_carbon_reference* reference, void* object)
         int finalized = ROMlib_cfarray_try_finalize(reference, finalize, argument);
         if (!finalized)
             finalized = ROMlib_cfc_storage_try_finalize(reference, finalize, argument);
+        if (!finalized)
+            finalized = ROMlib_cfc_hash_try_finalize(reference, finalize, argument);
+        if (!finalized)
+            finalized = ROMlib_cfdata_try_finalize(reference, finalize, argument);
         if (finalized < 0 ||
             (!finalized && !ROMlib_carbon_invoke_callback(SYN68K_TO_US_CHECK0(finalize), &argument, 1, NULL)))
             return 0;
@@ -699,7 +688,7 @@ static int cf_release_14(const ROMlib_carbon_reference* reference, void* object)
 
 int ROMlib_carbon_cf_try_release(const ROMlib_carbon_reference* reference, uint32 address)
 {
-    if (!address || !cf_reference_is_14(reference, 0x53488))
+    if (!address || !cfp_is_reference_14(reference, 0x53488))
         return 0;
     void* object = ROMlib_carbon_try_guest_memory(address, 8, 1);
     return object ? (cf_release_14(reference, object) ? 1 : -1) : 0;
@@ -712,7 +701,7 @@ void ROMlib_carbon_cf_release(void* object)
     ROMlib_carbon_reference reference;
     if (!ROMlib_carbon_reference_function("CoreFoundationLib", "CFRelease", &reference))
         return;
-    if (cf_reference_is_14(&reference, 0x53488))
+    if (cfp_is_reference_14(&reference, 0x53488))
         cf_release_14(&reference, object);
     else {
         const uint32 argument = US_TO_SYN68K(object);
@@ -766,7 +755,7 @@ uint32 ROMlib_carbon_cf_array_type_id(void)
     uint32 result;
     if (!ROMlib_carbon_reference_function("CoreFoundationLib", "CFArrayGetTypeID", &reference))
         return 0;
-    if (cf_reference_is_14(&reference, 0x1b5c4))
+    if (cfp_is_reference_14(&reference, 0x1b5c4))
         return cf_word(reference.toc, 0x8c0);
     return ROMlib_carbon_invoke_callback(reference.function, NULL, 0, &result) ? result : 0;
 }
@@ -785,7 +774,7 @@ void* ROMlib_carbon_cf_array_create(const void* allocator, const void* values, L
     uint32 original_allocator = allocator ? US_TO_SYN68K(allocator) : 0, result;
     if (!ROMlib_carbon_reference_function("CoreFoundationLib", "CFArrayCreate", &reference))
         return NULL;
-    if (!cf_reference_is_14(&reference, 0x1b8b4)) {
+    if (!cfp_is_reference_14(&reference, 0x1b8b4)) {
         uint32 arguments[] = {original_allocator, values ? US_TO_SYN68K(values) : 0, (uint32)count,
                               callbacks ? US_TO_SYN68K(callbacks) : 0};
         return ROMlib_carbon_invoke_callback(reference.function, arguments, 4, &result) ? SYN68K_TO_US_CHECK0(result)
@@ -916,19 +905,19 @@ static int cf_string_decode_builtin_byte(const ROMlib_carbon_reference* referenc
 {
     uint32 table = 0;
     int reject_replacement = 0;
-    if (cf_callback_is_builtin(reference, procedure, 0x1fb4, 0x4ce50))
+    if (cfp_is_original_callback(reference, procedure, 0x1fb4, 0x4ce50))
         table = 0x52f8;
-    else if (cf_callback_is_builtin(reference, procedure, 0x1fe4, 0x4ccb0))
+    else if (cfp_is_original_callback(reference, procedure, 0x1fe4, 0x4ccb0))
         value = 0xfffe; /* ASCII refuses every high byte. */
-    else if (cf_callback_is_builtin(reference, procedure, 0x1fcc, 0x4cd08)) {
+    else if (cfp_is_original_callback(reference, procedure, 0x1fcc, 0x4cd08)) {
         /* ISO Latin-1 is an identity mapping. */
     }
-    else if (cf_callback_is_builtin(reference, procedure, 0x1f9c, 0x4cfc8)) {
+    else if (cfp_is_original_callback(reference, procedure, 0x1f9c, 0x4cfc8)) {
         if (value <= 0x9f)
             table = 0x548c;
         reject_replacement = 1;
     }
-    else if (cf_callback_is_builtin(reference, procedure, 0x1f84, 0x4d164)) {
+    else if (cfp_is_original_callback(reference, procedure, 0x1f84, 0x4d164)) {
         table = 0x56f4;
         reject_replacement = 1;
     }
@@ -982,7 +971,7 @@ int ROMlib_carbon_cf_try_string_read(const ROMlib_carbon_reference* reference, c
     const int get_character = count == 2 && result && entry == 0x3891c;
     const int get_characters = count == 4 && entry == 0x38a0c;
     if ((!get_length && !get_pointer && !get_character && !get_characters) ||
-        !cf_reference_is_14(reference, entry) || !args[0] || args[0] > UINT32_MAX - 16)
+        !cfp_is_reference_14(reference, entry) || !args[0] || args[0] > UINT32_MAX - 16)
         return 0;
 
     const Byte* object = ROMlib_carbon_try_guest_memory(args[0], 16, 0);
@@ -1049,7 +1038,7 @@ uint32 ROMlib_carbon_cf_string_character(const void* string, LONGINT index)
     uint32 arguments[] = {string ? US_TO_SYN68K(string) : 0, (uint32)index}, result;
     if (!ROMlib_carbon_reference_function("CoreFoundationLib", "CFStringGetCharacterAtIndex", &reference))
         return 0;
-    if (!cf_reference_is_14(&reference, 0x3891c))
+    if (!cfp_is_reference_14(&reference, 0x3891c))
         return ROMlib_carbon_invoke_callback(reference.function, arguments, 2, &result) ? result & 65535 : 0;
     if (!string || index < 0 || index >= cf_string_length_value(string, 0))
         return 0;
@@ -1072,7 +1061,7 @@ void ROMlib_carbon_cf_string_get_characters(const void* string, LONGINT location
                           output ? US_TO_SYN68K(output) : 0};
     if (!ROMlib_carbon_reference_function("CoreFoundationLib", "CFStringGetCharacters", &reference))
         return;
-    if (!cf_reference_is_14(&reference, 0x38a0c)) {
+    if (!cfp_is_reference_14(&reference, 0x38a0c)) {
         ROMlib_carbon_invoke_callback(reference.function, arguments, 4, NULL);
         return;
     }
@@ -1176,7 +1165,7 @@ static uint32 cf_utf8_encode(const void* toc, const Byte* units, uint32 length, 
 
 static int cf_utf8_is_builtin(const ROMlib_carbon_reference* reference, uint32 procedure)
 {
-    return cf_callback_is_builtin(reference, procedure, 0x1f5c, 0x4d248);
+    return cfp_is_original_callback(reference, procedure, 0x1f5c, 0x4d248);
 }
 
 /* Partial migration of __CFStringEncodeByteStream 0x419b8. Keep its export
@@ -1187,7 +1176,7 @@ int ROMlib_carbon_cf_encode_stream(const uint32 arguments[9], uint32* result)
     ROMlib_carbon_reference reference;
     if (!ROMlib_carbon_reference_function("CoreFoundationLib", "__CFStringEncodeByteStream", &reference))
         return 0;
-    if (!cf_reference_is_14(&reference, 0x419b8))
+    if (!cfp_is_reference_14(&reference, 0x419b8))
         return ROMlib_carbon_invoke_callback(reference.function, arguments, 9, result);
     const void* string = SYN68K_TO_US_CHECK0(arguments[0]);
     uint32 location = arguments[1], length = arguments[2], external = arguments[3] & 255, encoding = arguments[4];
@@ -1462,7 +1451,7 @@ static const void* cf_string_byte_pointer(void* string, uint32 encoding, int pas
     uint32 arguments[] = {US_TO_SYN68K(string), encoding}, result;
     if (!ROMlib_carbon_reference_function("CoreFoundationLib", name, &reference))
         return NULL;
-    if (!cf_reference_is_14(&reference, pascal_format ? 0x38d70 : 0x38ff4))
+    if (!cfp_is_reference_14(&reference, pascal_format ? 0x38d70 : 0x38ff4))
         return ROMlib_carbon_invoke_callback(reference.function, arguments, 2, &result) ? SYN68K_TO_US_CHECK0(result)
                                                                                         : NULL;
     if (!string)
@@ -1508,7 +1497,7 @@ static uint32 cf_string_copy(void* string, void* output, LONGINT capacity, uint3
     const char* name = pascal_format ? "CFStringGetPascalString" : "CFStringGetCString";
     if (!ROMlib_carbon_reference_function("CoreFoundationLib", name, &reference))
         return 0;
-    if (!cf_reference_is_14(&reference, pascal_format ? 0x39274 : 0x395a0))
+    if (!cfp_is_reference_14(&reference, pascal_format ? 0x39274 : 0x395a0))
         return ROMlib_carbon_invoke_callback(reference.function, arguments, 4, &result) ? result & 255 : 0;
     if (capacity < 1 || !string || !output)
         return 0;
@@ -1574,7 +1563,7 @@ LONGINT ROMlib_carbon_cf_string_bytes(void* string, LONGINT location, LONGINT le
            result;
     if (!ROMlib_carbon_reference_function("CoreFoundationLib", "CFStringGetBytes", &reference))
         return 0;
-    if (!cf_reference_is_14(&reference, 0x38ac8))
+    if (!cfp_is_reference_14(&reference, 0x38ac8))
         return ROMlib_carbon_invoke_callback(reference.function, arguments, 9, &result) ? result : 0;
     LONGINT total = cf_string_length_value(string, 0);
     if (!string || location < 0 || length < 0 || total < 0 || location > total || length > total - location ||
@@ -1609,7 +1598,7 @@ uint32 ROMlib_carbon_cf_string_fastest(const void* string)
     uint32 arguments[] = {US_TO_SYN68K(string)}, result;
     if (!ROMlib_carbon_reference_function("CoreFoundationLib", "CFStringGetFastestEncoding", &reference))
         return UINT32_MAX;
-    if (!cf_reference_is_14(&reference, 0x3cfa8))
+    if (!cfp_is_reference_14(&reference, 0x3cfa8))
         return ROMlib_carbon_invoke_callback(reference.function, arguments, 1, &result) ? result : UINT32_MAX;
     if (!string)
         return UINT32_MAX;
@@ -1631,7 +1620,7 @@ static void* cf_bundle_symbol(void* bundle, const void* name, int data_symbol)
     uint32 result, arguments[] = {US_TO_SYN68K(bundle), US_TO_SYN68K(name), 0, 0};
     if (!ROMlib_carbon_reference_function("CoreFoundationLib", export_name, &reference))
         return NULL;
-    if (!cf_reference_is_14(&reference, data_symbol ? 0xf7bc : 0xf5b0))
+    if (!cfp_is_reference_14(&reference, data_symbol ? 0xf7bc : 0xf5b0))
         return ROMlib_carbon_invoke_callback(reference.function, arguments, 2, &result) ? SYN68K_TO_US_CHECK0(result)
                                                                                         : NULL;
     if (!bundle)
@@ -1725,7 +1714,7 @@ uint32 ROMlib_carbon_cf_unichar_member(uint32 character, uint32 charset)
     ROMlib_carbon_reference reference;
     if (!ROMlib_carbon_reference_function("CoreFoundationLib", "CFUniCharIsMemberOf", &reference))
         return 0;
-    if (!cf_reference_is_14(&reference, 0x461fc)) {
+    if (!cfp_is_reference_14(&reference, 0x461fc)) {
         uint32 arguments[] = {character, charset}, result;
         return ROMlib_carbon_invoke_callback(reference.function, arguments, 2, &result) ? result & 255 : 0;
     }

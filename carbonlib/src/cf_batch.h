@@ -24,6 +24,10 @@
    host-alias slot. Align fixed small buffers to a power of two covering their
    byte extent; use checked guest allocations for larger/dynamic scratch data. */
 
+int cfp_is_reference_14(const ROMlib_carbon_reference* reference, uint32 offset);
+int ROMlib_cfc_try_runtime_allocation(const ROMlib_carbon_reference* reference, const uint32* args,
+                                     unsigned count, uint32* result);
+int ROMlib_cfarray_try_call(const ROMlib_carbon_reference* reference, const uint32* args, unsigned count, uint32* result);
 int cfp_reference(const char* name, uint32 offset, const uint32* arguments, unsigned count,
                   ROMlib_carbon_reference* reference, uint32* result);
 int ROMlib_carbon_cf_try_inline_retain(const ROMlib_carbon_reference* reference, uint32 address);
@@ -32,6 +36,10 @@ int ROMlib_carbon_cf_try_system_allocation(const ROMlib_carbon_reference* refere
                                            unsigned count, uint32* result);
 int ROMlib_carbon_cf_try_get_allocator(const ROMlib_carbon_reference* reference, uint32 address, uint32* result);
 int cfp_call(const char* name, const uint32* arguments, unsigned count, uint32* result);
+int cfp_is_original_callback(const ROMlib_carbon_reference* reference, uint32 procedure, uint32 descriptor,
+                             uint32 worker);
+int ROMlib_cfc_hash_try_finalize(const ROMlib_carbon_reference* reference, uint32 finalize, uint32 object);
+int ROMlib_cfdata_try_finalize(const ROMlib_carbon_reference* reference, uint32 finalize, uint32 object);
 int cfp_private(const ROMlib_carbon_reference* reference, uint32 offset, const uint32* arguments, unsigned count,
                 uint32* result);
 int cfp_native_frame(ROMlib_carbon_frame_entry entry, const uint32_t* args, unsigned count, uint32_t* result);
@@ -42,7 +50,7 @@ int ROMlib_carbon_cf_try_string_read(const ROMlib_carbon_reference* reference, c
                                     unsigned count, uint32* result);
 int ROMlib_cfarray_try_finalize(const ROMlib_carbon_reference* reference, uint32 finalize, uint32 array);
 int ROMlib_cfc_set_lookup(uint32 set, uint32 key, uint32* found);
-int ROMlib_cfc_try_hash_read(const ROMlib_carbon_reference* reference, const uint32* args, unsigned count,
+int ROMlib_cfc_try_dictionary_call(const ROMlib_carbon_reference* reference, const uint32* args, unsigned count,
                             uint32* result);
 
 uint32 ROMlib_cfc_storage_create(const ROMlib_carbon_reference* reference, uint32 allocator, uint32 size);

@@ -1617,9 +1617,15 @@ Native CFArray operations handle inline arrays, deque resizing, CFStorage
 transitions and range release. CFStorage handles leaf allocation, insertion,
 deletion, branch splits, and repacking in C with the live allocator. Splits keep
 whole elements in each leaf when the element size does not divide 64 KiB.
-CFArray and CFStorage use native finalization for their verified class
-descriptors. Other class finalizers retain their registered callbacks.
-Custom callbacks run through Mixed Mode.
+CFArray, CFStorage, CFData, CFSet, CFBag and CFDictionary use native
+finalization when their registered class descriptors match the saved
+CoreFoundation 1.4 entry points. Other class finalizers retain their
+registered callbacks. Custom callbacks run through Mixed Mode.
+
+Shared calls from the bundle, preferences, property list and printing code
+use native array and dictionary construction, lookup and mutation when the
+provider and object layout match. Runtime instance allocation uses the live
+class table and allocator, including class initialization callbacks.
 
 Shared CoreFoundation calls use native string readers for the verified string
 layouts, including inline, external, Pascal and UTF-16 storage. The shared

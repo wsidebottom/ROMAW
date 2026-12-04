@@ -21,13 +21,18 @@
 #include "rsys/mman_private.h"
 #include "rsys/stubify.h"
 
+int cfp_is_reference_14(const ROMlib_carbon_reference* reference, uint32 offset)
+{
+    return reference->code_offset == offset && reference->code_size == 0x5dee0 && !reference->toc_offset &&
+           reference->toc && reference->toc_size == 0x72a8;
+}
+
 int cfp_reference(const char* name, uint32 offset, const uint32* arguments, unsigned count,
                   ROMlib_carbon_reference* reference, uint32* result)
 {
     if (!ROMlib_carbon_reference_function("CoreFoundationLib", name, reference))
         return 0;
-    if (reference->code_offset == offset && reference->code_size == 0x5dee0 && !reference->toc_offset &&
-        reference->toc && reference->toc_size == 0x72a8)
+    if (cfp_is_reference_14(reference, offset))
         return 1;
     uint32 value = 0;
     if (ROMlib_carbon_invoke_callback(reference->function, arguments, count, &value) && result)
@@ -37,8 +42,7 @@ int cfp_reference(const char* name, uint32 offset, const uint32* arguments, unsi
 
 static int cfp_try_scalar_query(const ROMlib_carbon_reference* reference, uint32 object, uint32* result)
 {
-    if (!object || object > UINT32_MAX - 24 || reference->code_size != 0x5dee0 || reference->toc_offset ||
-        !reference->toc || reference->toc_size != 0x72a8)
+    if (!object || object > UINT32_MAX - 24 || !cfp_is_reference_14(reference, reference->code_offset))
         return 0;
 
     unsigned field;
@@ -78,6 +82,12 @@ int cfp_call(const char* name, const uint32* arguments, unsigned count, uint32* 
         const int read = ROMlib_carbon_cf_try_string_read(&reference, arguments, count, result);
         if (read)
             return read > 0;
+        const int array = ROMlib_cfarray_try_call(&reference, arguments, count, result);
+        if (array)
+            return array > 0;
+        const int dictionary = ROMlib_cfc_try_dictionary_call(&reference, arguments, count, result);
+        if (dictionary)
+            return dictionary > 0;
     }
     if (count == 1 && arguments) {
         if (result && cfp_try_scalar_query(&reference, arguments[0], result))
@@ -94,14 +104,23 @@ int cfp_call(const char* name, const uint32* arguments, unsigned count, uint32* 
         }
     }
     else if (arguments) {
-        const int read = ROMlib_cfc_try_hash_read(&reference, arguments, count, result);
-        if (read)
-            return read > 0;
+        if (ROMlib_cfc_try_runtime_allocation(&reference, arguments, count, result))
+            return 1;
         const int allocated = ROMlib_carbon_cf_try_system_allocation(&reference, arguments, count, result);
         if (allocated)
             return allocated > 0;
     }
     return ROMlib_carbon_invoke_callback(reference.function, arguments, count, result);
+}
+
+int cfp_is_original_callback(const ROMlib_carbon_reference* reference, uint32 procedure, uint32 descriptor,
+                             uint32 worker)
+{
+    const uint32 toc = US_TO_SYN68K(reference->toc);
+    if (procedure != toc + descriptor)
+        return 0;
+    const uint32 entry = cfp_read(US_TO_SYN68K(reference->function));
+    return cfp_read(procedure) == entry - reference->code_offset + worker && cfp_read(procedure + 4) == toc;
 }
 
 int cfp_private(const ROMlib_carbon_reference* reference, uint32 offset, const uint32* arguments, unsigned count,

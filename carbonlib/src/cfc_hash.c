@@ -22,7 +22,7 @@
              ROMlib_cfc_CFSetAddValue, ROMlib_cfc_CFSetApplyFunction, ROMlib_cfc_CFSetCreate,
              ROMlib_cfc_CFSetCreateCopy, ROMlib_cfc_CFSetCreateMutable, ROMlib_cfc_CFSetCreateMutableCopy,
              ROMlib_cfc_CFSetGetValueIfPresent, ROMlib_cfc_CFSetRemoveAllValues, ROMlib_cfc_CFSetRemoveValue,
-             ROMlib_cfc_CFSetReplaceValue, ROMlib_cfc_CFSetSetValue, ROMlib_cfc_set_lookup, ROMlib_cfc_try_hash_read
+             ROMlib_cfc_CFSetReplaceValue, ROMlib_cfc_CFSetSetValue, ROMlib_cfc_set_lookup, ROMlib_cfc_try_dictionary_call, ROMlib_cfc_hash_try_finalize
 
   Origin:    Native C reconstruction of the local CoreFoundationLib 1.4 collection disassembly and Universal Interfaces
              3.4.2 declarations.
@@ -179,26 +179,6 @@ static int hash_collect(enum hash_kind kind, uint32 object, uint32 keys, uint32 
         }
     }
     return 1;
-}
-
-int ROMlib_cfc_try_hash_read(const ROMlib_carbon_reference* reference, const uint32* args, unsigned count,
-                            uint32* result)
-{
-    if (reference->code_size != 0x5dee0 || reference->toc_offset || !reference->toc ||
-        reference->toc_size != 0x72a8)
-        return 0;
-
-    if (reference->code_offset == 0x21e74 && count == 2 && result) {
-        uint32 found;
-        *result = 0;
-        if (!hash_query(hash_dictionary, args[0], args[1], &found) ||
-            (found && !cfp_get(found + 8, result)))
-            return -1;
-        return 1;
-    }
-    if (reference->code_offset == 0x21f1c && count == 3 && !result)
-        return hash_collect(hash_dictionary, args[0], args[1], args[2]) ? 1 : -1;
-    return 0;
 }
 
 static void hash_apply(enum hash_kind kind, uint32 object, uint32 procedure, uint32 context)
@@ -507,29 +487,141 @@ failed:
     return 0;
 }
 
-static void hash_clear(enum hash_kind kind, uint32 object)
+static int hash_clear(enum hash_kind kind, uint32 object)
 {
     uint32 mutability, buckets, count;
     if (!hash_mutable(object, &mutability) || !cfp_get(object + bucket_field(kind), &buckets) ||
         !cfp_get(object + 20, &count))
-        return;
+        return 0;
     for (uint32 i = 0; (int32)i < (int32)count; ++i) {
         uint32 bucket = buckets + i * bucket_size(kind), state;
         if (!cfp_get(bucket, &state))
-            return;
+            return 0;
         if ((state >> 30) == 3) {
             if (!hash_owned_callback(kind, object, 32, cfp_read(bucket + 4), NULL) || !cfp_write(bucket + 4, 0))
-                return;
+                return 0;
             if (kind == hash_dictionary && !hash_owned_callback(kind, object, 56, cfp_read(bucket + 8), NULL))
-                return;
+                return 0;
             if (kind != hash_set && !cfp_write(bucket + 8, 0))
-                return;
+                return 0;
         }
         if (!cfp_write(bucket, 0))
-            return;
+            return 0;
     }
-    if (cfp_write(object + unique_field(kind), 0) && kind == hash_bag)
-        cfp_write(object + 8, 0);
+    return cfp_write(object + unique_field(kind), 0) && (kind != hash_bag || cfp_write(object + 8, 0));
+}
+
+int ROMlib_cfc_try_dictionary_call(const ROMlib_carbon_reference* reference, const uint32* args, unsigned count,
+                                  uint32* result)
+{
+    const uint32 operation = reference->code_offset;
+    switch (operation) {
+    case 0x21948: /* CFDictionaryCreate */
+    case 0x2198c: /* CFDictionaryCreateMutable */
+    case 0x219d8: /* CFDictionaryCreateCopy */
+    case 0x21adc: /* CFDictionaryCreateMutableCopy */
+    case 0x21bf4: /* CFDictionaryGetCount */
+    case 0x21d40: /* CFDictionaryContainsKey */
+    case 0x21e74: /* CFDictionaryGetValue */
+    case 0x21f1c: /* CFDictionaryGetKeysAndValues */
+    case 0x221c0: /* CFDictionaryAddValue */
+    case 0x22394: /* CFDictionaryReplaceValue */
+    case 0x224c8: /* CFDictionarySetValue */
+    case 0x22708: /* CFDictionaryRemoveValue */
+    case 0x2286c: /* CFDictionaryRemoveAllValues */
+        break;
+    default:
+        return 0;
+    }
+    if (!count || !cfp_is_reference_14(reference, operation))
+        return 0;
+    if (operation == 0x21948 && count == 6 && result) {
+        *result = hash_create(reference, hash_dictionary, args[0], 0, args[3], args[1], args[2], args[3],
+                              args[4], args[5]);
+        return 1;
+    }
+    if (operation == 0x2198c && count == 4 && result) {
+        *result = hash_create(reference, hash_dictionary, args[0], args[1] ? 3 : 1, args[1], 0, 0, 0,
+                              args[2], args[3]);
+        return 1;
+    }
+
+    const int copy = operation == 0x219d8 && count == 2 && result;
+    const int mutable_copy = operation == 0x21adc && count == 3 && result;
+    const uint32 dictionary = copy ? args[1] : mutable_copy ? args[2] : args[0];
+    if (!dictionary || dictionary > UINT32_MAX - 72)
+        return 0;
+    const Byte* header = ROMlib_carbon_try_guest_memory(dictionary, 72, 0);
+    if (!header)
+        return 0;
+    uint32 flags;
+    memcpy(&flags, header + 4, 4);
+    const uint32 type = cfp_toc(reference, 0x8c8);
+    if (!type || ((CL(flags) >> 8) & 255) != type)
+        return 0;
+    if (copy || mutable_copy) {
+        *result = hash_copy(reference, hash_dictionary, args[0], dictionary, mutable_copy, mutable_copy ? args[1] : 0);
+        return 1;
+    }
+    if (operation == 0x21bf4 && count == 1 && result)
+        return cfp_get(dictionary + 12, result) ? 1 : -1;
+    if ((operation == 0x21e74 || operation == 0x21d40) && count == 2 && result) {
+        uint32 found;
+        if (!hash_query(hash_dictionary, dictionary, args[1], &found))
+            return -1;
+        *result = operation == 0x21d40 ? found != 0 : 0;
+        if (operation == 0x21e74 && found && !cfp_get(found + 8, result))
+            return -1;
+        return 1;
+    }
+    int handled;
+    if (operation == 0x21f1c && count == 3)
+        handled = hash_collect(hash_dictionary, dictionary, args[1], args[2]);
+    else if (operation == 0x221c0 && count == 3)
+        handled = hash_mutate(reference, hash_dictionary, hash_add, dictionary, args[1], args[2]);
+    else if (operation == 0x22394 && count == 3)
+        handled = hash_mutate(reference, hash_dictionary, hash_replace, dictionary, args[1], args[2]);
+    else if (operation == 0x224c8 && count == 3)
+        handled = hash_mutate(reference, hash_dictionary, hash_set_value, dictionary, args[1], args[2]);
+    else if (operation == 0x22708 && count == 2)
+        handled = hash_mutate(reference, hash_dictionary, hash_remove, dictionary, args[1], 0);
+    else if (operation == 0x2286c && count == 1)
+        handled = hash_clear(hash_dictionary, dictionary);
+    else
+        return 0;
+    if (result)
+        *result = 0;
+    return handled ? 1 : -1;
+}
+
+int ROMlib_cfc_hash_try_finalize(const ROMlib_carbon_reference* reference, uint32 finalize, uint32 object)
+{
+    enum hash_kind kind;
+    if (cfp_is_original_callback(reference, finalize, 0x171c, 0x1eb2c))
+        kind = hash_set;
+    else if (cfp_is_original_callback(reference, finalize, 0x1674, 0x1ff40))
+        kind = hash_bag;
+    else if (cfp_is_original_callback(reference, finalize, 0x15cc, 0x21500))
+        kind = hash_dictionary;
+    else
+        return 0;
+
+    uint32 flags, allocator;
+    if (!cfp_get(object + 4, &flags) || !cfp_call("CFGetAllocator", &object, 1, &allocator))
+        return -1;
+    if (((flags >> 2) & 3) != 1 && !cfp_write(object + 4, (flags & ~12u) | 12u))
+        return -1;
+    if (!hash_clear(kind, object) || !cfp_get(object + 4, &flags))
+        return -1;
+    if (((flags >> 2) & 3) == 1) {
+        uint32 buckets;
+        if (!cfp_get(object + bucket_field(kind), &buckets))
+            return -1;
+        const uint32 args[] = {allocator, buckets};
+        if (buckets && !cfp_call("CFAllocatorDeallocate", args, NELEM(args), NULL))
+            return -1;
+    }
+    return 1;
 }
 
 static uint32 dictionary_count_value(uint32 object, uint32 value)
