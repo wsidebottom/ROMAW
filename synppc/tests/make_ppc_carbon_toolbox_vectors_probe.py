@@ -4031,12 +4031,67 @@ COMPANION_INTERNATIONAL_LIBRARIES = (
     ("TextUtils", ("__NewString", "__SetString", "__UpperString", "__RelString", "__EqualString")),
     ("StringCompare", ("__TypeSelectClear", "__IUScriptOrder")),
     ("ScriptUtils", ("__FindCharInSet", "__ScriptToRange")),
+    (
+        "MemoryMgr",
+        (
+            "__NewHandle",
+            "__GetHandleSize",
+            "__SetHandleSize",
+            "__HLockQ",
+            "__HGetStateQ",
+            "__HUnlockQ",
+            "__DisposeHandle",
+            "__NewPtr",
+            "__GetPtrSize",
+            "__DisposePtr",
+        ),
+    ),
+    ("Resources", ("__CurResFile", "__Get1Resource", "__ResError", "__Count1Resources")),
     ("ControlsLib", ("__NewControl", "__TrackControl", "__DisposeControl")),
 )
 
 
 def international_companion_operations(probe, call):
     p = probe.p
+
+    handle_slot = probe.far_raw(bytes(4))[1]
+    call("__NewHandle", 0x200, 16)
+    p.nonzero("MemoryMgr allocates a cleared handle")
+    companion_save_word(probe, handle_slot)
+    probe.arguments([probe.slot(handle_slot)], 0)
+    p.emit(0x80630000, 0x80630000)
+    p.expect(0, "MemoryMgr clears newly allocated handle data")
+    call("__GetHandleSize", 0, probe.slot(handle_slot))
+    p.expect(16, "MemoryMgr reports the requested handle size")
+    call("__SetHandleSize", 0, probe.slot(handle_slot), 32)
+    call("__GetHandleSize", 0, probe.slot(handle_slot))
+    p.expect(32, "MemoryMgr resizes handles in the shared guest heap")
+    call("__HLockQ", 0, probe.slot(handle_slot))
+    call("__HGetStateQ", 0, probe.slot(handle_slot))
+    p.expect(0xFFFFFF80, "MemoryMgr reports the signed locked handle state")
+    call("__HUnlockQ", 0, probe.slot(handle_slot))
+    call("__DisposeHandle", 0, probe.slot(handle_slot))
+
+    pointer_slot = probe.far_raw(bytes(4))[1]
+    call("__NewPtr", 0x600, 24)
+    p.nonzero("MemoryMgr allocates a cleared system-heap pointer")
+    companion_save_word(probe, pointer_slot)
+    probe.arguments([probe.slot(pointer_slot)], 0)
+    p.emit(0x80630000)
+    p.expect(0, "MemoryMgr clears newly allocated pointer data")
+    call("__GetPtrSize", 0, probe.slot(pointer_slot))
+    p.expect(24, "MemoryMgr recovers the allocated pointer size")
+    call("__DisposePtr", 0, probe.slot(pointer_slot))
+
+    call("__CurResFile")
+    p.nonzero("Resources identifies the current resource file")
+    nonexistent_type = int.from_bytes(b"QM9~", "big")
+    call("__Get1Resource", nonexistent_type, 42)
+    p.expect(0, "Resources returns a null handle for an absent resource")
+    call("__ResError")
+    p.expect(0, "Resources clears ResError after Get1Resource misses in a valid map")
+    call("__Count1Resources", nonexistent_type)
+    p.expect(0, "Resources counts zero entries for an absent resource type")
 
     date = probe.far_raw(struct.pack(">7h", 2000, 2, 29, 12, 34, 56, 3))
     result = probe.far_raw(bytes(4))

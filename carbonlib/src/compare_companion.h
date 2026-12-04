@@ -538,4 +538,201 @@ static int carbon_compare___IUMagWPString(ROMlib_carbon_ppc_frame* call)
     return compare_companion_magnitude(&reference, call, true, false, true);
 }
 
+struct compare_companion_type_item {
+    bool available;
+    int16_t script;
+    uint32 string;
+};
+
+static int compare_companion_type_item(const ROMlib_carbon_reference* reference, uint32 callback, uint32 context,
+                                       int index, struct compare_companion_type_item* item)
+{
+    _Alignas(8) uint16 script = 0;
+    _Alignas(8) uint32 string = 0;
+    const uint32 args[] = {callback, 0x3f90, (uint32)index, US_TO_SYN68K(&script), US_TO_SYN68K(&string), context};
+    uint32 present;
+    if (!cfp_private(reference, 0x29e4, args, NELEM(args), &present))
+        return 0;
+    *item = (struct compare_companion_type_item){present != 0, (int16_t)CW(script), CL(string)};
+    return 1;
+}
+
+static int compare_companion_type_copy(ROMlib_type_select_record* destination,
+                                       const struct compare_companion_type_item* item)
+{
+    Byte length;
+    if (!toolbox_utils_read_byte(item->string, &length))
+        return 0;
+    if (length > sizeof destination->keys - 1)
+        length = sizeof destination->keys - 1;
+    if (!cfp_move(US_TO_SYN68K(destination->keys + 1), item->string + 1, length))
+        return 0;
+    destination->script = CW(item->script);
+    destination->keys[0] = length;
+    return 1;
+}
+
+static bool compare_companion_type_matches(int order, int mode)
+{
+    return order == mode || (!mode && order > 0);
+}
+
+static int compare_companion_restore_resource_file(const ROMlib_carbon_reference* reference, uint32 file,
+                                                   uint32 duplicate, uint32 original)
+{
+    const int restored = cfp_private(reference, 0x28dc, &file, 1, NULL);
+    return (duplicate == original || cfp_private(reference, 0x299c, &duplicate, 1, NULL)) && restored;
+}
+
+static int carbon_compare___TypeSelectFindItem(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = compare_companion_reference("__TypeSelectFindItem", 0x1a48, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 record = call->words[0], callback = call->words[3], context = call->words[4];
+    const int count = (int16_t)call->words[1];
+    int mode = (int16_t)call->words[2];
+    int first = 0, last = 0, best = 0;
+    _Alignas(8) ROMlib_type_select_record preferred = {0};
+    const uint32 preferred_address = US_TO_SYN68K(&preferred);
+    for (int index = 1; index <= count; ++index) {
+        struct compare_companion_type_item item;
+        if (!compare_companion_type_item(&reference, callback, context, index, &item))
+            return 0;
+        if (!item.available)
+            break;
+        if (!item.string)
+            continue;
+        if (!first)
+            first = index;
+        last = index;
+        const uint32 compare[] = {record, (int32_t)item.script, item.string};
+        uint32 order;
+        if (!cfp_private(&reference, 0x29fc, compare, NELEM(compare), &order))
+            return 0;
+        if (!compare_companion_type_matches(-(int16_t)order, mode))
+            continue;
+        if (best) {
+            const uint32 ordered[] = {preferred_address + 6, item.string, (int32_t)(int16_t)CW(preferred.script),
+                                      (int32_t)item.script,  (uint32)-7,  (uint32)-7};
+            if (!cfp_private(&reference, 0x2a14, ordered, NELEM(ordered), &order))
+                return 0;
+            if (!compare_companion_type_matches((int16_t)order, mode))
+                continue;
+        }
+        if (!compare_companion_type_copy(&preferred, &item))
+            return 0;
+        best = index;
+    }
+    Byte length;
+    if (!toolbox_utils_read_byte(record + 6, &length))
+        return 0;
+    if ((length && best) || !first) {
+        call->words[0] = best;
+        return 1;
+    }
+
+    const int initial = mode > 0 ? first : last;
+    if (mode <= 0)
+        mode = -1;
+    struct compare_companion_type_item item;
+    if (!compare_companion_type_item(&reference, callback, context, initial, &item))
+        return 0;
+    if (!item.available || !item.string) {
+        call->words[0] = best;
+        return 1;
+    }
+    if (!compare_companion_type_copy(&preferred, &item))
+        return 0;
+    best = initial;
+    for (int index = first; index <= count; ++index) {
+        if (!compare_companion_type_item(&reference, callback, context, index, &item))
+            return 0;
+        if (!item.available)
+            break;
+        if (!item.string)
+            continue;
+        const uint32 compare[] = {preferred_address, (int32_t)item.script, item.string};
+        uint32 order;
+        if (!cfp_private(&reference, 0x29fc, compare, NELEM(compare), &order))
+            return 0;
+        if (compare_companion_type_matches((int16_t)order, mode)) {
+            if (!compare_companion_type_copy(&preferred, &item))
+                return 0;
+            best = index;
+        }
+    }
+    call->words[0] = best;
+    return 1;
+}
+
+static int carbon_compare___SetIntlResource(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = compare_companion_reference("__SetIntlResource", 0x255c, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 file = (int32_t)(int16_t)call->words[0], id = (int32_t)(int16_t)call->words[1];
+    const uint32 resource = call->words[2];
+    _Alignas(8) uint32 copy = CL(resource);
+    const uint32 output = US_TO_SYN68K(&copy);
+    uint32 status;
+    if (!cfp_private(&reference, 0x2894, &output, 1, &status))
+        return 0;
+    if (status)
+        return 1;
+
+    const uint32 duplicate = CL(copy);
+    uint32 previous;
+    if (!cfp_private(&reference, 0x28ac, NULL, 0, &previous) || !cfp_private(&reference, 0x28c4, NULL, 0, &status))
+        return 0;
+    if (status)
+        return duplicate == resource || cfp_private(&reference, 0x299c, &duplicate, 1, NULL);
+    if (!cfp_private(&reference, 0x28dc, &file, 1, NULL) || !cfp_private(&reference, 0x28c4, NULL, 0, &status))
+        return 0;
+    if (status)
+        return duplicate == resource || cfp_private(&reference, 0x299c, &duplicate, 1, NULL);
+
+    const uint32 type = UINT32_C(0x494e544c);
+    const uint32 lookup[] = {type, id};
+    uint32 old_resource;
+    _Alignas(8) Byte name[256] = {0};
+    if (!cfp_private(&reference, 0x28f4, lookup, NELEM(lookup), &old_resource) ||
+        !cfp_private(&reference, 0x28c4, NULL, 0, &status))
+        return 0;
+    if (!status && old_resource) {
+        _Alignas(8) uint32 old_type;
+        _Alignas(8) uint16 old_id;
+        const uint32 info[] = {old_resource, US_TO_SYN68K(&old_id), US_TO_SYN68K(&old_type), US_TO_SYN68K(name)};
+        if (!cfp_private(&reference, 0x290c, info, NELEM(info), NULL) ||
+            !cfp_private(&reference, 0x2924, &old_resource, 1, NULL) ||
+            !cfp_private(&reference, 0x28c4, NULL, 0, &status))
+            return 0;
+        if (status)
+            return compare_companion_restore_resource_file(&reference, previous, duplicate, resource);
+    }
+    const Byte saved_length = name[0];
+    name[0] = 0;
+    const uint32 add[] = {duplicate, type, id, US_TO_SYN68K(name)};
+    if (!cfp_private(&reference, 0x293c, add, NELEM(add), NULL) || !cfp_private(&reference, 0x28c4, NULL, 0, &status))
+        return 0;
+    if (status) {
+        if (old_resource) {
+            name[0] = saved_length;
+            const uint32 restore[] = {old_resource, type, id, US_TO_SYN68K(name)};
+            if (!cfp_private(&reference, 0x293c, restore, NELEM(restore), NULL))
+                return 0;
+        }
+        return compare_companion_restore_resource_file(&reference, previous, duplicate, resource);
+    }
+    const uint32 writable[] = {duplicate, 0x20};
+    const int updated =
+        cfp_private(&reference, 0x2954, writable, NELEM(writable), NULL) &&
+        cfp_private(&reference, 0x28c4, NULL, 0, NULL) && cfp_private(&reference, 0x296c, &duplicate, 1, NULL) &&
+        cfp_private(&reference, 0x28c4, NULL, 0, NULL) && cfp_private(&reference, 0x2984, &file, 1, NULL) &&
+        cfp_private(&reference, 0x28c4, NULL, 0, NULL);
+    return cfp_private(&reference, 0x28dc, &previous, 1, NULL) && updated;
+}
+
 #endif

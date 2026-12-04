@@ -396,4 +396,439 @@ static int carbon_text___UppercaseStripDiacritics(ROMlib_carbon_ppc_frame* call)
     return text_companion_transform(&reference, call->words[0], call->words[1], call->words[2], 0x600, &call->words[0]);
 }
 
+static int text_companion_key_modifiers(uint32 layout, uint16* key)
+{
+    uint32 script, handle = 0;
+    if (!cfp_get(0xba0, &script))
+        return 0;
+    if (!script || script == UINT32_MAX)
+        return 1;
+    if (!cfp_get(script + 0x176, &handle))
+        return 0;
+    if (!handle)
+        return 1;
+    uint32 process, active_layout;
+    if (!cfp_get(0x2b6, &process) || !cfp_get(process + 0xe, &active_layout))
+        return 0;
+    if (layout != active_layout)
+        return 1;
+    uint32 entries;
+    uint16 count;
+    Byte keyboard;
+    if (!cfp_get(handle, &entries) || !toolbox_utils_read_half(entries, &count) ||
+        !toolbox_utils_read_byte(0x21e, &keyboard))
+        return 0;
+    for (unsigned index = 0; index < count; ++index) {
+        const uint32 entry = entries + 2 + index * 8;
+        uint16 device, match, mask, rewrite;
+        if (!toolbox_utils_read_half(entry, &device) || !toolbox_utils_read_half(entry + 2, &match) ||
+            !toolbox_utils_read_half(entry + 4, &mask))
+            return 0;
+        if (device != keyboard || (*key & mask) != match)
+            continue;
+        if (!toolbox_utils_read_half(entry + 6, &rewrite))
+            return 0;
+        *key = (*key & ~mask) | (rewrite & mask);
+        break;
+    }
+    return 1;
+}
+
+static int text_companion_dead_definition(uint32 layout, Byte table, Byte key, uint32* definition, uint16* pairs)
+{
+    uint16 tables, count;
+    if (!toolbox_utils_read_half(layout + 0x102, &tables))
+        return 0;
+    uint32 address = layout + 0x104 + tables * 128u;
+    if (address < layout || !toolbox_utils_read_half(address, &count))
+        return 0;
+    address += 2;
+    for (unsigned index = 0; index < count; ++index) {
+        Byte entry_table, entry_key;
+        if (!toolbox_utils_read_byte(address, &entry_table) || !toolbox_utils_read_byte(address + 1, &entry_key) ||
+            !toolbox_utils_read_half(address + 2, pairs))
+            return 0;
+        if (entry_table == table && entry_key == key) {
+            *definition = address;
+            return 1;
+        }
+        const uint32 next = address + 6 + 2 * (uint32)*pairs;
+        if (next <= address)
+            return 0;
+        address = next;
+    }
+    *definition = 0;
+    return 1;
+}
+
+static int text_companion_dead_result(uint32 layout, uint32 pending, Byte translated, uint32* output)
+{
+    const uint32 state = layout + pending + 0x104;
+    uint16 pairs;
+    if (state < layout || !toolbox_utils_read_half(state, &pairs))
+        return 0;
+    for (unsigned index = 0; index < pairs; ++index) {
+        const uint32 address = state + 2 + index * 2;
+        Byte base;
+        if (!toolbox_utils_read_byte(address, &base))
+            return 0;
+        if (base == translated) {
+            Byte combined;
+            if (!toolbox_utils_read_byte(address + 1, &combined))
+                return 0;
+            *output = combined;
+            return 1;
+        }
+    }
+    uint16 accent;
+    if (!toolbox_utils_read_half(state + 2 + pairs * 2u, &accent))
+        return 0;
+    *output = ((uint32)accent << 16) | translated;
+    return 1;
+}
+
+static int carbon_text___KeyTranslate(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = text_companion_reference("__KeyTranslate", 0x15c4, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 layout = call->words[0], state_address = call->words[2];
+    uint16 key = call->words[1];
+    if (!text_companion_key_modifiers(layout, &key))
+        return 0;
+    const Byte scan_code = key & 0x7f;
+    const bool released = (key & 0x80) != 0;
+    Byte table, translated;
+    if (!toolbox_utils_read_byte(layout + 2 + (key >> 8), &table) ||
+        !toolbox_utils_read_byte(layout + 0x104 + 128u * table + scan_code, &translated))
+        return 0;
+    call->words[0] = translated;
+    if (translated) {
+        uint32 pending;
+        if (released)
+            return 1;
+        if (!cfp_get(state_address, &pending))
+            return 0;
+        return !pending || (cfp_write(state_address, 0) &&
+                            text_companion_dead_result(layout, pending, translated, &call->words[0]));
+    }
+
+    uint32 definition;
+    uint16 pairs;
+    if (!text_companion_dead_definition(layout, table, scan_code, &definition, &pairs))
+        return 0;
+    if (!definition)
+        return 1;
+    uint16 unmatched;
+    if (released) {
+        if (!toolbox_utils_read_half(definition + 4 + 2u * pairs, &unmatched))
+            return 0;
+        call->words[0] = unmatched;
+        return 1;
+    }
+    uint16 carried = 0;
+    uint32 pending;
+    if (!cfp_get(state_address, &pending))
+        return 0;
+    if (pending) {
+        const uint32 old_state = layout + pending + 0x104;
+        uint16 old_pairs;
+        if (old_state < layout || !toolbox_utils_read_half(old_state, &old_pairs) ||
+            !toolbox_utils_read_half(old_state + 2 + 2u * old_pairs, &carried))
+            return 0;
+    }
+    if (pairs) {
+        call->words[0] = carried;
+        return cfp_write(state_address, definition - layout - 0x102);
+    }
+    if (!toolbox_utils_read_half(definition + 4, &unmatched))
+        return 0;
+    call->words[0] = ((uint32)carried << 16) | (int32_t)(int16_t)unmatched;
+    return cfp_write(state_address, 0);
+}
+
+static bool text_companion_double_byte_script(int16_t script)
+{
+    return script == 1 || script == 2 || script == 3 || script == 25;
+}
+
+static int text_companion_script_record(int16_t script, uint32* record)
+{
+    uint32 globals;
+    if (!cfp_get(0xba0, &globals))
+        return 0;
+    *record = 0;
+    return !globals || cfp_get(globals + 0x72 + script * 4, record);
+}
+
+static int text_companion_byte_role(uint32 record, uint32 address, int8_t* role)
+{
+    Byte byte, kind;
+    if (!toolbox_utils_read_byte(address, &byte) || !toolbox_utils_read_byte(record + 0x160 + byte, &kind))
+        return 0;
+    *role = (int8_t)kind;
+    return 1;
+}
+
+static int text_companion_byte_type(uint32 record, uint32 text, uint16 offset, uint32* result)
+{
+    int8_t current;
+    if (!text_companion_byte_role(record, text + offset, &current))
+        return 0;
+    *result = current == -1 ? UINT32_MAX : 0;
+    if (!offset || current == 1)
+        return 1;
+    unsigned lead_count = 0;
+    while (lead_count < offset) {
+        int8_t previous;
+        if (!text_companion_byte_role(record, text + offset - lead_count - 1, &previous))
+            return 0;
+        if (previous != -1)
+            break;
+        ++lead_count;
+    }
+    *result = (lead_count & 1) ? 1 : current ? UINT32_MAX : 0;
+    return 1;
+}
+
+static int text_companion_character_table(uint32 data, uint32 text, uint32* result)
+{
+    uint16 sections;
+    if (!toolbox_utils_read_half(data + 4, &sections))
+        return 0;
+    *result = 0;
+    for (unsigned index = 0; index < sections; ++index) {
+        const uint32 descriptor = data + 0xc + index * 16;
+        uint32 kind;
+        if (!cfp_get(descriptor, &kind))
+            return 0;
+        if (kind != UINT32_C(0x63747970))
+            continue;
+        uint32 offset;
+        Byte initial;
+        uint16 category;
+        if (!cfp_get(descriptor + 8, &offset) || !toolbox_utils_read_byte(text, &initial) ||
+            !toolbox_utils_read_half(data + offset + 2 * initial, &category))
+            return 0;
+        if (category & 0xf0) {
+            Byte terminal;
+            const uint32 suffix = ((uint32)(int32_t)(int16_t)category << 1) & 0x01fffe00;
+            if (!toolbox_utils_read_byte(text + 1, &terminal) ||
+                !toolbox_utils_read_half(data + offset + suffix + 2 * terminal, &category))
+                return 0;
+        }
+        *result = (int32_t)(int16_t)category;
+        break;
+    }
+    return 1;
+}
+
+static int carbon_text_TUCharacterByteType(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = text_companion_reference("TUCharacterByteType", 0x17e8, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 text = call->words[0];
+    const uint16 offset = call->words[1];
+    const int16_t script = call->words[2];
+    call->words[0] = 0;
+    if (!text_companion_double_byte_script(script))
+        return 1;
+    uint32 record;
+    return text_companion_script_record(script, &record) &&
+           (!record || text_companion_byte_type(record, text, offset, &call->words[0]));
+}
+
+static int carbon_text_TUCharacterType(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = text_companion_reference("TUCharacterType", 0x1a28, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 text = call->words[0];
+    uint16 offset = call->words[1];
+    const int16_t script = call->words[2];
+    uint32 record;
+    call->words[0] = 0;
+    if (!text_companion_script_record(script, &record))
+        return 0;
+    if (!record)
+        return 1;
+    if (!text_companion_double_byte_script(script)) {
+        const uint32 classify[] = {text, offset, record};
+        return cfp_private(&reference, 0x1940, classify, NELEM(classify), &call->words[0]);
+    }
+    uint32 resource, data;
+    if (!cfp_get(record + 0x260, &resource))
+        return 0;
+    if (!resource)
+        return 1;
+    if (!cfp_get(resource, &data))
+        return 0;
+    if (!data && (!cfp_private(&reference, 0x3a58, &resource, 1, NULL) || !cfp_get(resource, &data)))
+        return 0;
+    if (!data)
+        return 1;
+    uint32 state;
+    if (!cfp_private(&reference, 0x3a70, &resource, 1, &state) || !cfp_private(&reference, 0x3a88, &resource, 1, NULL))
+        return 0;
+    uint32 role;
+    int ok = text_companion_byte_type(record, text, offset, &role);
+    if (ok && role == 1)
+        --offset;
+    if (ok)
+        ok = cfp_get(resource, &data) && text_companion_character_table(data, text + offset, &call->words[0]);
+    const uint32 restore[] = {resource, state};
+    return cfp_private(&reference, 0x3aa0, restore, NELEM(restore), NULL) && ok;
+}
+
+static int carbon_text_TUFillParseTable(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = text_companion_reference("TUFillParseTable", 0x1bdc, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 output = call->words[0];
+    const int16_t script = call->words[1];
+    Byte* destination = ROMlib_carbon_guest_memory(output, 256, 1);
+    if (!destination)
+        return 0;
+    uint32 record = 0;
+    if (text_companion_double_byte_script(script) && !text_companion_script_record(script, &record))
+        return 0;
+    if (!record)
+        memset(destination, 0, 256);
+    else {
+        const Byte* classes = ROMlib_carbon_guest_memory(record + 0x160, 256, 0);
+        if (!classes)
+            return 0;
+        for (unsigned index = 0; index < 256; ++index)
+            destination[index] = classes[index] == UINT8_MAX;
+    }
+    call->words[0] = 1;
+    return 1;
+}
+
+static int text_companion_munger(const ROMlib_carbon_reference* reference, uint32 handle, int32_t start, uint32 search,
+                                 int32_t search_size, uint32 replacement, int32_t replacement_size, int32_t end,
+                                 int32_t spare, uint32* result)
+{
+    uint32 physical;
+    if (!cfp_private(reference, 0x3a10, &handle, 1, &physical))
+        return 0;
+    if (!end)
+        end = physical;
+    *result = UINT32_MAX;
+    if ((int32_t)physical < 0 || start < 0 || end < start || (uint32)end > physical || replacement_size < 0 ||
+        spare < 0)
+        return 1;
+
+    const bool insertion = search_size == 0;
+    if (search_size < 0)
+        search_size = end - start;
+    if (search_size > end - start)
+        return 1;
+
+    uint32 base;
+    if (!cfp_get(handle, &base))
+        return 0;
+    int32_t position = start;
+    if (search_size && search) {
+        const void* needle = ROMlib_carbon_guest_memory(search, search_size, 0);
+        const Byte* source = ROMlib_carbon_guest_memory(base + start, end - start, 0);
+        if (!needle || !source)
+            return 0;
+        const int32_t last = end - search_size;
+        for (; position <= last; ++position) {
+            if (!memcmp(source + (position - start), needle, search_size))
+                break;
+        }
+        if (position > last)
+            return 1;
+        if (!replacement) {
+            *result = position;
+            return 1;
+        }
+    }
+
+    *result = position;
+    if (!replacement_size && insertion)
+        return 1;
+    const int64_t logical = (int64_t)end - search_size + replacement_size;
+    if (logical + spare > INT32_MAX)
+        return 1;
+    const bool resize =
+        replacement_size != search_size && ((int32_t)physical < logical || (int32_t)physical - logical > spare);
+    const int32_t move_size = end - position - search_size;
+    const uint32 first = base + position;
+    Byte* saved = NULL;
+    if (replacement_size && replacement && (uint64)replacement + replacement_size > base &&
+        (uint64)base + physical > replacement) {
+        const void* source = ROMlib_carbon_guest_memory(replacement, replacement_size, 0);
+        if (!source)
+            return 0;
+        saved = malloc(replacement_size);
+        if (!saved)
+            return 1;
+        memcpy(saved, source, replacement_size);
+    }
+
+    bool ok = true;
+    if (replacement_size < search_size && move_size)
+        ok = cfp_move(first + replacement_size, first + search_size, move_size);
+    if (ok && resize) {
+        const uint32 args[] = {handle, (uint32)(logical + spare)};
+        uint32 error;
+        ok = cfp_private(reference, 0x3ad0, args, NELEM(args), NULL);
+        if (ok && replacement_size) {
+            ok = cfp_private(reference, 0x3a28, NULL, 0, &error);
+            if (ok && error) {
+                free(saved);
+                return 1;
+            }
+        }
+        if (ok)
+            ok = cfp_get(handle, &base);
+    }
+    const uint32 destination = base + position;
+    if (ok && replacement_size > search_size && move_size)
+        ok = cfp_move(destination + replacement_size, destination + search_size, move_size);
+    if (ok && replacement_size) {
+        if (saved) {
+            void* output = ROMlib_carbon_guest_memory(destination, replacement_size, 1);
+            ok = output != NULL;
+            if (output)
+                memcpy(output, saved, replacement_size);
+        }
+        else
+            ok = cfp_move(destination, replacement, replacement_size);
+    }
+    free(saved);
+    if (ok)
+        *result = position + replacement_size;
+    return ok;
+}
+
+static int carbon_text___Munger(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = text_companion_reference("__Munger", 0x4b8, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return text_companion_munger(&reference, call->words[0], call->words[1], call->words[2], call->words[3],
+                                 call->words[4], call->words[5], 0, 0, &call->words[0]);
+}
+
+static int carbon_text___XMunger(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = text_companion_reference("__XMunger", 0x4e0, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return text_companion_munger(&reference, call->words[2], call->words[3], call->words[4], call->words[5],
+                                 call->words[6], call->words[7], call->words[0], call->words[1], &call->words[0]);
+}
+
 #endif

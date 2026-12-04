@@ -741,8 +741,8 @@ PRIVATE OSErr ppc_register_file(ppc_context* ctx, FSSpecPtr spec)
             INTEGER resource_id;
             const char* name;
         } system_members[] = {
-            {1, "ScriptUtils"},    {52, "TextServices"},  {64, "Languages"},
-            {64, "StringCompare"}, {64, "DateTimeUtils"}, {64, "TextUtils"},
+            {1, "ScriptUtils"}, {1, "Resources"},      {52, "TextServices"},  {52, "MemoryMgr"},
+            {64, "Languages"},  {64, "StringCompare"}, {64, "DateTimeUtils"}, {64, "TextUtils"},
         };
 
         for (unsigned index = 0; index < NELEM(system_members); ++index) {
