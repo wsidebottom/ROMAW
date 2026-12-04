@@ -251,6 +251,23 @@ def main():
             assert diagnostic in launch(f"{fault}-fault-cold-aot", board=board, expected=1, aot=True)
             assert diagnostic in launch(f"{fault}-fault-warm-aot", board=board, expected=1, aot=True)
 
+        for fault, descriptor, value in (
+            ("mmu-stack", 0x3028, 0),
+            ("mmu-protected-stack", 0x3028, 0xB045),
+            ("mmu-vector", 0x3000, 0),
+        ):
+            board = work / f"exception-{fault}-fault.img"
+            data = firmware()
+            struct.pack_into(">I", data, descriptor, value)
+            # After enabling TC, logical $8014 fetches from physical $9014.
+            struct.pack_into(">H", data, 0x9014, 0x4E40)  # TRAP #0
+            board.write_bytes(data)
+            diagnostic = "68040 exception vector 32 could not be delivered at $00008016 (status 2)."
+            assert diagnostic in launch(f"{fault}-fault-checked", "-notnative", board=board, expected=1)
+            assert diagnostic in launch(f"{fault}-fault-jit", board=board, expected=1)
+            assert diagnostic in launch(f"{fault}-fault-cold-aot", board=board, expected=1, aot=True)
+            assert diagnostic in launch(f"{fault}-fault-warm-aot", board=board, expected=1, aot=True)
+
         too_short = work / "short.img"
         too_short.write_bytes(b"\0" * 7)
         assert "Unable to load 68040 RAM image" in launch("short-image", board=too_short, expected=1)
