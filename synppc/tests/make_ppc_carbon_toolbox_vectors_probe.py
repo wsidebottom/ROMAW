@@ -20367,6 +20367,13 @@ TOOLBOX_UTILS_CHECKS = (
 
 
 STDLIB_COMPANION_CHECKS = (
+    "calloc",
+    "fgets",
+    "free",
+    "realloc",
+    "strtod",
+    "vec_free",
+    "vec_malloc",
     "atoi",
     "fgetc",
     "getc",
@@ -20391,6 +20398,11 @@ STDLIB_COMPANION_CHECKS = (
 )
 
 
+def companion_save_word(probe, offset):
+    probe.p.emit(0x7C651B78)  # Save r3 while materializing the far fixture address.
+    probe.arguments([probe.ptr(offset)], 0)
+    probe.p.emit(0x90A30000)
+
 def stdlib_companion_operations(probe):
     sample = probe.far_raw(b"Ab9\x80\0")
     other = probe.far_raw(b"Ab9\x81\0")
@@ -20402,6 +20414,11 @@ def stdlib_companion_operations(probe):
     octal = probe.far_raw(b"0108\0")
     stream = probe.far_raw(bytes(24))
     bytes_in_stream = probe.far_raw(bytes(4))
+    line = probe.far_raw(bytes(4))
+    number = probe.far_raw(b"12.5rest\0")
+    real_result = probe.far_raw(bytes(8))
+    end = probe.far_raw(bytes(4))
+    allocation = probe.far_raw(bytes(4))[1]
 
     def write(offset, value):
         probe.arguments([probe.ptr(offset), value], 0)
@@ -20459,6 +20476,51 @@ def stdlib_companion_operations(probe):
             probe.p.expect(expected, "StdCLib " + name)
         read(stream[1])
         probe.p.expect(0, "StdCLib character reads consume the buffered count")
+
+        probe.call("calloc", [4, 4], side)
+        probe.p.nonzero("StdCLib calloc allocates a guest block")
+        companion_save_word(probe, allocation)
+        probe.arguments([probe.slot(allocation)], 0)
+        probe.p.emit(0x80630000)
+        probe.p.expect(0, "StdCLib calloc initializes the payload")
+        probe.arguments([probe.slot(allocation), 0x11223344], 0)
+        probe.p.emit(0x90830000)
+        probe.call("realloc", [probe.slot(allocation), 96], side)
+        probe.p.nonzero("StdCLib realloc grows a guest block")
+        companion_save_word(probe, allocation)
+        probe.arguments([probe.slot(allocation)], 0)
+        probe.p.emit(0x80630000)
+        probe.p.expect(0x11223344, "StdCLib realloc preserves retained bytes")
+        probe.call("free", [probe.slot(allocation)], side)
+        probe.call("vec_malloc", [32], side)
+        probe.p.nonzero("StdCLib vec_malloc allocates guest storage")
+        companion_save_word(probe, allocation)
+        probe.arguments([probe.slot(allocation)], 0)
+        probe.p.emit(0x7063000F)
+        probe.p.expect(0, "StdCLib vec_malloc aligns the guest pointer to 16 bytes")
+        probe.call("vec_free", [probe.slot(allocation)], side)
+
+        write(bytes_in_stream[1], 0x410D0A42)
+        write(stream[1], 4)
+        write(stream[1] + 4, bytes_in_stream)
+        write(stream[1] + 8, bytes_in_stream)
+        write(stream[1] + 0xC, probe.ptr(bytes_in_stream[1] + 4))
+        probe.call("fgets", [line, 4, stream], side)
+        read(line[1])
+        probe.p.expect(0x410D0000, "StdCLib fgets retains the classic line ending")
+        read(stream[1])
+        probe.p.expect(1, "StdCLib fgets consumes the LF in a CRLF line ending")
+        probe.call("fgets", [line, 2, stream], side)
+        read(line[1])
+        probe.p.expect(0x42000000, "StdCLib fgets reads the byte following CRLF")
+
+        probe.call("strtod", [number, end], side)
+        probe.arguments([real_result], 0)
+        probe.p.emit(0xD8230000)
+        read(real_result[1])
+        probe.p.expect(0x40290000, "StdCLib strtod returns 12.5 in f1")
+        probe.arguments([probe.slot(end[1]), probe.ptr(number[1] + 4)], 0)
+        probe.p.equal("StdCLib strtod stops at the first non-numeric byte")
 
 
 COMPANION_TOOLBOX_LIBRARIES = {

@@ -734,4 +734,566 @@ static int carbon_list_TextListCellDrawProc(ROMlib_carbon_ppc_frame* call)
     return cfp_private(&reference, message == 1 ? 0x5914 : 0x5b1c, draw, NELEM(draw), NULL);
 }
 
+static int lists_companion_grow_entries(const ROMlib_carbon_reference* reference, uint32 list, uint32 previous,
+                                        uint32 extra, uint32 width, uint32* record, bool* grown)
+{
+    *grown = false;
+    if (previous > INT32_MAX || extra > INT32_MAX - previous || (width == 2 && previous + extra > UINT16_MAX))
+        return 1;
+    uint32 state, size;
+    if (!cfp_private(reference, 0x5fe8, &list, 1, &state) || !cfp_private(reference, 0x5d78, &list, 1, &size))
+        return 0;
+    if (size > INT32_MAX || size < 0x56 + width || previous > size - 0x56 - width || extra > INT32_MAX - size)
+        return 1;
+    if (!cfp_private(reference, 0x6000, &list, 1, NULL))
+        return 0;
+
+    const uint32 resize[] = {list, size + extra};
+    const uint32 restore[] = {list, state};
+    uint32 status;
+    const bool resized =
+        cfp_private(reference, 0x6018, resize, NELEM(resize), NULL) && cfp_private(reference, 0x5e20, NULL, 0, &status);
+    if (!cfp_private(reference, 0x6030, restore, NELEM(restore), NULL) || !resized)
+        return 0;
+    if ((int16)status)
+        return 1;
+    *grown = true;
+    return cfp_get(list, record);
+}
+
+static int lists_companion_write_rect(uint32 address, const int16 coordinates[4])
+{
+    const uint32 words[] = {CL(((uint32)(uint16)coordinates[0] << 16) | (uint16)coordinates[1]),
+                            CL(((uint32)(uint16)coordinates[2] << 16) | (uint16)coordinates[3])};
+    void* bytes = ROMlib_carbon_guest_memory(address, sizeof words, 1);
+    if (!bytes)
+        return 0;
+    memcpy(bytes, words, sizeof words);
+    return 1;
+}
+
+static int lists_companion_notify_insertion(const ROMlib_carbon_reference* reference, uint32 list, uint32 point)
+{
+    _Alignas(4) uint32 changed = CL(point);
+    const uint32 redraw[] = {list, US_TO_SYN68K(&changed)};
+    return cfp_private(reference, 0x3794, redraw, NELEM(redraw), NULL);
+}
+
+static int carbon_list__eLAddRow(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = lists_companion_reference("_eLAddRow", 0x814, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 list = call->words[2];
+    const uint32 requested_count = call->words[0];
+    const int32 count = (int16)requested_count;
+    int32 position = (int16)call->words[1];
+    call->words[0] = UINT32_MAX;
+    if (!list || count < 0)
+        return 1;
+
+    int16 bounds[4];
+    uint32 record, wide, previous;
+    if (!lists_companion_bounds(list, bounds, &record) || !cfp_private(&reference, 0x2a60, &list, 1, &wide) ||
+        !cfp_private(&reference, 0x28e4, &list, 1, &previous))
+        return 0;
+    if (bounds[0] || bounds[1]) {
+        call->words[0] = requested_count;
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+    }
+    const uint32 width = (Byte)wide ? 4 : 2;
+    const int32 columns = bounds[3] - bounds[1];
+    if (bounds[2] + count > INT16_MAX)
+        return 1;
+
+    const uint32 first_column = cfp_toc(&reference, 0x1d4) & 0xffff;
+    const uint32 requested = ((uint32)(uint16)position << 16) | first_column;
+    lists_companion_cell location;
+    bool found;
+    if (!lists_companion_query(&reference, list, requested, &location, &found))
+        return 0;
+    if (!found)
+        position = bounds[2];
+
+    if (columns > 0) {
+        const uint64_t requested_bytes = (uint64_t)count * (uint32)columns * width;
+        if (requested_bytes > INT32_MAX)
+            return 1;
+        const uint32 extra = (uint32)requested_bytes;
+        const uint32 index = found ? location.index : (uint32)(position - bounds[0]) * (uint32)columns;
+        const uint32 selected_bit = width == 4 ? UINT32_C(0x80000000) : UINT32_C(0x8000);
+        if (previous > INT32_MAX || index > previous / width || (position < bounds[0]))
+            return 1;
+        bool grown;
+        if (!lists_companion_grow_entries(&reference, list, previous, extra, width, &record, &grown))
+            return 0;
+        if (!grown)
+            return 1;
+
+        const uint32 source = record + 0x56 + index * width;
+        uint32 offset;
+        if (!lists_companion_offset(source, selected_bit, &offset))
+            return 0;
+        offset = found ? location.offset : (offset & ~selected_bit);
+        if (!cfp_move(source + extra, source, previous + width - index * width))
+            return 0;
+        for (uint32 slot = source; slot < source + extra; slot += width) {
+            const bool written = width == 4 ? cfp_write(slot, offset) : toolbox_utils_write_half(slot, (uint16)offset);
+            if (!written)
+                return 0;
+        }
+        const uint32 update[] = {list, previous + extra};
+        if (!cfp_private(&reference, 0x2934, update, NELEM(update), NULL))
+            return 0;
+    }
+
+    bounds[2] += count;
+    if (!lists_companion_write_rect(record + 0x48, bounds))
+        return 0;
+    call->words[0] = (uint32)position;
+    return columns <= 0 ||
+           lists_companion_notify_insertion(&reference, list, ((uint32)(uint16)position << 16) | first_column);
+}
+
+static int carbon_list__eLAddColumn(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = lists_companion_reference("_eLAddColumn", 0x5d0, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 list = call->words[2];
+    const uint32 requested_count = call->words[0];
+    const int32 count = (int16)requested_count;
+    int32 position = (int16)call->words[1];
+    call->words[0] = UINT32_MAX;
+    if (!list || count <= 0)
+        return 1;
+
+    int16 bounds[4];
+    uint32 record, wide;
+    if (!lists_companion_bounds(list, bounds, &record) || !cfp_private(&reference, 0x2a60, &list, 1, &wide))
+        return 0;
+    if (bounds[0] || bounds[1]) {
+        call->words[0] = requested_count;
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+    }
+    if (bounds[3] + count > INT16_MAX)
+        return 1;
+    if (position < bounds[1] || position > bounds[3])
+        position = bounds[3];
+
+    const int32 columns = bounds[3] - bounds[1], rows = bounds[2] - bounds[0];
+    const uint32 width = (Byte)wide ? 4 : 2;
+    if (rows > 0) {
+        uint32 previous;
+        if (!cfp_private(&reference, 0x28e4, &list, 1, &previous))
+            return 0;
+        const uint64_t requested = (uint64_t)rows * count * width;
+        if (columns < 0 || requested > INT32_MAX || (uint64_t)rows * columns * width > previous)
+            return 1;
+        const uint32 extra = (uint32)requested;
+        bool grown;
+        if (!lists_companion_grow_entries(&reference, list, previous, extra, width, &record, &grown))
+            return 0;
+        if (!grown)
+            return 1;
+
+        const uint32 stride = (uint32)columns * width;
+        const uint32 first = (uint32)(position - bounds[1]) * width;
+        const uint32 added = (uint32)count * width;
+        uint32 source = record + 0x56 + (uint32)(rows - 1) * stride + first;
+        uint32 target = source + extra;
+        if (!cfp_move(target, source, stride - first + width))
+            return 0;
+        for (int32 row = rows - 1; row >= 0; --row) {
+            uint32 offset;
+            if (!lists_companion_offset(source, width == 4 ? UINT32_C(0x80000000) : UINT32_C(0x8000), &offset))
+                return 0;
+            target -= added;
+            for (uint32 i = 0; i < added; i += width) {
+                const bool written =
+                    width == 4 ? cfp_write(target + i, offset) : toolbox_utils_write_half(target + i, (uint16)offset);
+                if (!written)
+                    return 0;
+            }
+            if (row) {
+                source -= stride;
+                target -= stride;
+                if (!cfp_move(target, source, stride))
+                    return 0;
+            }
+        }
+        const uint32 update[] = {list, previous + extra};
+        if (!cfp_private(&reference, 0x2934, update, NELEM(update), NULL))
+            return 0;
+    }
+
+    bounds[3] += count;
+    if (!lists_companion_write_rect(record + 0x48, bounds))
+        return 0;
+    call->words[0] = (uint32)position;
+    return lists_companion_notify_insertion(&reference, list, ((uint32)(uint16)bounds[0] << 16) | (uint16)position);
+}
+
+static int lists_companion_erase_scrollbar(const ROMlib_carbon_reference* reference, uint32 control, bool overlap)
+{
+    if (!control)
+        return 1;
+    uint32 record;
+    int16 bounds[4];
+    if (!cfp_get(control, &record) || !lists_companion_read_rect(record + 8, bounds))
+        return 0;
+    if (overlap)
+        bounds[2] += 16;
+    _Alignas(4) Rect rectangle;
+    const uint32 address = US_TO_SYN68K(&rectangle);
+    return lists_companion_write_rect(address, bounds) && cfp_private(reference, 0x5bf8, &address, 1, NULL) &&
+           cfp_private(reference, 0x6468, &address, 1, NULL);
+}
+
+static int lists_companion_size_scrollbar(const ROMlib_carbon_reference* reference, uint32 list, uint32 control,
+                                          uint32 get_bounds)
+{
+    if (!control)
+        return 1;
+    _Alignas(4) Rect rectangle;
+    const uint32 get[] = {list, US_TO_SYN68K(&rectangle)};
+    if (!cfp_private(reference, get_bounds, get, NELEM(get), NULL) ||
+        !cfp_private(reference, 0x6480, &control, 1, NULL))
+        return 0;
+    const int32 top = (int16)CW(rectangle.top), left = (int16)CW(rectangle.left);
+    const uint32 move[] = {control, (uint32)left, (uint32)top};
+    const uint32 size[] = {control, (uint32)((int16)CW(rectangle.right) - left),
+                           (uint32)((int16)CW(rectangle.bottom) - top)};
+    return cfp_private(reference, 0x6498, move, NELEM(move), NULL) &&
+           cfp_private(reference, 0x64b0, size, NELEM(size), NULL);
+}
+
+static int lists_companion_resize_view(const ROMlib_carbon_reference* reference, uint32 list, uint32 record,
+                                       int32 width, int32 height)
+{
+    int16 original[4], visible[4];
+    uint32 cell, vertical, horizontal;
+    Byte flags;
+    if (!lists_companion_read_rect(record, original) || !cfp_get(record + 0x10, &cell) ||
+        !cfp_get(record + 0x1c, &vertical) || !cfp_get(record + 0x20, &horizontal) ||
+        !toolbox_utils_read_byte(record + 0x27, &flags))
+        return 0;
+    if (!lists_companion_erase_scrollbar(reference, vertical, (flags & 0x20) != 0) ||
+        !lists_companion_erase_scrollbar(reference, horizontal, false))
+        return 0;
+    const int16 resized[] = {original[0], original[1], (int16)(original[0] + height), (int16)(original[1] + width)};
+    const uint32 cell_size[] = {cell, list};
+    if (!lists_companion_write_rect(record, resized) ||
+        !cfp_private(reference, 0x63a8, cell_size, NELEM(cell_size), NULL) || !cfp_get(list, &record) ||
+        !cfp_get(record + 0x1c, &vertical) || !cfp_get(record + 0x20, &horizontal) ||
+        !lists_companion_size_scrollbar(reference, list, vertical, 0x5544) ||
+        !lists_companion_size_scrollbar(reference, list, horizontal, 0x55d4) ||
+        !lists_companion_read_rect(record + 0x14, visible))
+        return 0;
+
+    _Alignas(4) Rect adjusted;
+    const uint32 adjusted_address = US_TO_SYN68K(&adjusted);
+    const uint32 clamp[] = {list, adjusted_address};
+    uint32 fits;
+    if (!lists_companion_write_rect(adjusted_address, visible) ||
+        !cfp_private(reference, 0x49d4, clamp, NELEM(clamp), &fits))
+        return 0;
+    if (!(Byte)fits) {
+        _Alignas(4) Rect old_view, new_view;
+        const uint32 old_address = US_TO_SYN68K(&old_view), new_address = US_TO_SYN68K(&new_view);
+        const int32 dy = (visible[0] - (int16)CW(adjusted.top)) * (int16)(cell >> 16);
+        const int32 dx = (visible[1] - (int16)CW(adjusted.left)) * (int16)cell;
+        const uint32 shift[] = {old_address, (uint32)dx, (uint32)dy};
+        const uint32 intersect[] = {new_address, old_address, old_address};
+        const uint32 draw[] = {list, adjusted_address, 0};
+        if (!lists_companion_write_rect(old_address, original) || !lists_companion_write_rect(new_address, resized) ||
+            !cfp_private(reference, 0x6468, &new_address, 1, NULL) ||
+            !cfp_private(reference, 0x64c8, shift, NELEM(shift), NULL) ||
+            !cfp_private(reference, 0x5e68, intersect, NELEM(intersect), NULL) ||
+            !cfp_private(reference, 0x5420, &old_address, 1, NULL) ||
+            !cfp_private(reference, 0x4b18, draw, NELEM(draw), NULL))
+            return 0;
+    }
+    return cfp_private(reference, 0x4048, &list, 1, NULL);
+}
+
+static int carbon_list__eLSize(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = lists_companion_reference("_eLSize", 0x21c4, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 list = call->words[2];
+    const int16 width = (int16)call->words[0], height = (int16)call->words[1];
+    if (!list || width < 0 || height < 0)
+        return 1;
+    _Alignas(4) uint32 saved = 0;
+    const uint32 output = US_TO_SYN68K(&saved);
+    uint32 record, port;
+    if (!cfp_get(list, &record) || !cfp_private(&reference, 0x5c28, &output, 1, NULL) ||
+        !cfp_private(&reference, 0x2630, &list, 1, &port) || !cfp_private(&reference, 0x5e80, &port, 1, NULL))
+        return 0;
+    const bool resized = lists_companion_resize_view(&reference, list, record, width, height);
+    const uint32 restore = CL(saved);
+    return cfp_private(&reference, 0x5e80, &restore, 1, NULL) && resized;
+}
+
+static uint32 lists_companion_decode_entry(const Byte* bytes, uint32 width)
+{
+    if (width == 4) {
+        uint32 value;
+        memcpy(&value, bytes, sizeof value);
+        return CL(value);
+    }
+    uint16 value;
+    memcpy(&value, bytes, sizeof value);
+    return CW(value);
+}
+
+static void lists_companion_encode_entry(Byte* bytes, uint32 width, uint32 value)
+{
+    if (width == 4) {
+        const uint32 encoded = CL(value);
+        memcpy(bytes, &encoded, sizeof encoded);
+    }
+    else {
+        const uint16 encoded = CW((uint16)value);
+        memcpy(bytes, &encoded, sizeof encoded);
+    }
+}
+
+static int lists_companion_remove_range(const ROMlib_carbon_reference* reference, ROMlib_carbon_ppc_frame* call,
+                                        bool rows)
+{
+    const uint32 list = call->words[2];
+    if (!list)
+        return 1;
+    const int32 count = (int16)call->words[0], position = (int16)call->words[1];
+    const unsigned coordinate = rows ? 0 : 1;
+    uint32 record;
+    int16 bounds[4];
+    if (!lists_companion_bounds(list, bounds, &record))
+        return 0;
+    const int32 first = bounds[coordinate], end = bounds[coordinate + 2];
+    if (!count || (position == first && count >= end - first)) {
+        const uint32 reset[] = {list, rows};
+        const uint32 changed = ((uint32)(uint16)bounds[0] << 16) | (uint16)bounds[1];
+        return cfp_private(reference, 0x4cbc, reset, NELEM(reset), NULL) &&
+               lists_companion_notify_insertion(reference, list, changed);
+    }
+    if (count < 0 || position < first || position >= end)
+        return 1;
+    /* Non-zero origins use absolute indices in the saved index-table workers. */
+    if (bounds[0] || bounds[1])
+        return ROMlib_carbon_invoke_frame(reference->function, call);
+
+    const uint32 removed = (uint32)MIN(count, end - position);
+    const uint32 columns = (uint16)bounds[3], height = (uint16)bounds[2];
+    if (bounds[2] < 0 || bounds[3] < 0)
+        return 0;
+    if (!rows && !height)
+        return 1;
+
+    uint32 wide, index_size, index_capacity, payload, payload_size, data_address;
+    if (!cfp_private(reference, 0x2a60, &list, 1, &wide) || !cfp_private(reference, 0x28e4, &list, 1, &index_size) ||
+        !cfp_private(reference, 0x5d78, &list, 1, &index_capacity) || !cfp_get(record + 0x50, &payload) ||
+        !cfp_private(reference, 0x5d78, &payload, 1, &payload_size) || !cfp_get(payload, &data_address))
+        return 0;
+    const uint32 width = (Byte)wide ? 4 : 2;
+    const uint32 selected = width == 4 ? UINT32_C(0x80000000) : UINT32_C(0x8000);
+    const uint32 cells = columns * height;
+    const uint32 discarded = removed * (rows ? columns : height) * width;
+    if ((uint64_t)cells * width != index_size || index_capacity > INT32_MAX ||
+        (uint64_t)index_size + width + 0x56 > index_capacity || payload_size > INT32_MAX)
+        return ROMlib_carbon_invoke_frame(reference->function, call);
+    Byte* offsets = ROMlib_carbon_guest_memory(record + 0x56, index_size + width, 1);
+    Byte* data = payload_size ? ROMlib_carbon_guest_memory(data_address, payload_size, 1) : NULL;
+    if (!offsets || (payload_size && !data))
+        return 0;
+
+    uint32 previous = 0;
+    for (uint32 index = 0; index <= cells; ++index) {
+        const uint32 offset = lists_companion_decode_entry(offsets + index * width, width) & ~selected;
+        if (offset < previous || offset > payload_size)
+            return ROMlib_carbon_invoke_frame(reference->function, call);
+        previous = offset;
+    }
+
+    uint32 output = 0, bytes_removed = 0;
+    for (uint32 index = 0; index < cells; ++index) {
+        const uint32 value = lists_companion_decode_entry(offsets + index * width, width);
+        const uint32 start = value & ~selected;
+        const uint32 following = lists_companion_decode_entry(offsets + (index + 1) * width, width) & ~selected;
+        const uint32 axis = rows ? index / columns : index % columns;
+        if (axis >= (uint32)position && axis < (uint32)position + removed)
+            bytes_removed += following - start;
+        else {
+            lists_companion_encode_entry(offsets + output * width, width, value - bytes_removed);
+            if (bytes_removed && following != start)
+                memmove(data + start - bytes_removed, data + start, following - start);
+            ++output;
+        }
+    }
+    const uint32 sentinel = lists_companion_decode_entry(offsets + index_size, width);
+    lists_companion_encode_entry(offsets + output * width, width, sentinel - bytes_removed);
+    if (bytes_removed && payload_size > previous)
+        memmove(data + previous - bytes_removed, data + previous, payload_size - previous);
+
+    bounds[coordinate + 2] -= removed;
+    const uint32 update[] = {list, index_size - discarded};
+    if (!lists_companion_write_rect(record + 0x48, bounds) ||
+        !cfp_private(reference, 0x2934, update, NELEM(update), NULL))
+        return 0;
+    const uint32 shrink_payload[] = {payload, payload_size - bytes_removed};
+    const uint32 shrink_list[] = {list, index_capacity - discarded};
+    if ((bytes_removed && !cfp_private(reference, 0x6018, shrink_payload, NELEM(shrink_payload), NULL)) ||
+        (discarded && !cfp_private(reference, 0x6018, shrink_list, NELEM(shrink_list), NULL)))
+        return 0;
+    const uint32 changed = rows ? (uint32)position << 16 : (uint32)position;
+    return lists_companion_notify_insertion(reference, list, changed);
+}
+
+static int carbon_list__eLDelRow(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = lists_companion_reference("_eLDelRow", 0x1498, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return lists_companion_remove_range(&reference, call, true);
+}
+
+static int carbon_list__eLDelColumn(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = lists_companion_reference("_eLDelColumn", 0x10a4, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return lists_companion_remove_range(&reference, call, false);
+}
+
+static int lists_companion_click_callback(const ROMlib_carbon_reference* reference, uint32 procedure, uint32 mouse,
+                                          uint32* proceed)
+{
+    const uint32 selector = 9;
+    uint32 previous;
+    uint16 opcode;
+    if (!toolbox_utils_read_half(procedure, &opcode) || !cfp_private(reference, 0x61c8, &selector, 1, &previous))
+        return 0;
+    const uint32 install[] = {selector, mouse};
+    if (!cfp_private(reference, 0x61e0, install, NELEM(install), NULL))
+        return 0;
+    const uint32 thunk[] = {US_TO_SYN68K(reference->toc) + 0x338, 0x9812, procedure};
+    const uint32 direct[] = {procedure, 0x12};
+    const bool called = opcode == 0xaafe ? cfp_private(reference, 0x61f8, direct, NELEM(direct), proceed)
+                                         : cfp_private(reference, 0x61f8, thunk, NELEM(thunk), proceed);
+    if (called && !(Byte)*proceed)
+        return 1;
+    const uint32 restore[] = {selector, previous};
+    return cfp_private(reference, 0x61e0, restore, NELEM(restore), NULL) && called;
+}
+
+static int lists_companion_track_click(const ROMlib_carbon_reference* reference, uint32 list, uint32 port,
+                                       uint32 initial, uint32 modifiers, uint32* double_click)
+{
+    _Alignas(4) Rect view;
+    _Alignas(4) uint32 mouse = CL(initial), cell = 0, previous_cell = CL(UINT32_MAX);
+    _Alignas(4) Byte selection[8] = {0};
+    _Alignas(4) uint32 control = 0;
+    const uint32 mouse_address = US_TO_SYN68K(&mouse), cell_address = US_TO_SYN68K(&cell);
+    const uint32 view_address = US_TO_SYN68K(&view), selection_address = US_TO_SYN68K(selection);
+    uint32 record;
+    if (!cfp_get(list, &record) || !cfp_move(view_address, record, sizeof view))
+        return 0;
+    const uint32 find[] = {initial, port, US_TO_SYN68K(&control)};
+    uint32 part;
+    if (!cfp_private(reference, 0x60d8, find, NELEM(find), &part))
+        return 0;
+    if ((uint16)part) {
+        const uint32 track[] = {list, CL(control), mouse_address, part};
+        if (!cfp_private(reference, 0x48a8, track, NELEM(track), NULL))
+            return 0;
+    }
+
+    const uint32 hit[] = {CL(mouse), view_address};
+    uint32 inside;
+    if (!cfp_private(reference, 0x6150, hit, NELEM(hit), &inside))
+        return 0;
+    if (!(Byte)inside)
+        return 1;
+    uint32 prior_ticks, prior_cell, procedure, ticks;
+    if (!cfp_get(list, &record) || !cfp_get(record + 0x28, &prior_ticks) || !cfp_get(record + 0x38, &prior_cell) ||
+        !cfp_get(record + 0x34, &procedure) || !cfp_private(reference, 0x6168, NULL, 0, &ticks) ||
+        !cfp_get(list, &record) || !cfp_write(record + 0x28, ticks) || !cfp_write(record + 0x2c, CL(mouse)))
+        return 0;
+    const uint32 point_to_cell[] = {list, mouse_address, cell_address};
+    if (!cfp_private(reference, 0x4c28, point_to_cell, NELEM(point_to_cell), NULL) || !cfp_get(list, &record) ||
+        !cfp_write(record + 0x38, CL(cell)))
+        return 0;
+    if (CL(cell) == prior_cell) {
+        uint32 interval;
+        if (!cfp_private(reference, 0x6180, NULL, 0, &interval))
+            return 0;
+        *double_click = ticks - prior_ticks <= interval;
+    }
+    const uint32 begin[] = {list, modifiers, selection_address};
+    if (!cfp_private(reference, 0x4550, begin, NELEM(begin), NULL))
+        return 0;
+    uint32 down;
+    do {
+        if (!cfp_get(list, &record) || !cfp_write(record + 0x30, CL(mouse)))
+            return 0;
+        if (procedure) {
+            uint32 proceed;
+            if (!lists_companion_click_callback(reference, procedure, CL(mouse), &proceed))
+                return 0;
+            if (!(Byte)proceed)
+                return 1;
+        }
+        const uint32 scroll[] = {list, mouse_address};
+        if (!cfp_private(reference, 0x4360, scroll, NELEM(scroll), NULL))
+            return 0;
+        const uint32 clamp[] = {view_address, CL(mouse)};
+        uint32 pinned;
+        if (!cfp_private(reference, 0x6210, clamp, NELEM(clamp), &pinned))
+            return 0;
+        mouse = CL(pinned);
+        const uint32 select[] = {list, selection_address, cell_address, US_TO_SYN68K(&previous_cell)};
+        if (!cfp_private(reference, 0x4c28, point_to_cell, NELEM(point_to_cell), NULL) ||
+            !cfp_private(reference, 0x448c, select, NELEM(select), NULL))
+            return 0;
+        previous_cell = cell;
+        if (!cfp_private(reference, 0x6228, &mouse_address, 1, NULL) || !cfp_private(reference, 0x6240, NULL, 0, &down))
+            return 0;
+    } while ((Byte)down);
+    return 1;
+}
+
+static int carbon_list__eLClick(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = lists_companion_reference("_eLClick", 0xdc8, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 list = call->words[2];
+    const uint32 point = call->words[0], modifiers = call->words[1];
+    call->words[0] = 0;
+    if (!list)
+        return 1;
+    _Alignas(4) uint32 saved_port = 0;
+    const uint32 output = US_TO_SYN68K(&saved_port);
+    uint32 port;
+    if (!cfp_private(&reference, 0x5c28, &output, 1, NULL) || !cfp_private(&reference, 0x2630, &list, 1, &port) ||
+        !cfp_private(&reference, 0x5e80, &port, 1, NULL))
+        return 0;
+    const bool tracked = lists_companion_track_click(&reference, list, port, point, modifiers, &call->words[0]);
+    const uint32 restore = CL(saved_port);
+    return cfp_private(&reference, 0x5e80, &restore, 1, NULL) && tracked;
+}
+
 #endif

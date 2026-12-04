@@ -15,6 +15,9 @@
 #ifndef ROMAW_CARBON_STDLIB_COMPANION_H
 #define ROMAW_CARBON_STDLIB_COMPANION_H
 
+#include "math_native.h"
+#include "synppc/src/romaw/decimal.h"
+
 static int stdlib_companion_reference(const char* name, uint32 offset, ROMlib_carbon_ppc_frame* call,
                                       ROMlib_carbon_reference* reference)
 {
@@ -1971,6 +1974,2374 @@ static int carbon_std_TrapAvailable(ROMlib_carbon_ppc_frame* call)
         return 0;
     call->words[0] = address != absent_address;
     return 1;
+}
+
+enum stdlib_allocator_operation {
+    stdlib_allocate,
+    stdlib_allocate_clear,
+    stdlib_deallocate,
+    stdlib_reallocate,
+};
+
+static int stdlib_companion_allocate(const ROMlib_carbon_reference* reference, uint32 size, uint32* output)
+{
+    *output = 0;
+    if (size >= cfp_toc(reference, 0xd70))
+        return 1;
+    if (size <= 0x4000) {
+        uint32 pool;
+        if (!cfp_private(reference, 0xe4c, &size, 1, &pool))
+            return 0;
+        if (pool)
+            return cfp_private(reference, 0xf70, &pool, 1, output);
+    }
+    return cfp_private(reference, 0x10ac, &size, 1, output);
+}
+
+static int stdlib_companion_release(const ROMlib_carbon_reference* reference, uint32 pointer, uint32 mask)
+{
+    if (!pointer || (pointer & mask) || pointer == 0xdfdfdfdf || pointer < 8)
+        return 1;
+    uint32 prefix;
+    uint16 tag;
+    if (!cfp_get(pointer - 8, &prefix) || !toolbox_utils_read_half(pointer - 4, &tag))
+        return 0;
+    if (tag == 0xdbac)
+        return 1;
+    const uint32 header = pointer - 8;
+    if (prefix == UINT32_C(0xfabcdeff))
+        return cfp_private(reference, 0x1138, &header, 1, NULL);
+    if (tag != 0xcabd || !prefix || prefix == 0xdfdfdfdf || (prefix & mask))
+        return 1;
+    const uint32 release[] = {prefix, header};
+    return cfp_private(reference, 0x1000, release, NELEM(release), NULL);
+}
+
+static int stdlib_companion_reallocate(const ROMlib_carbon_reference* reference, uint32 pointer, uint32 size,
+                                       uint32 alignment, uint32* output)
+{
+    if (!pointer)
+        return stdlib_companion_allocate(reference, size, output);
+    *output = 0;
+    const uint32 mask = alignment - 1;
+    if (!size)
+        return stdlib_companion_release(reference, pointer, mask);
+    if (pointer < 8)
+        return 1;
+
+    uint32 header;
+    if (!cfp_get(pointer - 8, &header))
+        return 0;
+    uint32 extent;
+    if (header == UINT32_C(0xfabcdeff)) {
+        uint32 storage;
+        if (!cfp_get(pointer - 4, &storage))
+            return 0;
+        if (!storage || storage == 0xdfdfdfdf)
+            return 1;
+        if (!cfp_private(reference, 0x14ed4, &storage, 1, &extent))
+            return 0;
+        if (extent < alignment + 8)
+            return 1;
+        extent -= alignment + 8;
+        uint32 resized = storage;
+        if (size != extent) {
+            if (size >= cfp_toc(reference, 0xd70) || size > UINT32_MAX - alignment - 8)
+                return 1;
+            const uint32 resize[] = {storage, size + alignment + 8};
+            if (!cfp_private(reference, 0x143f4, resize, NELEM(resize), &resized))
+                return 0;
+        }
+        if (resized) {
+            *output = pointer;
+            return 1;
+        }
+    }
+    else {
+        uint16 tag;
+        if (!toolbox_utils_read_half(pointer - 4, &tag))
+            return 0;
+        if (tag != 0xcabd || !header || header == 0xdfdfdfdf || (header & mask))
+            return 1;
+        Byte bucket;
+        if (!toolbox_utils_read_byte(header + 4, &bucket) || bucket >= 28)
+            return 0;
+        extent = 1u << (bucket + 4);
+        if (size <= extent) {
+            *output = pointer;
+            return 1;
+        }
+    }
+
+    if (!stdlib_companion_allocate(reference, size, output))
+        return 0;
+    if (!*output)
+        return 1;
+    if (!cfp_move(*output, pointer, MIN(size, extent)))
+        return 0;
+    if (header == UINT32_C(0xfabcdeff)) {
+        const uint32 release = pointer - 8;
+        return cfp_private(reference, 0x1138, &release, 1, NULL);
+    }
+    const uint32 release[] = {header, pointer - 8};
+    return cfp_private(reference, 0x1000, release, NELEM(release), NULL);
+}
+
+static int stdlib_companion_allocator(ROMlib_carbon_ppc_frame* call, const char* name, uint32 offset, uint32 alignment,
+                                      enum stdlib_allocator_operation operation)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference(name, offset, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 toc = US_TO_SYN68K(reference.toc);
+    const bool two_arguments = operation == stdlib_allocate_clear || operation == stdlib_reallocate;
+    const uint32 allocator = toc + (alignment == 16 ? 0x1bd8 : 0x1ba8);
+    const uint32 vector = two_arguments ? cfp_toc(&reference, (uint32)-0x18c) : toc + 0x1c04;
+    const uint32 target = two_arguments ? allocator : cfp_toc(&reference, (uint32)(alignment == 16 ? -0x198 : -0x194));
+    if (!cfp_write(toc + 0xd6c, alignment) || !cfp_write(vector, target) || !cfp_write(toc + 0x1c08, alignment - 1))
+        return 0;
+
+    const uint32 pointer = call->words[0], argument = call->words[1];
+    if (operation == stdlib_deallocate)
+        return stdlib_companion_release(&reference, pointer, alignment - 1);
+    if (operation == stdlib_reallocate)
+        return stdlib_companion_reallocate(&reference, pointer, argument, alignment, &call->words[0]);
+
+    const uint32 size = operation == stdlib_allocate_clear ? pointer * argument : pointer;
+    if (!stdlib_companion_allocate(&reference, size, &call->words[0]))
+        return 0;
+    return operation != stdlib_allocate_clear || !call->words[0] || cfp_clear(call->words[0], size);
+}
+
+static int carbon_std_malloc(ROMlib_carbon_ppc_frame* call)
+{
+    return stdlib_companion_allocator(call, "malloc", 0x14bc, 8, stdlib_allocate);
+}
+
+static int carbon_std_calloc(ROMlib_carbon_ppc_frame* call)
+{
+    return stdlib_companion_allocator(call, "calloc", 0x14dc, 8, stdlib_allocate_clear);
+}
+
+static int carbon_std_free(ROMlib_carbon_ppc_frame* call)
+{
+    return stdlib_companion_allocator(call, "free", 0x14fc, 8, stdlib_deallocate);
+}
+
+static int carbon_std_realloc(ROMlib_carbon_ppc_frame* call)
+{
+    return stdlib_companion_allocator(call, "realloc", 0x151c, 8, stdlib_reallocate);
+}
+
+static int carbon_std_vec_malloc(ROMlib_carbon_ppc_frame* call)
+{
+    return stdlib_companion_allocator(call, "vec_malloc", 0x153c, 16, stdlib_allocate);
+}
+
+static int carbon_std_vec_calloc(ROMlib_carbon_ppc_frame* call)
+{
+    return stdlib_companion_allocator(call, "vec_calloc", 0x155c, 16, stdlib_allocate_clear);
+}
+
+static int carbon_std_vec_free(ROMlib_carbon_ppc_frame* call)
+{
+    return stdlib_companion_allocator(call, "vec_free", 0x157c, 16, stdlib_deallocate);
+}
+
+static int carbon_std_vec_realloc(ROMlib_carbon_ppc_frame* call)
+{
+    return stdlib_companion_allocator(call, "vec_realloc", 0x159c, 16, stdlib_reallocate);
+}
+
+static int carbon_std__SA_DeletePtr(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("_SA_DeletePtr", 0x2904, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 pointer = call->words[0];
+    return cfp_private(&reference, 0x14e44, &pointer, 1, NULL) &&
+           cfp_private(&reference, 0x14e5c, NULL, 0, &call->words[0]);
+}
+
+static int carbon_std__SA_SetPtrSize(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("_SA_SetPtrSize", 0x2930, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 pointer = call->words[0];
+    uint32 status;
+    if (!cfp_private(&reference, 0x14e8c, call->words, 2, NULL) || !cfp_private(&reference, 0x14e5c, NULL, 0, &status))
+        return 0;
+    call->words[0] = status ? 0 : pointer;
+    return 1;
+}
+
+static int carbon_std__SA_GetPID(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("_SA_GetPID", 0x2978, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    _Alignas(4) uint16 address[2] = {0};
+    const uint32 output[] = {US_TO_SYN68K(address), US_TO_SYN68K(address + 1)};
+    uint32 status;
+    if (!cfp_private(&reference, 0x14e74, output, NELEM(output), &status))
+        return 0;
+    call->words[0] = status == (uint32)-0xc1e
+                         ? 0
+                         : ((uint32)(int32)(int16)CW(address[1]) << 8) | (uint32)(int32)(int16)CW(address[0]);
+    return 1;
+}
+
+static int stdlib_companion_search_order(uint32 callback, uint32 key, uint32 element, int32* order)
+{
+    const uint32 args[] = {key, element};
+    uint32 result;
+    if (!cfp_callback(callback, args, NELEM(args), &result))
+        return 0;
+    *order = (int32)result;
+    return 1;
+}
+
+static int carbon_std_bsearch(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("bsearch", 0x5a8, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 key = call->words[0], base = call->words[1], count = call->words[2];
+    const uint32 width = call->words[3], compare = call->words[4];
+    call->words[0] = 0;
+    if (!width || !count || (uint64_t)count * width > (uint64_t)UINT32_MAX - base + 1)
+        return 1;
+
+    uint32 low = 0, high = count;
+    while (low < high) {
+        const uint32 middle = low + (high - low - 1) / 2;
+        const uint32 element = base + middle * width;
+        int32 order;
+        if (!stdlib_companion_search_order(compare, key, element, &order))
+            return 0;
+        if (!order) {
+            call->words[0] = element;
+            return 1;
+        }
+        if (order < 0)
+            high = middle;
+        else
+            low = middle + 1;
+    }
+    return 1;
+}
+
+static void stdlib_companion_swap_records(Byte* a, Byte* b, uint32 width)
+{
+    for (uint32 i = 0; i < width; ++i) {
+        const Byte saved = a[i];
+        a[i] = b[i];
+        b[i] = saved;
+    }
+}
+
+/* Sift a displaced element to restore the max heap, retaining guest callback arguments. */
+static int stdlib_companion_sort_sift(Byte* data, uint32 base, uint32 width, uint32 compare, uint32 root, uint32 count)
+{
+    while (root < count / 2) {
+        uint32 child = root * 2 + 1;
+        int32 order;
+        if (child + 1 < count) {
+            if (!stdlib_companion_search_order(compare, base + child * width, base + (child + 1) * width, &order))
+                return 0;
+            if (order < 0)
+                ++child;
+        }
+        if (!stdlib_companion_search_order(compare, base + root * width, base + child * width, &order))
+            return 0;
+        if (order >= 0)
+            break;
+        stdlib_companion_swap_records(data + root * width, data + child * width, width);
+        root = child;
+    }
+    return 1;
+}
+
+static int carbon_std_qsort(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("qsort", 0x1bf0, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 base = call->words[0], count = call->words[1], width = call->words[2], compare = call->words[3];
+    if (count < 2 || !width)
+        return 1;
+    const uint64_t extent = (uint64_t)count * width;
+    if (extent > UINT32_MAX || extent > (uint64_t)UINT32_MAX - base + 1)
+        return 0;
+    Byte* data = ROMlib_carbon_guest_memory(base, (uint32)extent, 1);
+    if (!data)
+        return 0;
+
+    for (uint32 parent = count / 2; parent; --parent) {
+        if (!stdlib_companion_sort_sift(data, base, width, compare, parent - 1, count))
+            return 0;
+    }
+    for (uint32 last = count - 1; last; --last) {
+        stdlib_companion_swap_records(data, data + last * width, width);
+        if (!stdlib_companion_sort_sift(data, base, width, compare, 0, last))
+            return 0;
+    }
+    return 1;
+}
+
+static int stdlib_companion_strtod(ROMlib_carbon_ppc_frame* call, const ROMlib_carbon_reference* reference, uint32 end)
+{
+    const uint32 text = call->words[0];
+    _Alignas(4) uint16 index = 0, valid = 0;
+    _Alignas(4) Byte decimal[ROMLIB_PPC_DECIMAL_SIZE] = {0};
+    const uint32 parse[] = {text, US_TO_SYN68K(&index), US_TO_SYN68K(decimal), US_TO_SYN68K(&valid)};
+    double value;
+    if (!cfp_import(reference, 0x14f7c, "MathLib", "str2dec", parse, NELEM(parse), NULL) ||
+        !ROMlib_ppc_dec2num(decimal, &value))
+        return 0;
+    if (end && !cfp_write(end, text + (int16)CW(index)))
+        return 0;
+    memcpy(&call->floating[0], &value, sizeof value);
+    return 1;
+}
+
+static int carbon_std_atof(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("atof", 0xb4, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return stdlib_companion_strtod(call, &reference, 0);
+}
+
+static int carbon_std_strtod(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("strtod", 0x280, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return stdlib_companion_strtod(call, &reference, call->words[1]);
+}
+
+static int stdlib_companion_cvt(ROMlib_carbon_ppc_frame* call, uint32 output, int16 count, Byte style, uint32 point,
+                                uint32 sign)
+{
+    Byte* decimal = ROMlib_carbon_guest_memory(output, ROMLIB_PPC_DECIMAL_SIZE, 1);
+    if (!decimal)
+        return 0;
+    if (!ROMlib_carbon_math_binary_to_decl(call, style, count, decimal))
+        return 0;
+    if (decimal[5] == '?' && !ROMlib_carbon_math_binary_to_decl(call, 0, 32, decimal))
+        return 0;
+
+    int32 exponent = (int16)((decimal[2] << 8) | decimal[3]);
+    if (decimal[5] == '0') {
+        decimal[2] = 0;
+        decimal[3] = 0;
+        exponent = 0;
+    }
+
+    const Byte length = decimal[4];
+    const bool nonfinite = decimal[5] == 'I' || decimal[5] == 'N';
+    if (length >= ROMLIB_PPC_DECIMAL_SIZE - 5 || (!nonfinite && !cfp_write(point, (uint32)(exponent + length))) ||
+        !cfp_write(sign, (uint32)(int32)(int8)decimal[0]))
+        return 0;
+    decimal[5 + length] = 0;
+    call->words[0] = output + 5;
+    return 1;
+}
+
+static int carbon_std__cvt(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("_cvt", 0xf8, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    uint32 style;
+    if (!ROMlib_carbon_frame_word(call, 8, &style))
+        return 0;
+    return stdlib_companion_cvt(call, call->words[0], (int16)call->words[5], (Byte)style, call->words[6],
+                                call->words[7]);
+}
+
+static int carbon_std_ecvt(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("ecvt", 0x208, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 buffer = cfp_toc(&reference, (uint32)-0x1ec);
+    return stdlib_companion_cvt(call, buffer, (int16)call->words[4], 0, call->words[5], call->words[6]);
+}
+
+static int carbon_std_fcvt(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("fcvt", 0x244, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 buffer = cfp_toc(&reference, (uint32)-0x1e8);
+    return stdlib_companion_cvt(call, buffer, (int16)call->words[4], 1, call->words[5], call->words[6]);
+}
+
+/* StdCLib marks an FSSpec with this prefix so device callbacks can distinguish it from a C path. */
+typedef struct stdlib_spec_path {
+    uint32 signature;
+    Byte spec[70];
+} stdlib_spec_path;
+
+static int stdlib_companion_spec_path(uint32 input, stdlib_spec_path* storage, uint32* output)
+{
+    const void* bytes = ROMlib_carbon_guest_memory(input, sizeof storage->spec, 0);
+    if (!bytes)
+        return 0;
+    storage->signature = CL(0x00187f1b);
+    memcpy(storage->spec, bytes, sizeof storage->spec);
+    *output = US_TO_SYN68K(storage);
+    return 1;
+}
+
+static int stdlib_companion_file_access(const ROMlib_carbon_reference* reference, uint32 used_device, uint32 path,
+                                        uint32 operation, uint32 parameter, uint32* response)
+{
+    *response = UINT32_MAX;
+    Byte first = 0;
+    uint32 signature;
+    if (path && !toolbox_utils_read_byte(path, &first))
+        return 0;
+    if (!path || (!first && (!cfp_get(path, &signature) || signature != 0x00187f1b)))
+        return stdlib_companion_errno(reference, 22, 0, NULL);
+
+    const uint32 state = cfp_toc(reference, (uint32)-0x50);
+    uint32 handlers;
+    if (!cfp_get(state + 0x20, &handlers))
+        return 0;
+    if (!handlers) {
+        const uint32 code = cfp_toc(reference, (uint32)-0xa0);
+        if (!cfp_private(reference, 0x14ae4, &code, 1, &handlers))
+            return 0;
+        if (!handlers)
+            return stdlib_companion_errno(reference, 12, 0, NULL);
+        if (!cfp_write(state + 0x20, handlers))
+            return 0;
+    }
+
+    unsigned count = 0;
+    for (; count < 5; ++count) {
+        uint32 entry;
+        if (!cfp_get(handlers + 4 + count * 24, &entry))
+            return 0;
+        if (!entry)
+            break;
+    }
+
+    uint32 result = 0x40000006;
+    while (count) {
+        const uint32 device = handlers + (--count * 24);
+        uint32 procedure;
+        if (!cfp_get(device + 4, &procedure))
+            return 0;
+        const uint32 args[] = {procedure, 0xff1, path, operation, parameter};
+        if (!cfp_private(reference, 0x14dcc, args, NELEM(args), &result))
+            return 0;
+        if ((int32)result >= 0) {
+            if (used_device && !cfp_write(used_device, device))
+                return 0;
+            break;
+        }
+    }
+
+    if (!(result & 0x40000000)) {
+        *response = result;
+        return 1;
+    }
+    const uint16 error = (int16)result < 0 ? (uint16)result : 0;
+    return stdlib_companion_errno(reference, error ? 0 : result & ~0x40000000, error, NULL);
+}
+
+static int stdlib_companion_grow_file_table(const ROMlib_carbon_reference* reference, uint32 table, uint32 size,
+                                            uint32* resized)
+{
+    uint32 previous = 0;
+    *resized = 0;
+    if (table && !cfp_private(reference, 0x14ed4, &table, 1, &previous))
+        return 0;
+    if (table && (int32)size < (int32)previous) {
+        const uint32 shrink[] = {table, size};
+        *resized = table;
+        return cfp_private(reference, 0x14e8c, shrink, NELEM(shrink), NULL);
+    }
+
+    uint32 error;
+    if (!cfp_private(reference, 0x14eec, &size, 1, resized) || !cfp_private(reference, 0x14e5c, NULL, 0, &error))
+        return 0;
+    if (error || !*resized) {
+        *resized = 0;
+        return 1;
+    }
+    if (!cfp_move(*resized, table, previous) || !cfp_clear(*resized + previous, size - previous))
+        return 0;
+    return !table || cfp_private(reference, 0x14e44, &table, 1, NULL);
+}
+
+static int stdlib_companion_get_io_port(const ROMlib_carbon_reference* reference, uint32 number, uint32* port)
+{
+    const uint32 state = cfp_toc(reference, (uint32)-0x50);
+    uint32 encoded;
+    uint16 size;
+    *port = 0;
+    if (!cfp_get(number, &encoded) || !toolbox_utils_read_half(state + 0x1a, &size))
+        return 0;
+    if (!size && (!cfp_private(reference, 0xc604, NULL, 0, NULL) || !toolbox_utils_read_half(state + 0x1a, &size)))
+        return 0;
+
+    const bool allocate = (int32)encoded < 0;
+    uint32 index = allocate ? ~encoded : encoded;
+    const uint32 count = size / 20;
+    if (index >= count)
+        return stdlib_companion_errno(reference, allocate ? 22 : 9, 0, NULL);
+
+    uint32 table;
+    if (!cfp_get(state + 0x1c, &table))
+        return 0;
+    uint16 flags;
+    if (!allocate) {
+        if (!toolbox_utils_read_half(table + index * 20, &flags))
+            return 0;
+        if (!flags)
+            return stdlib_companion_errno(reference, 9, 0, NULL);
+        *port = table + index * 20;
+        return 1;
+    }
+
+    for (; index < count; ++index) {
+        if (!toolbox_utils_read_half(table + index * 20, &flags))
+            return 0;
+        if (!flags)
+            break;
+    }
+    if (index == count) {
+        const uint32 requested = size + 400;
+        uint32 new_table = 0;
+        if (requested <= INT16_MAX && !stdlib_companion_grow_file_table(reference, table, requested, &new_table))
+            return 0;
+        if (!new_table)
+            return stdlib_companion_errno(reference, 24, 0, NULL);
+        table = new_table;
+        if (!cfp_write(state + 0x1c, table) || !toolbox_utils_write_half(state + 0x1a, requested))
+            return 0;
+    }
+    *port = table + index * 20;
+    return cfp_write(number, index);
+}
+
+static int stdlib_companion_open_file(const ROMlib_carbon_reference* reference, uint32 path, uint16 flags,
+                                      uint32* descriptor)
+{
+    _Alignas(4) uint32 number = CL(UINT32_MAX), device = 0;
+    uint32 port;
+    *descriptor = UINT32_MAX;
+    if (!stdlib_companion_get_io_port(reference, US_TO_SYN68K(&number), &port))
+        return 0;
+    if (!port)
+        return 1;
+    if (!toolbox_utils_write_half(port, flags + 1) || !toolbox_utils_write_half(port + 2, 0) || !cfp_write(port + 4, 0))
+        return 0;
+
+    uint32 status;
+    const bool opened = stdlib_companion_file_access(reference, US_TO_SYN68K(&device), path, 0x6400, port, &status);
+    if (!opened || status)
+        return toolbox_utils_write_half(port, 0) && opened;
+
+    uint32 handler;
+    if (!cfp_get(port + 4, &handler) || (!handler && !cfp_write(port + 4, CL(device))))
+        return 0;
+    *descriptor = CL(number);
+    return 1;
+}
+
+static int carbon_std_remove(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("remove", 0x6ef4, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 path = call->words[0];
+    return stdlib_companion_file_access(&reference, 0, path, 0x6401, 0, &call->words[0]);
+}
+
+static int carbon_std_FSp_remove(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("FSp_remove", 0x6f20, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    stdlib_spec_path storage;
+    uint32 path;
+    if (!stdlib_companion_spec_path(call->words[0], &storage, &path))
+        return 0;
+    return stdlib_companion_file_access(&reference, 0, path, 0x6401, 0, &call->words[0]);
+}
+
+static int carbon_std_rename(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("rename", 0x6f8c, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 path = call->words[0];
+    return stdlib_companion_file_access(&reference, 0, path, 0x6402, call->words[1], &call->words[0]);
+}
+
+static int carbon_std_FSp_rename(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("FSp_rename", 0x6fb8, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    stdlib_spec_path storage;
+    uint32 path;
+    if (!stdlib_companion_spec_path(call->words[0], &storage, &path))
+        return 0;
+    return stdlib_companion_file_access(&reference, 0, path, 0x6402, call->words[1], &call->words[0]);
+}
+
+static int carbon_std_unlink(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("unlink", 0xce08, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 path = call->words[0];
+    return stdlib_companion_file_access(&reference, 0, path, 0x6401, 0, &call->words[0]);
+}
+
+static int carbon_std_FSp_unlink(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("FSp_unlink", 0xce34, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    stdlib_spec_path storage;
+    uint32 path;
+    if (!stdlib_companion_spec_path(call->words[0], &storage, &path))
+        return 0;
+    return stdlib_companion_file_access(&reference, 0, path, 0x6401, 0, &call->words[0]);
+}
+
+static int carbon_std__faccess(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("_faccess", 0xd230, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 used_device = call->words[0];
+    return stdlib_companion_file_access(&reference, used_device, call->words[1], call->words[2], call->words[3],
+                                        &call->words[0]);
+}
+
+static int carbon_std_faccess(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("faccess", 0xbe8c, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 path = call->words[0];
+    return stdlib_companion_file_access(&reference, 0, path, call->words[1], call->words[2], &call->words[0]);
+}
+
+static int carbon_std_FSp_faccess(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("FSp_faccess", 0xbec0, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    stdlib_spec_path storage;
+    uint32 path;
+    if (!stdlib_companion_spec_path(call->words[0], &storage, &path))
+        return 0;
+    return stdlib_companion_file_access(&reference, 0, path, call->words[1], call->words[2], &call->words[0]);
+}
+
+static int carbon_std___growFileTable(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("__growFileTable", 0xcea0, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 table = call->words[0];
+    return stdlib_companion_grow_file_table(&reference, table, call->words[1], &call->words[0]);
+}
+
+static int carbon_std__getIOPort(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("_getIOPort", 0xc790, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 number = call->words[0];
+    return stdlib_companion_get_io_port(&reference, number, &call->words[0]);
+}
+
+static int carbon_std_open(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("open", 0xbf30, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 path = call->words[0];
+    return stdlib_companion_open_file(&reference, path, (uint16)call->words[1], &call->words[0]);
+}
+
+static int carbon_std_FSp_open(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("FSp_open", 0xc020, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    stdlib_spec_path storage;
+    uint32 path;
+    if (!stdlib_companion_spec_path(call->words[0], &storage, &path))
+        return 0;
+    return stdlib_companion_open_file(&reference, path, (uint16)call->words[1], &call->words[0]);
+}
+
+static int carbon_std_creat(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("creat", 0xccb0, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 path = call->words[0];
+    return stdlib_companion_open_file(&reference, path, 0x301, &call->words[0]);
+}
+
+static int carbon_std_FSp_creat(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("FSp_creat", 0xccd8, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    stdlib_spec_path storage;
+    uint32 path;
+    if (!stdlib_companion_spec_path(call->words[0], &storage, &path))
+        return 0;
+    return stdlib_companion_open_file(&reference, path, 0x301, &call->words[0]);
+}
+
+static int carbon_std_access(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("access", 0xbdf4, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 path = call->words[0];
+    if (!cfp_private(&reference, 0x14d9c, &path, 1, NULL))
+        return 0;
+    const uint32 create[] = {path, 0, 0x3f3f3f3f, 0x3f3f3f3f};
+    const uint32 remove[] = {path, 0};
+    uint32 error;
+    bool created = cfp_private(&reference, 0x1506c, create, NELEM(create), &error);
+    if (created && !error)
+        created = cfp_private(&reference, 0x15084, remove, NELEM(remove), NULL);
+    if (!cfp_private(&reference, 0x14e2c, &path, 1, NULL) || !created)
+        return 0;
+    call->words[0] = error ? 0 : UINT32_MAX;
+    return 1;
+}
+
+static int stdlib_companion_flush_one(const ROMlib_carbon_reference* reference, uint32 stream, uint32* result)
+{
+    uint16 flags;
+    if (!toolbox_utils_read_half(stream + 0x12, &flags))
+        return 0;
+    if (!(flags & 2)) {
+        *result = 0;
+        return cfp_write(stream, 0);
+    }
+
+    while ((flags & 6) == 2) {
+        uint32 base, cursor;
+        if (!cfp_get(stream + 8, &base) || !cfp_get(stream + 4, &cursor))
+            return 0;
+        if (!base || cursor <= base)
+            break;
+        uint32 status;
+        if (!cfp_private(reference, 0x145ec, &stream, 1, &status) || !toolbox_utils_read_half(stream + 0x12, &flags))
+            return 0;
+        uint32 current;
+        if (!cfp_get(stream + 4, &current))
+            return 0;
+        if (status == UINT32_MAX && current == cursor)
+            break;
+    }
+    *result = (flags & 0x20) ? UINT32_MAX : 0;
+    return 1;
+}
+
+static int carbon_std_fflush(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("fflush", 0x1189c, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 stream = call->words[0];
+    if (stream)
+        return stdlib_companion_flush_one(&reference, stream, &call->words[0]);
+
+    const uint32 limit = cfp_toc(&reference, (uint32)-0x70);
+    uint32 end;
+    if (!cfp_get(limit, &end))
+        return 0;
+    uint32 result = 0;
+    for (uint32 current = US_TO_SYN68K(reference.toc) + 0x13c8; current < end; current += 24) {
+        uint16 flags;
+        uint32 status;
+        if (!toolbox_utils_read_half(current + 0x12, &flags))
+            return 0;
+        if (flags & 2) {
+            if (!stdlib_companion_flush_one(&reference, current, &status) || !cfp_get(limit, &end))
+                return 0;
+            result |= status;
+        }
+    }
+    call->words[0] = result ? UINT32_MAX : 0;
+    return 1;
+}
+
+static int stdlib_companion_close_stream(const ROMlib_carbon_reference* reference, uint32 stream, uint32* result)
+{
+    *result = UINT32_MAX;
+    if (!stream)
+        return 1;
+
+    const uint32 errno_address = US_TO_SYN68K(reference->toc) + 0x1334;
+    uint16 flags;
+    if (!toolbox_utils_read_half(stream + 0x12, &flags))
+        return 0;
+    if (flags & 0x83) {
+        *result = 0;
+        if (!(flags & 4) && !stdlib_companion_flush_one(reference, stream, result))
+            return 0;
+        uint16 descriptor;
+        uint32 closed;
+        if (!toolbox_utils_read_half(stream + 0x14, &descriptor))
+            return 0;
+        const uint32 fd = descriptor;
+        if (!cfp_import(reference, 0x14664, "StdCLib", "close", &fd, 1, &closed))
+            return 0;
+        if ((int32)closed < 0) {
+            *result = UINT32_MAX;
+            if (!cfp_write(errno_address, 2))
+                return 0;
+        }
+    }
+    else if (!flags && !cfp_write(errno_address, 2))
+        return 0;
+
+    uint32 buffer;
+    if (!toolbox_utils_read_half(stream + 0x12, &flags) || !cfp_get(stream + 8, &buffer))
+        return 0;
+    if (flags & 8) {
+        if (!cfp_private(reference, 0x14e44, &buffer, 1, NULL) || !cfp_write(stream + 8, 0))
+            return 0;
+        buffer = 0;
+    }
+    return cfp_write(stream + 4, buffer) && toolbox_utils_write_half(stream + 0x12, 0) && cfp_write(stream, 0);
+}
+
+static int carbon_std_fclose(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("fclose", 0x11a20, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 stream = call->words[0];
+    return stdlib_companion_close_stream(&reference, stream, &call->words[0]);
+}
+
+static int stdlib_companion_find_stream(const ROMlib_carbon_reference* reference, uint32* stream)
+{
+    uint32 end;
+    *stream = 0;
+    if (!cfp_get(cfp_toc(reference, (uint32)-0x70), &end))
+        return 0;
+    for (uint32 current = US_TO_SYN68K(reference->toc) + 0x13c8; current < end; current += 24) {
+        uint16 flags;
+        if (!toolbox_utils_read_half(current + 0x12, &flags))
+            return 0;
+        if (!(flags & 0x83)) {
+            *stream = current;
+            break;
+        }
+    }
+    return 1;
+}
+
+static int carbon_std__findiop(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("_findiop", 0x11dbc, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return stdlib_companion_find_stream(&reference, &call->words[0]);
+}
+
+static int stdlib_companion_mode(uint32 address, Byte mode[4])
+{
+    for (uint32 i = 0; i < 4; ++i) {
+        if (!toolbox_utils_read_byte(address + i, mode + i))
+            return 0;
+        if (!mode[i])
+            break;
+    }
+    return 1;
+}
+
+static int stdlib_companion_init_stream(uint32 stream, uint16 flags, uint16 descriptor)
+{
+    return cfp_clear(stream, 0x16) && toolbox_utils_write_half(stream + 0x12, flags) &&
+           toolbox_utils_write_half(stream + 0x14, descriptor);
+}
+
+static int stdlib_companion_open_stream(const ROMlib_carbon_reference* reference, uint32 path, uint32 mode_address,
+                                        uint32 stream, uint32* result)
+{
+    *result = 0;
+    const uint32 errno_address = cfp_toc(reference, (uint32)-0xe0);
+    if (!stream)
+        return cfp_write(errno_address, 23);
+    Byte marker;
+    uint32 signature;
+    if (!path)
+        return cfp_write(errno_address, 22);
+    if (!toolbox_utils_read_byte(path, &marker))
+        return 0;
+    if (!marker) {
+        if (!cfp_get(path, &signature))
+            return 0;
+        if (signature != 0x00187f1b)
+            return cfp_write(errno_address, 22);
+    }
+    Byte mode[4] = {0};
+    if (!stdlib_companion_mode(mode_address, mode))
+        return 0;
+    const bool update = mode[1] == '+' || mode[2] == '+';
+    const bool binary = mode[1] == 'b' || mode[2] == 'b';
+    const bool resource = mode[1] == 'p' || mode[2] == 'p' || mode[3] == 'p';
+    uint16 flags;
+    switch (mode[0]) {
+    case 'r':
+        flags = update ? 2 : 0;
+        break;
+    case 'w':
+        flags = 0x301 + update;
+        break;
+    case 'a':
+        flags = 0x109 + update;
+        break;
+    default:
+        return cfp_write(errno_address, 22);
+    }
+
+    uint32 descriptor;
+    flags |= (binary ? 0x800 : 0) | (resource ? 0x1000 : 0);
+    if (!stdlib_companion_open_file(reference, path, flags, &descriptor))
+        return 0;
+    if ((int32)descriptor < 0)
+        return 1;
+    if (!stdlib_companion_init_stream(stream, update ? 0x80 : mode[0] == 'r' ? 1 : 2, (uint16)descriptor))
+        return 0;
+    *result = stream;
+    return 1;
+}
+
+static int stdlib_companion_reopen_stream(const ROMlib_carbon_reference* reference, uint32 path, uint32 mode,
+                                          uint32 stream, uint32* result)
+{
+    const uint32 errno_address = US_TO_SYN68K(reference->toc) + 0x1334;
+    uint32 previous, closed;
+    if (!cfp_get(errno_address, &previous))
+        return 0;
+    const bool closed_stream = stdlib_companion_close_stream(reference, stream, &closed);
+    return cfp_write(errno_address, previous) && closed_stream &&
+           stdlib_companion_open_stream(reference, path, mode, stream, result);
+}
+
+static int carbon_std_fopen(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("fopen", 0x12050, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 path = call->words[0];
+    uint32 stream;
+    if (!stdlib_companion_find_stream(&reference, &stream))
+        return 0;
+    return stdlib_companion_open_stream(&reference, path, call->words[1], stream, &call->words[0]);
+}
+
+static int carbon_std_FSp_fopen(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("FSp_fopen", 0x1209c, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    stdlib_spec_path storage;
+    uint32 path;
+    if (!stdlib_companion_spec_path(call->words[0], &storage, &path))
+        return 0;
+    uint32 stream;
+    if (!stdlib_companion_find_stream(&reference, &stream))
+        return 0;
+    return stdlib_companion_open_stream(&reference, path, call->words[1], stream, &call->words[0]);
+}
+
+static int carbon_std_freopen(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("freopen", 0x12254, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 path = call->words[0];
+    const uint32 stream = call->words[2];
+    return stdlib_companion_reopen_stream(&reference, path, call->words[1], stream, &call->words[0]);
+}
+
+static int carbon_std_FSp_freopen(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("FSp_freopen", 0x122ac, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    stdlib_spec_path storage;
+    uint32 path;
+    if (!stdlib_companion_spec_path(call->words[0], &storage, &path))
+        return 0;
+    const uint32 stream = call->words[2];
+    return stdlib_companion_reopen_stream(&reference, path, call->words[1], stream, &call->words[0]);
+}
+
+static int carbon_std_fdopen(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("fdopen", 0x12118, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 descriptor = call->words[0], mode_address = call->words[1];
+    call->words[0] = 0;
+    uint32 stream;
+    if (!stdlib_companion_find_stream(&reference, &stream))
+        return 0;
+    if (!stream)
+        return 1;
+    if (!stdlib_companion_init_stream(stream, 0, (uint16)descriptor))
+        return 0;
+    Byte mode[4] = {0};
+    if (!stdlib_companion_mode(mode_address, mode))
+        return 0;
+    if (mode[0] != 'r' && mode[0] != 'w' && mode[0] != 'a')
+        return 1;
+    if (mode[0] == 'a') {
+        const uint32 seek[] = {descriptor, 0, 2};
+        if (!cfp_import(&reference, 0x147e4, "StdCLib", "lseek", seek, NELEM(seek), NULL))
+            return 0;
+    }
+    const uint16 flags = mode[1] == '+' || mode[2] == '+' ? 0x80 : mode[0] == 'r' ? 1 : 2;
+    if (!toolbox_utils_write_half(stream + 0x12, flags))
+        return 0;
+    call->words[0] = stream;
+    return 1;
+}
+
+static int stdlib_companion_set_file_info(const ROMlib_carbon_reference* reference, uint32 file, uint32 creator,
+                                          uint32 type, uint32* result)
+{
+    _Alignas(4) uint32 info[4];
+    const uint32 access[] = {file, US_TO_SYN68K(info)};
+    uint32 status;
+    if (!cfp_private(reference, 0x1512c, access, NELEM(access), &status))
+        return 0;
+    if (status) {
+        *result = 5;
+        return cfp_write(US_TO_SYN68K(reference->toc) + 0x1334, 5);
+    }
+    info[0] = CL(type);
+    info[1] = CL(creator);
+    return cfp_private(reference, 0x15144, access, NELEM(access), result);
+}
+
+static int carbon_std_FSp_fsetfileinfo(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("FSp_fsetfileinfo", 0x12330, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 file = call->words[0];
+    return stdlib_companion_set_file_info(&reference, file, call->words[1], call->words[2], &call->words[0]);
+}
+
+static int carbon_std_fsetfileinfo(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("fsetfileinfo", 0x123c4, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 path = call->words[0];
+    _Alignas(4) Byte name[256], spec[70];
+    const uint32 file = US_TO_SYN68K(spec);
+    const uint32 resolve[] = {path, US_TO_SYN68K(name), 0, 0, file};
+    uint32 status;
+    if (!cfp_private(&reference, 0x14a54, resolve, NELEM(resolve), &status))
+        return 0;
+    if (status) {
+        call->words[0] = 5;
+        return cfp_write(US_TO_SYN68K(reference.toc) + 0x1334, 5);
+    }
+    return stdlib_companion_set_file_info(&reference, file, call->words[1], call->words[2], &call->words[0]);
+}
+
+static int carbon_std__coreIOExit(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("_coreIOExit", 0xc990, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 state = cfp_toc(&reference, (uint32)-0x50);
+    uint16 size;
+    if (!toolbox_utils_read_half(state + 0x1a, &size))
+        return 0;
+    const uint32 count = size / 20;
+    for (uint32 fd = 0; fd < count; ++fd) {
+        if (!cfp_import(&reference, 0x14664, "StdCLib", "close", &fd, 1, NULL))
+            return 0;
+    }
+    const uint32 cleanup = cfp_toc(&reference, 0x1afc);
+    return !cleanup || cfp_private(&reference, 0x144b4, &cleanup, 1, NULL);
+}
+
+static int stdlib_companion_buffer_sync(uint32 stream)
+{
+    uint32 end, cursor, count;
+    if (!cfp_get(stream + 0xc, &end) || !cfp_get(stream + 4, &cursor))
+        return 0;
+    const int32 available = (int32)(end - cursor);
+    if (available < 0)
+        return cfp_write(stream + 4, end);
+    if (!cfp_get(stream, &count))
+        return 0;
+    return available >= (int32)count || cfp_write(stream, available);
+}
+
+static int carbon_std__bufsync(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("_bufsync", 0x1176c, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return stdlib_companion_buffer_sync(call->words[0]);
+}
+
+static int stdlib_companion_flush_buffer(const ROMlib_carbon_reference* reference, uint32 stream, uint32* result)
+{
+    uint32 cursor, buffer, end, count;
+    uint16 flags, capacity;
+    if (!cfp_get(stream + 4, &cursor) || !cfp_get(stream + 8, &buffer) || !cfp_get(stream + 0xc, &end) ||
+        !cfp_get(stream, &count) || !toolbox_utils_read_half(stream + 0x12, &flags) ||
+        !toolbox_utils_read_half(stream + 0x10, &capacity))
+        return 0;
+    const int32 length = (int32)(cursor - buffer);
+    const uint32 available = flags & 0x44 ? 0 : capacity;
+    if (!cfp_write(stream + 4, buffer) || !cfp_write(stream, available))
+        return 0;
+    if ((int32)(end - buffer) < (int32)available && !stdlib_companion_buffer_sync(stream))
+        return 0;
+
+    *result = 0;
+    if (length <= 0)
+        return 1;
+    uint16 descriptor;
+    if (!toolbox_utils_read_half(stream + 0x14, &descriptor))
+        return 0;
+    const uint32 write[] = {descriptor, buffer, (uint32)length};
+    uint32 actual;
+    if (!cfp_private(reference, 0x14a0c, write, NELEM(write), &actual))
+        return 0;
+    if (actual == (uint32)length)
+        return 1;
+    if (!toolbox_utils_write_half(stream + 0x12, flags | 0x20))
+        return 0;
+    *result = UINT32_MAX;
+    if ((int32)actual <= 0)
+        return cfp_write(stream + 4, cursor) && cfp_write(stream, count);
+    if (actual > (uint32)length || !cfp_get(stream + 8, &buffer))
+        return 0;
+    const uint32 remaining = (uint32)length - actual;
+    return cfp_move(buffer, buffer + actual, remaining) && cfp_write(stream, remaining) &&
+           cfp_write(stream + 4, buffer + remaining);
+}
+
+static int carbon_std__xflsbuf(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("_xflsbuf", 0x11798, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 stream = call->words[0];
+    return stdlib_companion_flush_buffer(&reference, stream, &call->words[0]);
+}
+
+static int stdlib_companion_stream_write_ready(const ROMlib_carbon_reference* reference, uint32 stream, uint32* status)
+{
+    uint16 flags;
+    if (!toolbox_utils_read_half(stream + 0x12, &flags))
+        return 0;
+    if ((flags & 0x12) != 2) {
+        if (!(flags & 0x82)) {
+            *status = UINT32_MAX;
+            return toolbox_utils_write_half(stream + 0x12, flags | 0x20);
+        }
+        if (!toolbox_utils_write_half(stream + 0x12, (flags & ~0x10) | 2))
+            return 0;
+    }
+
+    uint32 cursor, base;
+    if (!cfp_get(stream + 4, &cursor))
+        return 0;
+    if (!cursor && (!cfp_private(reference, 0x14bd4, &stream, 1, NULL) || !cfp_get(stream + 4, &cursor)))
+        return 0;
+    if (!cfp_get(stream + 8, &base) || !toolbox_utils_read_half(stream + 0x12, &flags))
+        return 0;
+    if (cursor == base && !(flags & 0x44)) {
+        uint16 capacity;
+        if (!toolbox_utils_read_half(stream + 0x10, &capacity) || !cfp_write(stream, capacity) ||
+            !stdlib_companion_buffer_sync(stream))
+            return 0;
+    }
+    *status = 0;
+    return 1;
+}
+
+static int carbon_std__wrtchk(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("_wrtchk", 0x11af4, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 stream = call->words[0];
+    return stdlib_companion_stream_write_ready(&reference, stream, &call->words[0]);
+}
+
+static int stdlib_companion_stream_read_byte(const ROMlib_carbon_reference* reference, uint32 stream, uint32* byte)
+{
+    uint32 count, cursor;
+    if (!cfp_get(stream, &count))
+        return 0;
+    if ((int32)count <= 0)
+        return cfp_private(reference, 0x14544, &stream, 1, byte);
+
+    Byte value;
+    if (!cfp_get(stream + 4, &cursor) || !toolbox_utils_read_byte(cursor, &value) || !cfp_write(stream, count - 1) ||
+        !cfp_write(stream + 4, cursor + 1))
+        return 0;
+    *byte = value;
+    return 1;
+}
+
+static int stdlib_companion_read_line(const ROMlib_carbon_reference* reference, uint32 stream, uint32 output,
+                                      uint32 capacity, bool keep_ending, uint32* result)
+{
+    uint32 bytes = 0;
+    while (bytes < capacity) {
+        uint32 byte;
+        if (!stdlib_companion_stream_read_byte(reference, stream, &byte))
+            return 0;
+        if (byte == UINT32_MAX) {
+            if (!bytes) {
+                *result = 0;
+                return 1;
+            }
+            break;
+        }
+
+        const bool line_end = byte == '\r' || (keep_ending && byte == '\n');
+        if (line_end && !keep_ending)
+            break;
+        Byte* target = ROMlib_carbon_guest_memory(output + bytes, 1, 1);
+        if (!target)
+            return 0;
+        *target = line_end ? '\r' : (Byte)byte;
+        ++bytes;
+        if (line_end) {
+            uint32 count, cursor;
+            if (!cfp_get(stream, &count) || !cfp_get(stream + 4, &cursor))
+                return 0;
+            if ((int32)count > 0) {
+                Byte following;
+                if (!toolbox_utils_read_byte(cursor, &following))
+                    return 0;
+                if (following == '\n' && (!cfp_write(stream + 4, cursor + 1) || !cfp_write(stream, count - 1)))
+                    return 0;
+            }
+            break;
+        }
+    }
+    *result = output;
+    return cfp_clear(output + bytes, 1);
+}
+
+static int carbon_std_fgets(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("fgets", 0x5c48, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 output = call->words[0], stream = call->words[2];
+    const int32 limit = (int32)call->words[1];
+    return stdlib_companion_read_line(&reference, stream, output, limit > 1 ? limit - 1 : 0, true, &call->words[0]);
+}
+
+static int carbon_std_gets(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("gets", 0x60bc, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 output = call->words[0], stream = cfp_toc(&reference, (uint32)-0x1e0);
+    return stdlib_companion_read_line(&reference, stream, output, UINT32_MAX - output, false, &call->words[0]);
+}
+
+static int stdlib_companion_write_text(const ROMlib_carbon_reference* reference, uint32 stream, uint32 input, bool line,
+                                       uint32* result)
+{
+    const Byte* bytes;
+    uint32 length, status;
+    if (!stdlib_companion_bytes(input, UINT32_MAX, &bytes, &length) ||
+        !stdlib_companion_stream_write_ready(reference, stream, &status))
+        return 0;
+    if (status) {
+        *result = line ? 0 : UINT32_MAX;
+        return 1;
+    }
+
+    for (uint32 i = 0; i < length + line; ++i) {
+        uint32 byte = i < length ? bytes[i] : '\r';
+        if (!stdlib_companion_stream_byte(reference, stream, true, &byte))
+            return 0;
+        if (byte == UINT32_MAX) {
+            *result = UINT32_MAX;
+            return 1;
+        }
+    }
+    uint16 flags;
+    if (!toolbox_utils_read_half(stream + 0x12, &flags))
+        return 0;
+    if ((flags & 0x44) && !stdlib_companion_flush_buffer(reference, stream, &status))
+        return 0;
+    *result = status ? status : length + line;
+    return 1;
+}
+
+static int carbon_std_fputs(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("fputs", 0x5edc, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 text = call->words[0];
+    return stdlib_companion_write_text(&reference, call->words[1], text, false, &call->words[0]);
+}
+
+static int carbon_std_puts(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("puts", 0x61dc, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 text = call->words[0], stdout_stream = US_TO_SYN68K(reference.toc) + 0x13e0;
+    return stdlib_companion_write_text(&reference, stdout_stream, text, true, &call->words[0]);
+}
+
+static int stdlib_companion_transfer_stream(const ROMlib_carbon_reference* reference, ROMlib_carbon_ppc_frame* call,
+                                            bool write)
+{
+    const uint32 start = call->words[0], item_size = call->words[1], items = call->words[2], stream = call->words[3];
+    call->words[0] = 0;
+    if (!item_size || !items)
+        return 1;
+    const uint32 length = item_size * items;
+    if (length > UINT32_MAX - start)
+        return 0;
+
+    uint16 flags;
+    if (!toolbox_utils_read_half(stream + 0x12, &flags))
+        return 0;
+    if (write) {
+        uint32 status;
+        if (!stdlib_companion_stream_write_ready(reference, stream, &status))
+            return 0;
+        if (status)
+            return 1;
+        if (!toolbox_utils_read_half(stream + 0x12, &flags))
+            return 0;
+    }
+
+    uint32 transferred = 0;
+    if (flags & 4) {
+        uint16 descriptor;
+        if (!toolbox_utils_read_half(stream + 0x14, &descriptor))
+            return 0;
+        uint32 actual;
+        do {
+            const uint32 transfer[] = {descriptor, start + transferred, length - transferred};
+            if (!cfp_private(reference, write ? 0x14a0c : 0x148d4, transfer, NELEM(transfer), &actual))
+                return 0;
+            if ((int32)actual <= 0) {
+                if (!actual && !write && !toolbox_utils_write_half(stream + 0x12, flags | 0x10))
+                    return 0;
+                break;
+            }
+            if (actual > length - transferred)
+                return 0;
+            transferred += actual;
+        } while (!write && transferred < length);
+        if (write && transferred != length) {
+            const uint32 toc = US_TO_SYN68K(reference->toc);
+            uint32 error;
+            uint16 os_error;
+            if (!cfp_get(toc + 0x1334, &error) || !toolbox_utils_read_half(toc + 0x1338, &os_error) ||
+                ((error || os_error) && !toolbox_utils_write_half(stream + 0x12, flags | 0x20)))
+                return 0;
+        }
+    }
+    else {
+        Byte* bytes = ROMlib_carbon_guest_memory(start, length, !write);
+        if (!bytes && length)
+            return 0;
+        for (; transferred < length; ++transferred) {
+            uint32 value = write ? bytes[transferred] : 0;
+            const bool moved = write ? stdlib_companion_stream_byte(reference, stream, true, &value)
+                                     : stdlib_companion_stream_read_byte(reference, stream, &value);
+            if (!moved)
+                return 0;
+            if (value == UINT32_MAX)
+                break;
+            if (!write)
+                bytes[transferred] = (Byte)value;
+        }
+    }
+    call->words[0] = transferred == length ? items : transferred / item_size;
+    return 1;
+}
+
+static int carbon_std_fread(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("fread", 0x6420, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return stdlib_companion_transfer_stream(&reference, call, false);
+}
+
+static int carbon_std_fwrite(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("fwrite", 0x66b0, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return stdlib_companion_transfer_stream(&reference, call, true);
+}
+
+static int carbon_std_perror(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("perror", 0x1914, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 prefix = call->words[0], toc = US_TO_SYN68K(reference.toc), stderr_stream = toc + 0x13f8;
+    uint32 number, message;
+    if (!cfp_get(toc + 0x1334, &number) ||
+        !cfp_import(&reference, 0x14964, "StdCLib", "strerror", &number, 1, &message))
+        return 0;
+    Byte initial = 0;
+    if (prefix && !toolbox_utils_read_byte(prefix, &initial))
+        return 0;
+    if (initial) {
+        const uint32 args[] = {stderr_stream, toc + 0x1148, prefix};
+        if (!cfp_private(&reference, 0x14724, args, NELEM(args), NULL))
+            return 0;
+    }
+    const uint32 args[] = {stderr_stream, toc + 0x114d, message};
+    return cfp_private(&reference, 0x14724, args, NELEM(args), NULL);
+}
+
+static int stdlib_companion_file_record(uint32 port, uint32* handle, uint32* record)
+{
+    return cfp_get(port + 8, handle) && cfp_get(*handle, record);
+}
+
+static int stdlib_companion_file_error(uint32 port, uint32 error, uint32 number, uint32* result)
+{
+    *result = number;
+    return toolbox_utils_write_half(port + 2, (uint16)error);
+}
+
+static int carbon_std__fsClose(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("_fsClose", 0xfe2c, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 port = call->words[0];
+    uint32 handle, record;
+    uint16 owners, refnum;
+    call->words[0] = 0;
+    if (!stdlib_companion_file_record(port, &handle, &record) || !toolbox_utils_read_half(record, &owners) ||
+        !toolbox_utils_write_half(record, --owners))
+        return 0;
+    if ((int16)owners > 0)
+        return 1;
+
+    uint32 status;
+    if (!toolbox_utils_read_half(record + 2, &refnum))
+        return 0;
+    const uint32 close = (uint32)(int32)(int16)refnum;
+    if (!cfp_private(&reference, 0x14fc4, &close, 1, &status))
+        return 0;
+    bool closed = true;
+    if (status)
+        closed = stdlib_companion_file_error(port, status, 9, &call->words[0]);
+    else {
+        uint16 flags;
+        closed = toolbox_utils_read_half(port, &flags);
+        if (closed && (flags & 0x2000)) {
+            uint16 volume;
+            uint32 directory, name;
+            closed = cfp_get(handle, &record) && toolbox_utils_read_half(record + 4, &volume) &&
+                     cfp_get(record + 6, &directory) && cfp_get(record + 0xa, &name);
+            if (closed) {
+                const uint32 remove[] = {(uint32)(int32)(int16)volume, directory, name};
+                closed = cfp_private(&reference, 0x14fdc, remove, NELEM(remove), NULL) &&
+                         cfp_private(&reference, 0x14e44, &name, 1, NULL);
+            }
+        }
+    }
+    return cfp_private(&reference, 0x14f4c, &handle, 1, NULL) && closed;
+}
+
+static int stdlib_companion_file_action(const ROMlib_carbon_reference* reference, uint32 port, bool write,
+                                        uint32* result)
+{
+    uint32 handle, record, count, data;
+    uint16 refnum;
+    if (!stdlib_companion_file_record(port, &handle, &record) || !toolbox_utils_read_half(record + 2, &refnum) ||
+        !cfp_get(port + 0xc, &count) || !cfp_get(port + 0x10, &data))
+        return 0;
+
+    const uint32 fd = (uint32)(int32)(int16)refnum;
+    uint32 status;
+    if (write) {
+        uint16 flags;
+        if (!toolbox_utils_read_half(port, &flags))
+            return 0;
+        if (flags & 8) {
+            const uint32 seek[] = {fd, 2, 0};
+            if (!cfp_private(reference, 0x14ff4, seek, NELEM(seek), &status))
+                return 0;
+            if (status)
+                return stdlib_companion_file_error(port, status, 29, result);
+        }
+    }
+
+    _Alignas(4) uint32 transferred = CL(count);
+    const uint32 action[] = {fd, US_TO_SYN68K(&transferred), data};
+    if (!cfp_private(reference, write ? 0x15054 : 0x1503c, action, NELEM(action), &status))
+        return 0;
+    if (status && (write || (int16)status != -39))
+        return stdlib_companion_file_error(port, status, 5, result);
+    *result = 0;
+    return cfp_write(port + 0xc, count - CL(transferred)) && cfp_write(port + 0x10, data + CL(transferred));
+}
+
+static int carbon_std__fsRead(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("_fsRead", 0xff14, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 port = call->words[0];
+    return stdlib_companion_file_action(&reference, port, false, &call->words[0]);
+}
+
+static int carbon_std__fsWrite(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("_fsWrite", 0xffb0, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 port = call->words[0];
+    return stdlib_companion_file_action(&reference, port, true, &call->words[0]);
+}
+
+static int stdlib_companion_seek_device(const ROMlib_carbon_reference* reference, uint32 port, uint32 fd,
+                                        uint32 parameter, uint32* result)
+{
+    uint32 origin, offset;
+    if (!cfp_get(parameter, &origin) || !cfp_get(parameter + 4, &offset))
+        return 0;
+    if (origin > 2)
+        return stdlib_companion_file_error(port, 0, 22, result);
+
+    *result = 0;
+    const uint32 modes[] = {1, 3, 2};
+    uint32 status = 0;
+    if (origin != 1 || offset) {
+        const uint32 seek[] = {fd, modes[origin], offset};
+        if (!cfp_private(reference, 0x14ff4, seek, NELEM(seek), &status))
+            return 0;
+        if (status)
+            return stdlib_companion_file_error(port, status, 29, result);
+    }
+    if (!origin)
+        return 1;
+    const uint32 position[] = {fd, parameter + 4};
+    if (!cfp_write(parameter, 0) || !cfp_private(reference, 0x1500c, position, NELEM(position), &status))
+        return 0;
+    return !status || stdlib_companion_file_error(port, status, 22, result);
+}
+
+static int carbon_std__fsIoctl(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("_fsIoctl", 0x10088, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 port = call->words[0], command = call->words[1], parameter = call->words[2];
+    if (command != 0x6600 && command != 0x6601 && command != 0x6605 && command != 0x6606)
+        return stdlib_companion_file_error(port, 0, 22, &call->words[0]);
+
+    uint32 handle, record;
+    if (!stdlib_companion_file_record(port, &handle, &record))
+        return 0;
+    call->words[0] = 0;
+    if (command == 0x6601) {
+        uint16 owners;
+        return toolbox_utils_read_half(record, &owners) && toolbox_utils_write_half(record, owners + 1);
+    }
+
+    uint16 refnum;
+    if (!toolbox_utils_read_half(record + 2, &refnum))
+        return 0;
+    const uint32 fd = (uint32)(int32)(int16)refnum;
+    if (command == 0x6600)
+        return stdlib_companion_seek_device(&reference, port, fd, parameter, &call->words[0]);
+    if (command == 0x6605)
+        return toolbox_utils_write_half(parameter, refnum);
+
+    const uint32 resize[] = {fd, parameter};
+    uint32 status;
+    if (!cfp_private(&reference, 0x15024, resize, NELEM(resize), &status))
+        return 0;
+    return !status || stdlib_companion_file_error(port, status, 22, &call->words[0]);
+}
+
+static int carbon_std__syWrite(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("_syWrite", 0x10dc0, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 port = call->words[0];
+    uint32 count, pointer;
+    if (!cfp_get(port + 0xc, &count) || !cfp_get(port + 0x10, &pointer))
+        return 0;
+    call->words[0] = 0;
+    return cfp_write(port + 0xc, 0) && cfp_write(port + 0x10, pointer + count);
+}
+
+static int carbon_std__syIoctl(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("_syIoctl", 0x10de0, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 command = call->words[1], output = call->words[2];
+    if (command == 0x6600) {
+        call->words[0] = 0;
+        return cfp_clear(output, 8);
+    }
+    call->words[0] = command == 0x6601 ? 0 : 22;
+    return 1;
+}
+
+static int carbon_std__syFAccess(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("_syFAccess", 0x10b94, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 path = call->words[0], command = call->words[1], port = call->words[2];
+    const uint32 strings = US_TO_SYN68K(reference.toc) + 0x1398;
+    static const uint32 offsets[] = {0, 9, 19, 30};
+    unsigned index = 0;
+    for (; index < NELEM(offsets); ++index) {
+        const uint32 compare[] = {path, strings + offsets[index]};
+        uint32 same;
+        if (!cfp_private(&reference, 0x14c1c, compare, NELEM(compare), &same))
+            return 0;
+        if (same)
+            break;
+    }
+    if (index < 1 || index == NELEM(offsets)) {
+        call->words[0] = index ? UINT32_MAX : 0;
+        return 1;
+    }
+
+    uint16 flags;
+    if (command != 0x6400) {
+        call->words[0] = 0x40000016;
+        return 1;
+    }
+    if (!toolbox_utils_read_half(port, &flags))
+        return 0;
+    if ((flags & 0x500) == 0x500) {
+        call->words[0] = 0x40000011;
+        return 1;
+    }
+
+    uint32 source;
+    _Alignas(4) uint32 descriptor = CL(index - 1);
+    if (!stdlib_companion_get_io_port(&reference, US_TO_SYN68K(&descriptor), &source))
+        return 0;
+    if (!source) {
+        call->words[0] = 0x40000009;
+        return 1;
+    }
+    uint16 permissions;
+    if (!toolbox_utils_read_half(source, &permissions))
+        return 0;
+    if ((flags & permissions & 3) != (flags & 3)) {
+        call->words[0] = 0x4000000d;
+        return 1;
+    }
+    call->words[0] = 0;
+    return stdlib_companion_fd_callback(&reference, source, 0x14, 0xff1, 0x6601, 0, NULL) &&
+           cfp_move(port + 4, source + 4, 8);
+}
+
+static int carbon_std__getDevHandler(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("_getDevHandler", 0xd56c, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    _Alignas(4) uint32 callbacks[6] = {0};
+    uint32 lookup[7] = {call->words[0]};
+    for (unsigned i = 0; i < NELEM(callbacks); ++i)
+        lookup[i + 1] = US_TO_SYN68K(callbacks + i);
+    uint32 status;
+    if (!cfp_private(&reference, 0x14afc, lookup, NELEM(lookup), &status))
+        return 0;
+    for (unsigned i = 0; i < NELEM(callbacks); ++i) {
+        const uint32 output = call->words[i + 1];
+        if (!output)
+            continue;
+        uint32 callback = CL(callbacks[i]);
+        if ((i && !cfp_private(&reference, 0x14b14, &callback, 1, &callback)) || !cfp_write(output, callback))
+            return 0;
+    }
+    call->words[0] = status;
+    return 1;
+}
+
+static int carbon_std__addDevHandler(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("_addDevHandler", 0xd8e8, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    uint32 valid;
+    if (!cfp_private(&reference, 0x14b44, call->words, 2, &valid))
+        return 0;
+    if (!valid) {
+        call->words[0] = UINT32_MAX;
+        return 1;
+    }
+    uint32 add[7] = {call->words[0], call->words[1]};
+    static const uint32 signatures[] = {0xff1, 0xf1, 0xf1, 0xf1, 0xff1};
+    for (unsigned i = 0; i < NELEM(signatures); ++i) {
+        if (!call->words[i + 2])
+            continue;
+        const uint32 create[] = {call->words[i + 2], signatures[i], 1};
+        if (!cfp_private(&reference, 0x14f1c, create, NELEM(create), &add[i + 2]))
+            return 0;
+    }
+    return cfp_private(&reference, 0x14b5c, add, NELEM(add), &call->words[0]);
+}
+
+static int stdlib_companion_unpack_time(const ROMlib_carbon_reference* reference, uint32 seconds, uint32 output,
+                                        bool normalize)
+{
+    _Alignas(4) uint16 date[7];
+    _Alignas(4) uint32 location[3] = {0};
+    const uint32 unpack[] = {seconds, US_TO_SYN68K(date)}, get_location = US_TO_SYN68K(location);
+    if (!cfp_private(reference, 0x150e4, unpack, NELEM(unpack), NULL) ||
+        !cfp_private(reference, 0x150cc, &get_location, 1, NULL))
+        return 0;
+
+    const int16 year = (int16)CW(date[0]), month = (int16)CW(date[1]), day = (int16)CW(date[2]);
+    if (month < 1 || month > 12)
+        return 0;
+    uint32 month_days;
+    if (!cfp_get(US_TO_SYN68K(reference->toc) + 0xd38 + (month - 1) * 4, &month_days))
+        return 0;
+    const bool leap = year % 4 == 0 && (normalize || year % 100 != 0 || year % 400 == 0);
+    const uint32 fields[] = {CL((int32)(int16)CW(date[5])),
+                             CL((int32)(int16)CW(date[4])),
+                             CL((int32)(int16)CW(date[3])),
+                             CL((int32)day),
+                             CL((int32)month - 1),
+                             CL((int32)year - 1900),
+                             CL((int32)(int16)CW(date[6]) - 1),
+                             CL(month_days + day - 1 + (leap && month > 2)),
+                             CL((CL(location[2]) >> 24) != 0)};
+    void* destination = ROMlib_carbon_guest_memory(output, sizeof fields, 1);
+    if (!destination)
+        return 0;
+    memcpy(destination, fields, sizeof fields);
+    return 1;
+}
+
+static int carbon_std_localtime(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("localtime", 0x9bc, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    uint32 seconds;
+    if (!cfp_get(call->words[0], &seconds))
+        return 0;
+    const uint32 output = cfp_toc(&reference, (uint32)-0x1a8);
+    call->words[0] = output;
+    return stdlib_companion_unpack_time(&reference, seconds, output, false);
+}
+
+static int carbon_std_mktime(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("mktime", 0x15c4, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 input = call->words[0];
+    uint32 fields[6];
+    const void* record = ROMlib_carbon_guest_memory(input, sizeof fields, 0);
+    if (!record)
+        return 0;
+    memcpy(fields, record, sizeof fields);
+    int32 year = (int16)(CL(fields[5]) + 1900);
+    int32 month = (int16)(CL(fields[4]) + 1);
+    if (month <= 0 || month > 12) {
+        const int32 adjustment = month / 12 - (month <= 0);
+        year = (int16)(year + adjustment);
+        month = (int16)(CL(fields[4]) - adjustment * 12 + 1);
+    }
+    if (year < 1904 || year >= 2041) {
+        call->words[0] = UINT32_MAX;
+        return 1;
+    }
+
+    _Alignas(4) uint16 date[7] = {CW((uint16)year),
+                                  CW((uint16)month),
+                                  CW((uint16)CL(fields[3])),
+                                  CW((uint16)CL(fields[2])),
+                                  CW((uint16)CL(fields[1])),
+                                  CW((uint16)CL(fields[0])),
+                                  0};
+    _Alignas(4) uint32 output = 0;
+    const uint32 convert[] = {US_TO_SYN68K(date), US_TO_SYN68K(&output)};
+    if (!cfp_private(&reference, 0x150fc, convert, NELEM(convert), NULL))
+        return 0;
+    const uint32 seconds = CL(output);
+    call->words[0] = seconds;
+    return stdlib_companion_unpack_time(&reference, seconds, input, true);
+}
+
+static int carbon_std_clock(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("clock", 0x69c, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return cfp_private(&reference, 0x1509c, NULL, 0, &call->words[0]);
+}
+
+static int stdlib_companion_locale_name(const ROMlib_carbon_reference* reference, uint32* result)
+{
+    const uint32 settings = cfp_toc(reference, (uint32)-0x1c0);
+    const uint32 buffer = US_TO_SYN68K(reference->toc) + 0x1c38;
+    const Byte* source = ROMlib_carbon_guest_memory(settings, 5, 0);
+    Byte* output = ROMlib_carbon_guest_memory(buffer, 11, 1);
+    if (!source || !output)
+        return 0;
+    for (unsigned i = 0; i < 5; ++i) {
+        output[2 * i] = '#';
+        output[2 * i + 1] = source[i];
+    }
+    output[10] = 0;
+    *result = buffer;
+    return 1;
+}
+
+static int carbon_std_MakeTheLocaleString(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("MakeTheLocaleString", 0x1c30, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return stdlib_companion_locale_name(&reference, &call->words[0]);
+}
+
+static int carbon_std_ParseTheLocaleString(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("ParseTheLocaleString", 0x1c88, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 text = call->words[0], category = call->words[1];
+    const Byte* source;
+    uint32 length;
+    if (!stdlib_companion_bytes(text, 11, &source, &length))
+        return 0;
+    Byte selected = source[0];
+    if (length == 10 && source[0] == '#' && source[2] == '#' && source[4] == '#' && source[6] == '#' &&
+        source[8] == '#') {
+        const uint32 slot = US_TO_SYN68K(reference.toc) + 0x1c44;
+        static const unsigned offsets[] = {3, 1, 9, 7, 5};
+        if (category >= 2 && category <= 6) {
+            selected = source[offsets[category - 2]];
+            Byte* output = ROMlib_carbon_guest_memory(slot, 1, 1);
+            if (!output)
+                return 0;
+            *output = selected;
+        }
+        else if (!toolbox_utils_read_byte(slot, &selected))
+            return 0;
+    }
+    call->words[0] = (uint32)(int32)(int8)selected;
+    return 1;
+}
+
+static int carbon_std_ConvertTheString(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("ConvertTheString", 0x1dc8, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    Byte initial;
+    if (!toolbox_utils_read_byte(call->words[0], &initial))
+        return 0;
+    call->words[0] = initial == 'C' ? '1' : initial ? '#' : '2';
+    return 1;
+}
+
+static int carbon_std_setlocale(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("setlocale", 0x26a0, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 category = call->words[0], name = call->words[1];
+    call->words[0] = 0;
+    if (!name)
+        return stdlib_companion_locale_name(&reference, &call->words[0]);
+    if (category < 1 || category > 6)
+        return 1;
+
+    static const uint32 workers[] = {0, 0x268c, 0x2678, 0x1ed0, 0x20e4, 0x2260};
+    if (category == 1) {
+        static const unsigned order[] = {3, 4, 5, 1, 2};
+        for (unsigned i = 0; i < NELEM(order); ++i) {
+            uint32 status;
+            if (!cfp_private(&reference, workers[order[i]], &name, 1, &status))
+                return 0;
+            if (status)
+                return 1;
+        }
+    }
+    else {
+        uint32 status;
+        if (!cfp_private(&reference, workers[category - 1], &name, 1, &status))
+            return 0;
+        if (status)
+            return 1;
+    }
+    return stdlib_companion_locale_name(&reference, &call->words[0]);
+}
+
+static int carbon_std__memcpy(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("_memcpy", 0x12f6c, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return cfp_move(call->words[0], call->words[1], call->words[2]);
+}
+
+static int carbon_std__rmemcpy(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("_rmemcpy", 0x12fb4, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return cfp_move(call->words[0], call->words[1], call->words[2]);
+}
+
+static int carbon_std__memchr(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("_memchr", 0x12f90, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 source = call->words[0], count = call->words[2];
+    call->words[0] = 0;
+    if (!count)
+        return 1;
+    const Byte* data = ROMlib_carbon_guest_memory(source, count, 0);
+    if (!data)
+        return 0;
+    const Byte* found = memchr(data, (Byte)call->words[1], count);
+    if (found)
+        call->words[0] = source + (uint32)(found - data);
+    return 1;
+}
+
+static int stdlib_companion_make_temp_name(const ROMlib_carbon_reference* reference, uint32 pattern)
+{
+    const Byte* name;
+    uint32 length;
+    if (!stdlib_companion_bytes(pattern, UINT32_MAX, &name, &length))
+        return 0;
+    uint32 first = length;
+    while (first && name[first - 1] == 'X')
+        --first;
+    const uint32 suffix = pattern + first;
+    if (!cfp_private(reference, 0x14784, &suffix, 1, NULL))
+        return 0;
+    Byte* marker = ROMlib_carbon_guest_memory(suffix, 1, 1);
+    if (!marker)
+        return 0;
+    const uint32 access[] = {pattern, 0};
+    for (Byte candidate = *marker ? 'a' : 0; candidate <= 'z'; ++candidate) {
+        *marker = candidate;
+        uint32 present;
+        if (!cfp_import(reference, 0x1461c, "StdCLib", "access", access, NELEM(access), &present))
+            return 0;
+        if (present)
+            return 1;
+        if (!candidate)
+            break;
+    }
+    return cfp_clear(pattern, 1);
+}
+
+static int carbon_std_mktemp(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("mktemp", 0x6c84, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return stdlib_companion_make_temp_name(&reference, call->words[0]);
+}
+
+static int carbon_std_tmpnam(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("tmpnam", 0x709c, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 toc = US_TO_SYN68K(reference.toc);
+    const uint32 output = call->words[0] ? call->words[0] : toc + 0x1c88;
+    const uint32 counter_address = cfp_toc(&reference, (uint32)-0x108);
+    uint32 prefix;
+    if (!cfp_get(cfp_toc(&reference, (uint32)-0x104), &prefix))
+        return 0;
+    Byte* counter = ROMlib_carbon_guest_memory(counter_address, 4, 1);
+    if (!counter)
+        return 0;
+
+    for (unsigned attempt = 0; attempt <= 676; ++attempt) {
+        const Byte* base;
+        uint32 base_length;
+        if (!stdlib_companion_bytes(prefix, UINT32_MAX, &base, &base_length))
+            return 0;
+        Byte* name = ROMlib_carbon_guest_memory(output, base_length + 10, 1);
+        if (!name)
+            return 0;
+        memcpy(name, base, base_length);
+        memcpy(name + base_length, counter, 3);
+        memcpy(name + base_length + 3, "XXXXXX", 7);
+
+        unsigned digit = 0;
+        while (digit < 3 && counter[digit] == 'z')
+            counter[digit++] = 'a';
+        if (digit < 3)
+            ++counter[digit];
+        else
+            memcpy(counter, "aaa", 4);
+        if (!stdlib_companion_make_temp_name(&reference, output))
+            return 0;
+        if (name[0])
+            break;
+    }
+    call->words[0] = output;
+    return 1;
+}
+
+static int carbon_std_tmpfile(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("tmpfile", 0x71ac, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    _Alignas(4) char pattern[] = "tmpfileXXXXXX";
+    const uint32 path = US_TO_SYN68K(pattern);
+    call->words[0] = 0;
+    if (!stdlib_companion_make_temp_name(&reference, path))
+        return 0;
+    if (!pattern[0])
+        return 1;
+
+    uint32 descriptor;
+    if (!stdlib_companion_open_file(&reference, path, 0x2b02, &descriptor))
+        return 0;
+    if ((int32)descriptor < 0)
+        return 1;
+    const uint32 args[] = {descriptor, US_TO_SYN68K(reference.toc) + 0x12ae};
+    uint32 stream;
+    if (!cfp_import(&reference, 0x146f4, "StdCLib", "fdopen", args, NELEM(args), &stream))
+        return 0;
+    call->words[0] = stream;
+    return stream || cfp_import(&reference, 0x14664, "StdCLib", "close", &descriptor, 1, NULL);
+}
+
+static int stdlib_companion_signal_state(const ROMlib_carbon_reference* reference, uint32* state)
+{
+    const uint32 owner = cfp_toc(reference, (uint32)-0x50);
+    if (!cfp_get(owner + 0x12, state))
+        return 0;
+    return *state || (cfp_private(reference, 0x14b74, NULL, 0, NULL) && cfp_get(owner + 0x12, state) && *state);
+}
+
+static uint32 stdlib_companion_signal_index(uint32 signal)
+{
+    if (signal & 1)
+        return 0;
+    for (uint32 bit = 1; bit < 16; ++bit) {
+        if (signal & (1u << bit))
+            return bit + 1;
+    }
+    return UINT32_MAX;
+}
+
+static int carbon_std_raise(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("raise", 0xdb78, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 signal = call->words[0];
+    uint32 state;
+    if (!stdlib_companion_signal_state(&reference, &state))
+        return 0;
+    const uint32 toc = US_TO_SYN68K(reference.toc), index = stdlib_companion_signal_index(signal);
+    call->words[0] = UINT32_MAX;
+    if (index == UINT32_MAX)
+        return 1;
+
+    const uint32 slot = toc + 0x1d60 + index * 4;
+    uint32 handler;
+    if (!cfp_get(slot, &handler))
+        return 0;
+    if (!handler) {
+        call->words[0] = 0;
+        return 1;
+    }
+    uint16 mask;
+    if (!toolbox_utils_read_half(state + 2, &mask))
+        return 0;
+    if (!(mask & signal)) {
+        uint16 pending;
+        return toolbox_utils_read_half(state, &pending) && toolbox_utils_write_half(state, pending | signal);
+    }
+
+    const uint32 default_handler = cfp_toc(&reference, (uint32)-0x90);
+    if (!cfp_write(slot, default_handler))
+        return 0;
+    const uint32 invoke[] = {handler, 0xc1, signal};
+    const bool called = cfp_private(&reference, 0x14dcc, invoke, NELEM(invoke), NULL);
+    if (handler != cfp_toc(&reference, (uint32)-0x90) && !cfp_private(&reference, 0x14de4, &handler, 1, NULL))
+        return 0;
+    call->words[0] = 0;
+    return called;
+}
+
+static int carbon_std_signal(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("signal", 0xdcb8, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 signal = call->words[0], replacement = call->words[1];
+    uint32 state;
+    if (!stdlib_companion_signal_state(&reference, &state))
+        return 0;
+    const uint32 toc = US_TO_SYN68K(reference.toc), index = stdlib_companion_signal_index(signal);
+    if (index == UINT32_MAX) {
+        call->words[0] = UINT32_MAX;
+        return cfp_write(toc + 0x1334, 22);
+    }
+
+    const uint32 slot = toc + 0x1d60 + index * 4, ignored = cfp_toc(&reference, 0x1d54);
+    uint16 mask;
+    uint32 handler;
+    if (!toolbox_utils_read_half(state + 2, &mask) || !cfp_get(slot, &handler))
+        return 0;
+    uint32 previous = 3;
+    if (mask & signal) {
+        if (handler == ignored)
+            previous = 1;
+        else if (!cfp_get(handler + 0x14, &previous))
+            return 0;
+    }
+
+    if (replacement == 3) {
+        if (!toolbox_utils_write_half(state + 2, mask & ~signal))
+            return 0;
+    }
+    else if (replacement == 5) {
+        if (!toolbox_utils_write_half(state + 2, mask | signal))
+            return 0;
+        uint16 pending;
+        if (!toolbox_utils_read_half(state, &pending))
+            return 0;
+        if (pending && (!toolbox_utils_write_half(state, pending & ~signal) ||
+                        !cfp_import(&reference, 0x148bc, "StdCLib", "raise", &signal, 1, NULL)))
+            return 0;
+    }
+    else {
+        uint32 routine = ignored;
+        if (replacement != 1) {
+            const uint32 args[] = {replacement, 0xc1, 1};
+            if (!cfp_private(&reference, 0x14f1c, args, NELEM(args), &routine))
+                return 0;
+            if (!routine) {
+                call->words[0] = UINT32_MAX;
+                return cfp_write(toc + 0x1334, 12);
+            }
+        }
+        if (!cfp_write(slot, routine))
+            return 0;
+        if (handler != ignored && !cfp_private(&reference, 0x14de4, &handler, 1, NULL))
+            return 0;
+    }
+    call->words[0] = previous;
+    return 1;
+}
+
+static int carbon_std__exit(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("_exit", 0x10e38, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 status = call->words[0];
+    const uint32 owner = cfp_toc(&reference, (uint32)-0x50);
+    uint32 cleanup;
+    if (!cfp_get(owner + 0x16, &cleanup))
+        return 0;
+    if (cleanup) {
+        for (uint32 slot = cleanup + 0x14; slot < cleanup + 0xb4; slot += 4) {
+            uint32 procedure;
+            if (!cfp_get(slot, &procedure) || !cfp_private(&reference, 0x14de4, &procedure, 1, NULL) ||
+                !cfp_write(slot, 0) || !cfp_get(owner + 0x16, &cleanup))
+                return 0;
+        }
+    }
+    return cfp_private(&reference, 0x14394, &status, 1, NULL);
+}
+
+static int stdlib_companion_lock_console(const ROMlib_carbon_reference* reference, uint32 port, uint32* handle,
+                                         uint32* record, Byte* console)
+{
+    return cfp_get(port + 8, handle) && cfp_private(reference, 0x14f34, handle, 1, NULL) &&
+           stdlib_companion_file_record(port, handle, record) && toolbox_utils_read_byte(*record + 0xc, console);
+}
+
+static int carbon_std__coClose(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("_coClose", 0x106d8, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 port = call->words[0];
+    uint32 handle, record;
+    Byte console;
+    if (!stdlib_companion_lock_console(&reference, port, &handle, &record, &console))
+        return 0;
+    call->words[0] = 0;
+    if (console)
+        return toolbox_utils_write_half(port, 0) && cfp_private(&reference, 0x14f4c, &handle, 1, NULL);
+
+    for (unsigned i = 0; i < 2; ++i) {
+        uint32 fd, status;
+        if (!cfp_get(handle, &record) || !cfp_get(record + 4 * i, &fd))
+            return 0;
+        if (fd != (uint32)-0x7ff8) {
+            if (!cfp_import(&reference, 0x14664, "StdCLib", "close", &fd, 1, &status))
+                return 0;
+            if (!call->words[0])
+                call->words[0] = status;
+        }
+    }
+    return 1;
+}
+
+static int carbon_std__coRead(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference("_coRead", 0x10798, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 port = call->words[0];
+    uint32 handle, record;
+    Byte console;
+    if (!stdlib_companion_lock_console(&reference, port, &handle, &record, &console))
+        return 0;
+    if (console) {
+        if (!cfp_private(&reference, 0x14b8c, &port, 1, &call->words[0]))
+            return 0;
+        return call->words[0] || stdlib_companion_fd_callback(&reference, port, 0xc, 0xf1, 0, 0, &call->words[0]);
+    }
+    uint32 fd, source;
+    if (!cfp_get(record, &fd))
+        return 0;
+    call->words[0] = 9;
+    if (fd == (uint32)-0x7ff8)
+        return 1;
+    if (!stdlib_companion_get_io_port(&reference, record, &source))
+        return 0;
+    if (!source)
+        return 1;
+    return cfp_move(source + 0xc, port + 0xc, 8) &&
+           stdlib_companion_fd_callback(&reference, source, 0xc, 0xf1, 0, 0, &call->words[0]);
 }
 
 #endif
