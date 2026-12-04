@@ -166,6 +166,19 @@ def native_entries(source):
             raise ValueError(f"Duplicate native binding: {name}")
         entries[scope] = {"offset": int(offset, 16), "library": "PrivateInterfaceLib", "companion_only": True}
         companion_scopes.add(scope)
+    companion_vector_rows = re.findall(
+        r"\bCARBON_COMPANION_VECTOR\(\s*(PrivateInterfaceLib|DisplayLib|PCCardLib)\s*,\s*(\w+)\s*,\s*(0x[0-9a-f]+)"
+        r"\s*,\s*0x[0-9a-f]+\s*,\s*0x[0-9a-f]+\s*,\s*0x[0-9a-f]+\s*,\s*u?int(?:8|16|32)_t\s*\)",
+        invocations,
+    )
+    if len(companion_vector_rows) != len(re.findall(r"\bCARBON_COMPANION_VECTOR\(", invocations)):
+        raise ValueError("Unparsed companion Toolbox vector binding")
+    for library, name, offset in companion_vector_rows:
+        scope = (library, name)
+        if scope in companion_scopes:
+            raise ValueError(f"Duplicate native binding: {name}")
+        entries[scope] = {"offset": int(offset, 16), "library": library, "companion_only": True}
+        companion_scopes.add(scope)
     multimedia_rows = re.findall(
         r"\bMULTIMEDIA_UPP\(\s*(\w+UPP)\s*,\s*(0x[0-9a-f]+)\s*,\s*(0x[0-9a-f]+)\s*,\s*(0x[0-9a-f]+)\s*,"
         r"\s*0x[0-9a-f]+\s*,\s*\d+\s*,\s*0x[0-9a-f]+\s*,\s*0x[0-9a-f]+\s*,\s*\w+\s*\)",
@@ -442,7 +455,7 @@ def main():
     sources = [
         ROOT / "carbonlib/src" / name
         for name in ("exports.c", "cf_key_entries.h", "nqd_entries.h", "multimedia_upp_entries.h", "telephone_entries.h",
-                     "private_low_memory_entries.h")
+                     "private_low_memory_entries.h", "companion_vector_entries.h")
     ]
     native = native_entries("\n".join(source.read_text() for source in sources))
     companion_paths = {}

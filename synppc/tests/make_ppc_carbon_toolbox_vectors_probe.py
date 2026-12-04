@@ -20807,7 +20807,9 @@ ADDITIONAL_COMPANION_IMPORTS = {
     "DisplayLib": (
         "DMKeepWindowOnscreen", "DMMoveCursor", "DMSetDisplayID", "DMTestAuxGDeviceFlag",
         "DMSetAuxGDeviceFlag", "DMGetInitializationFlags", "DMNewDisplayList", "DMGetIndexedDisplayFromList",
+        "DMUseScreenPrefs", "DMGetBestDepthModeInfo",
     ),
+    "PCCardLib": ("CSVendorSpecific", "CSGetStatus", "CSReplaceSocketServices"),
     "Apple;Carbon;Multimedia": ("NewStdPixUPP", "InvokeStdPixUPP", "DisposeStdPixUPP"),
     "DriverServicesLib": (
         "AddAtomic16",
@@ -21704,6 +21706,18 @@ def private_low_memory_operations(probe):
     p.expect(-128, "the original FontFlag byte is sign-extended")
     dispatch(setter, probe.slot(saved))
 
+    find("GetMBARRect", getter)
+    p.emit(0x81600E94, 0x917E1820, 0x397E1800, 0x91600E94)
+    rect = probe.far_raw(bytes(8))
+    dispatch(getter, rect)
+    p.emit(0x817E1820, 0x91600E94)
+    p.expect(-4217, "Private InterfaceLib returns the signed Menu Manager status")
+    p.emit(0x807E1910)
+    p.expect(0x4FE, "Private InterfaceLib selects GetMBARRect")
+    probe.arguments((rect,), 0)
+    p.emit(0x809E1914)
+    p.equal("Private InterfaceLib forwards the menu bar rectangle pointer")
+
     find("LMGetOmegaSANE", getter)
     dispatch(getter, 0xABCDFFFF)
     p.emit(0xA8800B6A)
@@ -21810,6 +21824,8 @@ def companion_register_dispatch(probe):
         ("DMGetInitializationFlags", 0x2E3, (4,)),
         ("DMNewDisplayList", 0xAD6, (4, 4, 4, 4, 4)),
         ("DMGetIndexedDisplayFromList", 0xAD5, (4, 4, 4, 4, 4)),
+        ("DMUseScreenPrefs", 0x3EC, (1, 4)),
+        ("DMGetBestDepthModeInfo", 0xAF3, (4, 4, 4, 4, 4)),
     )
     for name, selector, widths in rows:
         p.emit(0x81601DAC, 0x917E1820, 0x397E1800, 0x91601DAC)
@@ -21825,6 +21841,20 @@ def companion_register_dispatch(probe):
             if width == 1:
                 argument = ((argument + 128) % 256) - 128
             p.expect(argument, f"{name} forwards Display Manager argument {index}")
+
+    request = probe.far_raw(bytes(32))
+    for name, selector in (("CSVendorSpecific", 0), ("CSGetStatus", 8), ("CSReplaceSocketServices", 0x51)):
+        p.emit(0x816019C0, 0x917E1820, 0x397E1800, 0x916019C0)
+        probe.arguments((request,), 0)
+        p.call(name, library="PCCardLib")
+        p.emit(0x817E1820, 0x916019C0)
+        p.expect(-4217, f"{name} returns the signed Card Services status")
+        p.emit(0x807E1910)
+        p.expect(selector, f"{name} selects the Card Services operation")
+        probe.arguments((request,), 0)
+        p.emit(0x809E1914)
+        p.equal(f"{name} forwards the Card Services request pointer")
+
 
 def companion_heap_scaler_operations(probe):
     p = probe.p
@@ -23503,7 +23533,7 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
             probe.section("Driver Services queues", lambda: driver_services_queue_operations(probe))
             probe.section("Driver Services interrupt sets", lambda: driver_services_interrupt_records(probe))
             probe.section("Driver Services atomics", lambda: driver_services_atomics(probe))
-            probe.section("Telephone, Power and Display Manager dispatch", lambda: companion_register_dispatch(probe))
+            probe.section("Telephone, Power, Display and Card Services dispatch", lambda: companion_register_dispatch(probe))
             probe.section("Private Toolbox low-memory accessors", lambda: private_low_memory_operations(probe))
             probe.section("QuickTime callbacks and Classic network records", lambda: classic_multimedia_and_network_records(probe))
             probe.section("Classic Textension object state", lambda: classic_textension_state_operations(probe))
