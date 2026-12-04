@@ -205,6 +205,7 @@ static void write_stack_long(Syn68kEAContext* context, uint32 value)
 /* A failed frame read has not popped the current frame. Resume at the live
    selected SP; earlier throwaway frames and callback effects stay committed. */
 typedef Syn68kEAContext RTEBus;
+
 static int rte_frame_read(RTEBus* bus, CPUState* cpu, uint32 address, unsigned size, uint32* result)
 {
     (void)cpu;
@@ -254,6 +255,7 @@ static uint32 move_peripheral(uint32 pc, unsigned opcode, Syn68kEAContext* conte
 }
 
 #include "branch040.h"
+
 static uint32 execute_cache(uint32 pc, unsigned opcode, Syn68kEAContext* context, Syn68kIntegerStep* step)
 {
     if (!(opcode & 0x18))
@@ -273,13 +275,13 @@ static uint32 execute_cache(uint32 pc, unsigned opcode, Syn68kEAContext* context
 
 static int control_opcode(unsigned opcode)
 {
-    return mmu_translation_opcode(opcode) ||
-           (opcode & 0xFFFE) == 0x4E7A || (opcode >> 12) == 6 || (opcode & 0xF0F8) == 0x50C8 ||
-           (opcode & 0xFFF8) == 0x4E50 || (opcode & 0xFFF8) == 0x4808 || (opcode & 0xFFF8) == 0x4E58 ||
-           opcode == 0x4E75 || opcode == 0x4E74 || opcode == 0x4E77 || opcode == 0x4E73 || opcode == 0x4E70 ||
-           (opcode & 0xFFF0) == 0x4E60 || (opcode & 0xFFC0) == 0x42C0 || (opcode & 0xFFC0) == 0x44C0 ||
-           (opcode & 0xFFC0) == 0x40C0 || (opcode & 0xFFC0) == 0x46C0 || opcode == 0x007C || opcode == 0x027C ||
-           opcode == 0x0A7C || ((opcode & 0xF0FF) >= 0x50FA && (opcode & 0xF0FF) <= 0x50FC);
+    return mmu_translation_opcode(opcode) || (opcode & 0xFFFE) == 0x4E7A || (opcode >> 12) == 6 ||
+           (opcode & 0xF0F8) == 0x50C8 || (opcode & 0xFFF8) == 0x4E50 || (opcode & 0xFFF8) == 0x4808 ||
+           (opcode & 0xFFF8) == 0x4E58 || opcode == 0x4E75 || opcode == 0x4E74 || opcode == 0x4E77 ||
+           opcode == 0x4E73 || opcode == 0x4E70 || (opcode & 0xFFF0) == 0x4E60 || (opcode & 0xFFC0) == 0x42C0 ||
+           (opcode & 0xFFC0) == 0x44C0 || (opcode & 0xFFC0) == 0x40C0 || (opcode & 0xFFC0) == 0x46C0 ||
+           opcode == 0x007C || opcode == 0x027C || opcode == 0x0A7C ||
+           ((opcode & 0xF0FF) >= 0x50FA && (opcode & 0xF0FF) <= 0x50FC);
 }
 
 #include "status040.h"
@@ -333,7 +335,9 @@ static uint32 execute_control(uint32 pc, unsigned opcode, Syn68kEAContext* conte
     if (trapcc040_opcode(opcode))
         return trapcc_address(pc, opcode, context, step);
     if (opcode == 0x4e73) {
-        Syn68kRTEFrameResult frame = rte_frame_execute(&cpu_state, context, pc, context->memory != NULL);
+        int mapped = context->memory != NULL;
+        Syn68kRTEFrameResult frame =
+            rte_frame_execute(&cpu_state, context, pc, mapped, mapped && context->memory->aligned_transfers);
         if (frame.backing_fault) {
             uint32 next = integer_exception(step, context, 2, pc, context->fault_address, 7);
             if (step && context->memory)

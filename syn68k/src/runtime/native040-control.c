@@ -42,6 +42,7 @@ __attribute__((used, noinline)) void native040_movec_write(Syn68kNative040Contro
 }
 
 #include "native040-status.h"
+
 /* Privilege and the immediate fetch precede this closed body. The mapped
    dispatcher owns trace, the stopped latch and interrupt delivery. */
 __attribute__((used, noinline)) void native040_stop(Syn68kNative040Control* frame)
@@ -55,6 +56,7 @@ __attribute__((used, noinline)) void native040_stop(Syn68kNative040Control* fram
 }
 
 typedef Syn68kNative040MMU RTEBus;
+
 static int rte_frame_read(RTEBus* bus, CPUState* cpu, uint32 address, unsigned size, uint32* value)
 {
     bus->address = address;
@@ -71,7 +73,8 @@ __attribute__((used, noinline)) void native040_rte(Syn68kNative040RTE* packet)
 {
     Syn68kNative040MMU* bus = packet->memory;
     int mapped = !(bus->memory->native && bus->memory->native->flat);
-    Syn68kRTEFrameResult frame = rte_frame_execute(packet->cpu, bus, packet->pc, mapped);
+    Syn68kRTEFrameResult frame =
+        rte_frame_execute(packet->cpu, bus, packet->pc, mapped, mapped && bus->memory->aligned_transfers);
     Syn68kIntegerStep* step = &packet->step;
     step->next = frame.pc;
     if (frame.backing_fault) {

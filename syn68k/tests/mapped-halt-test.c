@@ -322,6 +322,77 @@ static void aligned_master_interrupt(unsigned mode)
     ++cases;
 }
 
+static void aligned_rte_header_faults(unsigned mode)
+{
+    static const unsigned formats[] = {0, 2, 3, 7};
+    const unsigned stack = 0x9ffc, resume = 0x12348000, handler = 0x8100;
+    for (unsigned f = 0; f < sizeof formats / sizeof *formats; ++f)
+        for (unsigned bank = 0; bank < 2; ++bank)
+            for (unsigned failure = 0; failure < 4; ++failure) {
+                const unsigned offset = failure ? 4 : 0;
+                const unsigned translated = failure >= 2;
+                const unsigned format = formats[f], length = format == 7 ? 60 : format ? 12 : 8;
+                const unsigned sr = bank ? 0x3000 : 0x2000;
+                Syn68kMappedCPU cpu = odd_stack_setup(mode, sr, stack);
+                const unsigned status = COMPUTE_SR_FROM_CPU_STATE();
+                put(cpu.pc, 2, 0x4e73);
+                put(8, 4, handler);
+                if (translated)
+                    put(handler, 2, 0xf518); /* PFLUSHA after the PTE repair. */
+                put(handler + (translated ? 2 : 0), 2, 0x4e73);
+                put(stack, 2, status);
+                put(stack + 2, 4, resume);
+                put(stack + 6, 2, format << 12);
+                unsigned char original[60];
+                memcpy(original, ram + stack, length);
+
+                unsigned failing_pte = 0;
+                if (translated) {
+                    const unsigned page_shift = failure == 3 ? 13 : 12;
+                    const unsigned page_size = 1u << page_shift;
+                    mmu.tc = failure == 3 ? 0xc000 : 0x8000;
+                    mmu.dtt[0] = 0;
+                    mmu.srp = 0x1000;
+                    memory.tables = (Syn68kMMU040Bus){ram, read_table, update_table};
+                    put(0x1000, 4, 0x2002);
+                    put(0x2000, 4, 0x3002);
+                    put(0x3000, 4, 1);
+                    put(0x3000 + 4 * (stack >> page_shift), 4, (stack & ~(page_size - 1)) | 1);
+                    failing_pte = 0x3000 + 4 * ((stack + offset) >> page_shift);
+                }
+                else
+                    fail_at = stack + offset;
+                Syn68kMappedRun run;
+                assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+                assert(run.reason == SYN68K_MAPPED_EXCEPTION && !run.completed && run.step.vector == 2);
+                assert(run.step.exception_pc == 0x8000 && run.step.restartable_read && !run.step.rte_internal_fault);
+                assert(run.step.access.request == stack + offset && run.step.access.logical == stack + offset &&
+                       run.step.access.size == 4 && !run.step.access.completed && run.step.access.fc == 5);
+                assert(run.step.access.bus_error == !translated && !run.step.access.writing);
+                assert(run.step.access.translation.fault == (translated ? MMU040_INVALID : MMU040_OK));
+                assert(EM_A7 == stack && cpu.pc == 0x8000 && COMPUTE_SR_FROM_CPU_STATE() == status);
+
+                fail_at = ~0u;
+                Syn68kMappedDelivery delivery;
+                assert(syn68k_mapped_exception_enter(&cpu, &run.step, 0, &delivery));
+                assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == handler && EM_A7 == stack - 60);
+                assert(get(EM_A7 + 12, 2) == (translated ? 0x505 : 0x105) && get(EM_A7 + 20, 4) == stack + offset);
+                if (translated)
+                    put(failing_pte, 4, (stack + offset) | 1);
+                assert(!memcmp(original, ram + stack, length));
+
+                unsigned handler_budget = translated ? 2 : 1;
+                assert(syn68k_mapped_cpu_run(&cpu, handler_budget, &run));
+                assert(run.reason == SYN68K_MAPPED_BUDGET && run.completed == handler_budget && cpu.pc == 0x8000);
+                assert(EM_A7 == stack && COMPUTE_SR_FROM_CPU_STATE() == status);
+                assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+                assert(run.reason == SYN68K_MAPPED_BUDGET && run.completed == 1 && cpu.pc == resume);
+                assert(EM_A7 == stack + length && COMPUTE_SR_FROM_CPU_STATE() == status);
+                assert(!memcmp(original, ram + stack, length));
+                ++cases;
+            }
+}
+
 static void odd_exception_stacks(unsigned mode)
 {
     static const unsigned lengths[] = {2, 4, 2, 4};
@@ -644,6 +715,7 @@ int main(int argc, char** argv)
         double_faults(mode);
         aligned_exception_stacks(mode);
         aligned_master_interrupt(mode);
+        aligned_rte_header_faults(mode);
         odd_exception_stacks(mode);
         exception_stack_translation(mode, 0);
         exception_stack_translation(mode, 1);
