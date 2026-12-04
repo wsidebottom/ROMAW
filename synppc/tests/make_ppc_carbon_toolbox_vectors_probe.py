@@ -1189,6 +1189,9 @@ def write_toolbox_references(destination, include_atsui=False, include_object_pa
     write_fragment(destination, "Math64Oracle", (references / "System" / table["file"]).read_bytes(), 0)
     write_data_fragment("MathLib", "MathOracle")
     if include_object_packing:
+        write_data_fragment("StdCLib")
+        write_data_fragment("StdCLib", "StdCLibOracle")
+    if include_object_packing:
         resources = [
             (b"osl ", row["id"], (references / "System" / row["file"]).read_bytes())
             for row in manifest["resources"]
@@ -20363,7 +20366,60 @@ TOOLBOX_UTILS_CHECKS = (
 )
 
 
+STDLIB_COMPANION_CHECKS = (
+    "atoi",
+    "isalnum",
+    "isalpha",
+    "iscntrl",
+    "isdigit",
+    "isprint",
+    "isspace",
+    "isxdigit",
+    "memcmp",
+    "rand",
+    "srand",
+    "strlen",
+    "strncmp",
+    "strspn",
+    "tolower",
+)
+
+
+def stdlib_companion_operations(probe):
+    sample = probe.far_raw(b"Ab9\x80\0")
+    other = probe.far_raw(b"Ab9\x81\0")
+    prefix = probe.far_raw(b"Ab9\0")
+    decimal = probe.far_raw(b"\t-4294967297 rest\0")
+    for side in (0, 1):
+        for name, arguments, expected in (
+            ("isalnum", [ord("a")], 2),
+            ("isalpha", [0x141], 1),
+            ("iscntrl", [0x7F], 32),
+            ("isdigit", [ord("0")], 4),
+            ("isprint", [ord(" ")], 64),
+            ("isspace", [ord("\n")], 8),
+            ("isxdigit", [ord("A")], 128),
+            ("isalpha", [-1], 0),
+            ("tolower", [0x141], 0x141),
+            ("atoi", [decimal], -1),
+            ("memcmp", [sample, other, 4], -1),
+            ("strlen", [sample], 4),
+            ("strlen", [0], 0),
+            ("strncmp", [sample, other, 3], 0),
+            ("strncmp", [sample, other, 4], -1),
+            ("strspn", [sample, prefix], 3),
+        ):
+            probe.call(name, arguments, side)
+            probe.p.expect(expected, "StdCLib " + name)
+        probe.call("srand", [1], side)
+        probe.call("rand", [], side)
+        probe.p.expect(16838, "StdCLib rand reads the saved PEF seed")
+        probe.call("rand", [], side)
+        probe.p.expect(5758, "StdCLib rand advances the saved PEF seed")
+
+
 COMPANION_TOOLBOX_LIBRARIES = {
+    **dict.fromkeys(STDLIB_COMPANION_CHECKS, "StdCLib"),
     **dict.fromkeys(TOOLBOX_UTILS_CHECKS, "ToolboxUtils"),
 }
 
@@ -21179,7 +21235,10 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
             + string_oracles
             + navigation_oracles
             + (
-                [{"name": name, "original_library": library} for name, library in COMPANION_TOOLBOX_LIBRARIES.items()]
+                [
+                    {"name": name, "original_library": "StdCLibOracle" if library == "StdCLib" else library}
+                    for name, library in COMPANION_TOOLBOX_LIBRARIES.items()
+                ]
                 if file_entries and not text_only else []
             )
             + (
@@ -21494,6 +21553,7 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
             for library, name, kind in probe.p.imports
         ]
         probe.section("ToolboxUtils stacks and hash tables", lambda: toolbox_utils_operations(probe))
+        probe.section("StdCLib byte classes and shared state", lambda: stdlib_companion_operations(probe))
     probe.p.reserve_parameter_words(9 if math_only else 15 if file_entries else 12)
     if file_entries:
         # Textension also reads the fixture when the URL Access checks are filtered out.

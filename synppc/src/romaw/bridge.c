@@ -1961,6 +1961,16 @@ PRIVATE Byte ppc_lm_get_sd_volume(void)
     return SdVolume;
 }
 
+PRIVATE uint32 ppc_lm_get_hp_chk(void)
+{
+    return CL((uint32)(uintptr_t)HIDDEN_RAW(heapcheck_H));
+}
+
+PRIVATE void ppc_lm_set_hp_chk(uint32 value)
+{
+    HIDDEN_RAW_SET(heapcheck_H, CL(value));
+}
+
 PRIVATE uint32 ppc_lm_get_ticks(void)
 {
     return CL(Ticks_UL.u);
@@ -3963,11 +3973,17 @@ PRIVATE const struct {
 
 /* The private Mixed Mode worker uses the saved nanokernel register order:
    D0-D3, A0-A3, D4-D7, A4-A6, then the condition-code selectors. */
+static const uint8 emulator_register_index[] = {0, 1, 2, 3, 8, 9, 10, 11, 4, 5, 6, 7, 12, 13, 14};
+
+PRIVATE uint32 ppc_get_emulator_register(uint32 selector)
+{
+    return selector < NELEM(emulator_register_index) ? cpu_state.regs[emulator_register_index[selector]].ul.n : selector;
+}
+
 PRIVATE uint32 ppc_set_emulator_register(uint32 selector, uint32 value)
 {
-    static const uint8 register_index[] = {0, 1, 2, 3, 8, 9, 10, 11, 4, 5, 6, 7, 12, 13, 14};
-    if (selector < NELEM(register_index)) {
-        M68kReg* reg = &cpu_state.regs[register_index[selector]];
+    if (selector < NELEM(emulator_register_index)) {
+        M68kReg* reg = &cpu_state.regs[emulator_register_index[selector]];
         const uint32 previous = reg->ul.n;
         reg->ul.n = value;
         cpu_state.ccc = cpu_state.ccv = 0;
@@ -4001,7 +4017,10 @@ PRIVATE const ppc_native_import private_imports[] = {
     {"LMGetQDErr", C_QDError, M0(2)},
     {"LMSetQDErr", ppc_lm_set_qd_error, M1(0, 2)},
     {"GetNextHighLevelEvent", ppc_get_next_high_level_event, M3(1, 2, 5, 1)},
+    {"GetEmulatorRegister", ppc_get_emulator_register, M1(4, 4)},
     {"SetEmulatorRegister", ppc_set_emulator_register, M2(4, 4, 4)},
+    {"LMGetHpChk", ppc_lm_get_hp_chk, M0(4)},
+    {"LMSetHpChk", ppc_lm_set_hp_chk, M1(0, 4)},
     {"PBXGetVolInfoSync", ppc_PBXGetVolInfoSync, M1(2, 4)},
     {"HasDepth", C_HasDepth, PTOC_HasDepth},
     {"SndManagerStatus", C_SndManagerStatus, PTOC_SndManagerStatus},
@@ -4139,6 +4158,9 @@ PRIVATE int ppc_special_function(const char* library, const char* name, int ppc)
                !strcmp(name, "malloc") ||
                !strcmp(name, "calloc") || !strcmp(name, "realloc") || !strcmp(name, "free") ||
                !strcmp(name, "__setjmp") || !strcmp(name, "longjmp");
+    if (!strcmp(library, "InterfaceLib") &&
+        (!strcmp(name, "P2CStr") || !strcmp(name, "C2PStr") || !strcmp(name, "p2cstr") || !strcmp(name, "c2pstr")))
+        return 1;
     if (ppc && (!strcmp(library, "ThreadsLib") || !strcmp(library, "CarbonLib") || !strcmp(library, "InterfaceLib")))
         if (ROMlib_ppc_threads_handles(name))
             return 1;
@@ -4970,8 +4992,8 @@ PRIVATE int ppc_math_service(ppc_context* ctx, const char* binding_name, ROMlib_
    pointer, not a translated host pointer. Validate before moving any bytes. */
 PRIVATE int ppc_inplace_string(ppc_context* ctx, const char* binding, ROMlib_ppc_registers* r)
 {
-    int pascal_to_c = !strcmp(binding, "InterfaceLib:p2cstr");
-    if (!pascal_to_c && strcmp(binding, "InterfaceLib:c2pstr"))
+    const bool pascal_to_c = !strcmp(binding, "InterfaceLib:p2cstr") || !strcmp(binding, "InterfaceLib:P2CStr");
+    if (!pascal_to_c && strcmp(binding, "InterfaceLib:c2pstr") && strcmp(binding, "InterfaceLib:C2PStr"))
         return 0;
     uint32 address = r->gpr[3];
     if (!address)
