@@ -90,8 +90,7 @@ typedef struct {
    Descriptor lockup reports HALTED with its access snapshot instead of an
    exception to deliver. A halted CPU reports HALTED before checking interrupts
    or fetching instructions, with no bus effects. Zero budget still reports
-   BUDGET. Reset owners must reinitialize this instance and architectural state;
-   clearing a cache line or changing PC alone does not release the halt.
+   BUDGET. The hardware reset entry releases the halt.
    Unsupported legitimate instructions stop explicitly instead of being simulated
    as successful NOPs.
    Invalid arguments return zero; a zero budget performs no bus transfers. */
@@ -111,6 +110,13 @@ typedef struct {
     unsigned stacking;
     Syn68kMMU040Access access;
 } Syn68kMappedDelivery;
+
+/* Assert hardware reset at a quiescent bus boundary. The supplied physical bus
+   provides supervisor data vectors at 0 and 4 and the initial instruction pipe.
+   ATC/cache entries are retained. A failed vector or prefetch reports a double
+   fault and halts, with any completed stack/PC loads retained. This resets the
+   processor state independently of the guest RESET opcode and board devices. */
+int syn68k_mapped_cpu_reset(Syn68kMappedCPU* cpu, Syn68kMappedDelivery* result);
 
 /* Enter an ordinary format-0/2/3 exception through the supervisor logical
    stack and vector buses. interrupt_level is zero for synchronous exceptions,

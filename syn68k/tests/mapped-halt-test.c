@@ -806,6 +806,123 @@ static void normal_controls(unsigned mode)
             }
 }
 
+static unsigned reset_reads;
+static const uint32_t reset_bus_addresses[] = {0, 4, 0x8000, 0x8004, 0x8008, 0x800c};
+
+static int reset_read(void* opaque, uint32_t address, unsigned char* bytes, unsigned size, uint32_t attributes,
+                      unsigned fc)
+{
+    assert(reset_reads < sizeof reset_bus_addresses / sizeof reset_bus_addresses[0]);
+    assert(address == reset_bus_addresses[reset_reads] && size == 4 && fc == (reset_reads < 2 ? 5u : 6u));
+    ++reset_reads;
+    return address != fail_at && physical_read(opaque, address, bytes, size, attributes, fc);
+}
+
+static void reset_boot(unsigned mode)
+{
+    Syn68kMappedCPU cpu = setup(mode);
+    cpu.pc = 0x8ff0;
+    cpu.halted = SYN68K_HALT_DESCRIPTOR_LOCKUP;
+    cpu.stopped = cpu.movem_pending = cpu.movem_trace_pending = 1;
+    cpu.handler_vector = 2;
+    cpu.handler_pc = cpu.pc;
+    cpu_state.sr = 0x9000;
+    cpu_state.vbr = 0x3000;
+    cpu_state.fpu.fpcr = 0x4000;
+    cpu_state.fpu.fpsr = 0x01000080;
+    cpu_state.fpu.fpiar = cpu.pc;
+    cpu_state.fpu.frame_size = 52;
+    cpu_state.fpu.pending_vector = 54;
+    mmu.tc = 0xc000;
+    mmu.atc[0][2][0] = (Syn68kMMU040Entry){.logical_page = 0x2000, .physical_page = 0x4000, .valid = 1, .shift = 13};
+    const Syn68kMMU040Entry retained_atc = mmu.atc[0][2][0];
+    Syn68kCache040Line* retained_line = &cache.lines[0][0][0];
+    *retained_line = (Syn68kCache040Line){.address = 0x4000, .valid = 1, .dirty = 15};
+    const Syn68kCache040Line cached = *retained_line;
+
+    memory.read = reset_read;
+    fail_at = ~0u;
+    reset_reads = 0;
+    put(0, 4, 0xa080);
+    put(4, 4, 0x8000);
+    put(0x8000, 2, 0x203c); /* MOVE.L #$1000,D0 */
+    put(0x8002, 4, 0x1000);
+    put(0x8006, 2, 0x4e7b); /* MOVEC D0,SRP */
+    put(0x8008, 2, 0x0807);
+    put(0x800a, 2, 0x223c); /* MOVE.L #$8000,D1 */
+    put(0x800c, 4, 0x8000);
+    put(0x8010, 2, 0x4e7b); /* MOVEC D1,TC */
+    put(0x8012, 2, 0x1003);
+    put(0x8014, 2, 0x74ff); /* The identity mapping would execute MOVEQ #-1,D2. */
+    put(0x1000, 4, 0x2002);
+    put(0x2000, 4, 0x3002);
+    put(0x3020, 4, 0x9041);
+    put(0x9014, 2, 0xf23c); /* FMOVE.B #2,FP0 via the guest mapping. */
+    put(0x9016, 2, 0x5800);
+    put(0x9018, 2, 0xa502);
+
+    Syn68kMappedDelivery reset;
+    assert(syn68k_mapped_cpu_reset(&cpu, &reset));
+    assert(reset.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == 0x8000 && EM_A7 == 0xa080);
+    assert(reset_reads == (mode == 2 ? 0u : 6u));
+    assert(!cpu.halted && !cpu.stopped && !cpu.movem_pending && !cpu.movem_trace_pending && !cpu.handler_vector);
+    assert(cpu.prefetch_valid == 8 && cpu_state.sr == 0x2700 && !cpu_state.vbr && !cpu_state.cacr);
+    assert(mmu.tc == 0x4000 && !(mmu.itt[0] & 0x8000) && !(mmu.dtt[0] & 0x8000));
+    assert(!memcmp(&retained_atc, &mmu.atc[0][2][0], sizeof retained_atc));
+    assert(!memcmp(&cached, retained_line, sizeof cached));
+    assert(cpu_state.fpu.null_state && !cpu_state.fpu.frame_size && !cpu_state.fpu.pending_vector);
+    assert(!cpu_state.fpu.fpcr && !cpu_state.fpu.fpsr && !cpu_state.fpu.fpiar);
+    for (unsigned i = 0; i < 8; ++i) {
+        assert(cpu_state.fpu.regs[i].exponent == 0x7fff);
+        assert(cpu_state.fpu.regs[i].significand == UINT64_MAX);
+    }
+
+    memory.read = physical_read;
+    memory.tables = (Syn68kMMU040Bus){ram, read_table, update_table};
+    put(0x8000, 2, 0x4afc); /* Boot must consume the instruction fetched during reset. */
+    Syn68kMappedRun run;
+    assert(syn68k_mapped_cpu_run(&cpu, 5, &run));
+    assert(run.reason == SYN68K_MAPPED_BUDGET && run.completed == 5 && cpu.pc == 0x801a);
+    assert(mmu.srp == 0x1000 && mmu.tc == 0x8000 && (get(0x3020, 4) & 8));
+    assert(!EM_D2 && cpu_state.fpu.regs[0].exponent == 0x4000);
+    assert(cpu_state.fpu.regs[0].significand == UINT64_C(0x8000000000000000));
+    ++cases;
+}
+
+static void reset_faults(unsigned mode)
+{
+    unsigned count = sizeof reset_bus_addresses / sizeof reset_bus_addresses[0];
+    for (unsigned failure = 0; failure <= count; ++failure) {
+        Syn68kMappedCPU cpu = setup(mode);
+        cpu.pc = 0x8ff0;
+        memory.read = reset_read;
+        if (mode == 2)
+            native.ram = (Syn68kNative040RAM){0};
+        fail_at = failure < count ? reset_bus_addresses[failure] : ~0u;
+        reset_reads = 0;
+        put(0, 4, 0xa080);
+        put(4, 4, failure == count ? 0x8001 : 0x8000);
+        Syn68kMappedDelivery reset;
+        assert(syn68k_mapped_cpu_reset(&cpu, &reset));
+        assert(reset.reason == SYN68K_DELIVERY_DOUBLE_FAULT && cpu.halted == SYN68K_HALT_DOUBLE_FAULT);
+        assert(reset_reads == (failure == count ? 2u : failure + 1) && !cpu.prefetch_valid && !reset.stacking);
+        assert(cpu.pc == (failure < 2 ? 0x8ff0u : failure == count ? 0x8001u : 0x8000u));
+        assert(EM_A7 == (failure ? 0xa080u : 0xa000u));
+        assert(reset.access.logical == (failure == count ? 0x8001u : fail_at));
+        assert(reset.access.fc == (failure < 2 ? 5u : 6u));
+        assert(reset.access.bus_error == (failure != count));
+        Syn68kMappedRun run;
+        assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+        assert(run.reason == SYN68K_MAPPED_HALTED && !run.completed);
+        reset_reads = 0;
+        fail_at = ~0u;
+        put(4, 4, 0x8000);
+        assert(syn68k_mapped_cpu_reset(&cpu, &reset));
+        assert(reset.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == 0x8000 && !cpu.halted && reset_reads == count);
+        ++cases;
+    }
+}
+
 int main(int argc, char** argv)
 {
     assert(argc == 1 || argc == 2);
@@ -827,6 +944,8 @@ int main(int argc, char** argv)
         ordinary_handler_irq_order(mode);
         ordinary_handler_page_repair(mode);
         normal_controls(mode);
+        reset_boot(mode);
+        reset_faults(mode);
     }
     printf("%u descriptor-lockup/double-fault/halt/IRQ/reset cases passed; emitted=%llu hits=%llu\n", cases,
            (unsigned long long)(syn68k_native_compile_count() - compiled),

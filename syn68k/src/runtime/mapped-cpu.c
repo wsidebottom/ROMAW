@@ -5,7 +5,7 @@
 
   Classes:   None.
 
-  Functions: syn68k_mapped_cpu_run, syn68k_mapped_exception_enter
+  Functions: syn68k_mapped_cpu_run, syn68k_mapped_cpu_reset, syn68k_mapped_exception_enter
 
   Origin:    Existing repository source in syn68k/src/runtime; original attribution and provenance comments are
              preserved below.
@@ -569,6 +569,22 @@ static void append_prefetch(Syn68kMappedCPU* cpu, Syn68kMMU040Access access, uin
     }
 }
 
+/* Exception and reset entry fill four aligned longwords before execution. */
+static int refill_instruction_pipe(Syn68kMappedCPU* cpu, Syn68kMMU040Memory* memory, unsigned fc,
+                                   Syn68kMMU040Access* access)
+{
+    cpu->prefetch_valid = 0;
+    uint32 first = cpu->pc & ~3u;
+    for (unsigned offset = 0; offset < 16; offset += 4) {
+        uint32 address = first + offset, word = 0;
+        *access = syn68k_mmu040_read(memory, address, fc, 4, 0, &word);
+        if (access->translation.fault != MMU040_OK || access->bus_error)
+            return 0;
+        append_prefetch(cpu, *access, offset ? address : cpu->pc);
+    }
+    return 1;
+}
+
 /* The queue is contiguous. An unsigned offset also handles PC wrap. */
 static unsigned prefetch_index(const Syn68kMappedCPU* cpu, unsigned count, uint32 address)
 {
@@ -667,22 +683,9 @@ int syn68k_mapped_cpu_run(Syn68kMappedCPU* cpu, unsigned budget, Syn68kMappedRun
         Syn68kEAContext context = {.pc = cpu->pc, .memory = &memory};
         memory.instruction_word = cpu->prefetch_access;
         memory.instruction_word_count = 0;
-        if (first_handler_fetch) {
-            /* Exception processing fills the instruction pipe before execution.
-               The first aligned longword can start below the handler PC. */
-            cpu->prefetch_valid = 0;
-            uint32 first = cpu->pc & ~3u;
-            for (unsigned offset = 0; offset < 16; offset += 4) {
-                uint32 address = first + offset, word = 0;
-                Syn68kMMU040Access access = syn68k_mmu040_read(&memory, address, bus.instruction_fc, 4, 0, &word);
-                if (access.translation.fault != MMU040_OK || access.bus_error) {
-                    context.error = 2;
-                    context.fault_address = access.logical;
-                    context.access = access;
-                    break;
-                }
-                append_prefetch(cpu, access, offset ? address : cpu->pc);
-            }
+        if (first_handler_fetch && !refill_instruction_pipe(cpu, &memory, bus.instruction_fc, &context.access)) {
+            context.error = 2;
+            context.fault_address = context.access.logical;
         }
         /* The handler refill completes exception entry. Leave the
            successful refill queued if the caller polls the IRQ. */
@@ -1097,6 +1100,73 @@ int syn68k_mapped_cpu_run(Syn68kMappedCPU* cpu, unsigned budget, Syn68kMappedRun
         }
     }
     result->step.next = cpu->pc;
+    return 1;
+}
+
+int syn68k_mapped_cpu_reset(Syn68kMappedCPU* cpu, Syn68kMappedDelivery* result)
+{
+    if (!result)
+        return 0;
+    *result = (Syn68kMappedDelivery){.reason = SYN68K_DELIVERY_BAD_REQUEST};
+    if (!cpu || !cpu->memory || !cpu->memory->mmu || cpu->native > 1 ||
+        (cpu->memory->native && cpu->memory->native->flat))
+        return 0;
+#ifndef GENERATE_X64_CODE
+    if (cpu->native)
+        return 0;
+#endif
+    Syn68kMMU040Memory memory = *cpu->memory;
+#ifdef GENERATE_X64_CODE
+    Syn68kMMU040Native native;
+    if (cpu->native && !memory.native)
+        (void)syn68k_native040_memory(&memory, &native, (Syn68kNative040RAM){0});
+#endif
+    memory.prefetch = NULL;
+    memory.instruction_word = NULL;
+    memory.instruction_word_count = 0;
+    Syn68kMMU040Cache cache;
+    if (memory.cache) {
+        cache = *memory.cache;
+        cache.cacr = &cpu_state.cacr;
+        cache.traffic = CACHE040_EXCEPTION;
+        memory.cache = &cache;
+    }
+
+    *cpu = (Syn68kMappedCPU){.pc = cpu->pc, .memory = cpu->memory, .native = cpu->native};
+    uint16 old_sr = cpu_state.sr;
+    cpu_state.sr = SR_SUPERVISOR_BIT | 0x0700;
+    SWITCH_A7(old_sr, cpu_state.sr);
+    cpu_state.vbr = 0;
+    cpu_state.cacr = 0;
+    syn68k_mmu040_reset(memory.mmu);
+    syn68k_fpu_reset();
+
+    uint32 initial = 0;
+    Syn68kMMU040Access access = syn68k_mmu040_read(&memory, 0, 5, 4, 0, &initial);
+    if (access.translation.fault != MMU040_OK || access.bus_error)
+        goto double_fault;
+    EM_A7 = initial;
+    access = syn68k_mmu040_read(&memory, 4, 5, 4, 0, &initial);
+    if (access.translation.fault != MMU040_OK || access.bus_error)
+        goto double_fault;
+    cpu->pc = initial;
+    if (cpu->pc & 1) {
+        access = (Syn68kMMU040Access){.logical = cpu->pc, .request = cpu->pc, .size = 2, .fc = 6};
+        goto double_fault;
+    }
+
+    if (memory.cache)
+        cache.traffic = CACHE040_NORMAL;
+    if (!refill_instruction_pipe(cpu, &memory, 6, &access))
+        goto double_fault;
+    result->reason = SYN68K_DELIVERY_COMPLETE;
+    return 1;
+
+double_fault:
+    cpu->prefetch_valid = 0;
+    halt_cpu(cpu, SYN68K_HALT_DOUBLE_FAULT);
+    result->reason = SYN68K_DELIVERY_DOUBLE_FAULT;
+    result->access = access;
     return 1;
 }
 
