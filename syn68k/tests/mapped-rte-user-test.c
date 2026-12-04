@@ -32,7 +32,7 @@ static uint32_t invalidate_ssw = UINT32_MAX, invalidate_pte, invalidate_page;
 
 enum RTEFaultSource { RTE_PAGE, RTE_OPERAND_BUS, RTE_DESCRIPTOR_BUS, RTE_PUSH_FIRST, RTE_PUSH_LAST, RTE_FAULT_COUNT };
 
-static unsigned fault_source, push_beats;
+static unsigned fault_source, push_beats, restore_fc = 1;
 static Syn68kCache040 rte_cache;
 static Syn68kMMU040Cache rte_cache_binding = {.state = &rte_cache, .cacr = &cpu_state.cacr};
 
@@ -59,7 +59,7 @@ static int invalidate_after_ssw(void* opaque, uint32_t address, unsigned char* b
 {
     int ok = operand_read(opaque, address, bytes, size, attributes, fc);
     if (ok && address == invalidate_ssw) {
-        assert(size == 2 && fc == 1);
+        assert(size == 2 && fc == restore_fc);
         if (fault_source == RTE_PAGE)
             put32(invalidate_pte, 0);
         else if (fault_source >= RTE_PUSH_FIRST) {
@@ -69,10 +69,85 @@ static int invalidate_after_ssw(void* opaque, uint32_t address, unsigned char* b
             memcpy(line->bytes, ram + line_address, sizeof line->bytes);
             line->bytes[(invalidate_pte & 15) + 3] &= ~0x18u; /* Locked U update pushes this dirty line. */
         }
-        syn68k_mmu040_flush(&mmu, 0, invalidate_page, 0, 1);
+        syn68k_mmu040_flush(&mmu, 0, invalidate_page, restore_fc == 5, 1);
         invalidate_ssw = UINT32_MAX;
     }
     return ok;
+}
+
+static unsigned supervisor_descriptor_aborts(void)
+{
+    unsigned passed = 0;
+    restore_fc = 5;
+    for (unsigned config = 0; config < 4; ++config)
+        for (unsigned page = 0; page < 2; ++page)
+            for (unsigned master = 0; master < 2; ++master)
+                for (fault_source = RTE_DESCRIPTOR_BUS; fault_source < RTE_FAULT_COUNT; ++fault_source) {
+                    memory.native = NULL;
+                    memory.cache = NULL;
+                    fixture(page, 1);
+                    memory.aligned_transfers = 1;
+                    memory.tables.read32 = table_read;
+                    cpu_state.cacr = 0;
+                    unsigned push = fault_source >= RTE_PUSH_FIRST;
+                    if (push) {
+                        memset(&rte_cache, 0, sizeof rte_cache);
+                        cpu_state.cacr = 0x80000000;
+                        memory.cache = &rte_cache_binding;
+                        memory.write = abort_internal_push;
+                        push_beats = 0;
+                    }
+                    else {
+                        memory.write = operand_write;
+                        memory.tables.read32 = abort_internal_descriptor;
+                    }
+                    unsigned boundary = 0x20000 + page_size, frame = boundary - 8;
+                    unsigned sr = 0x2015 | (master ? 0x1000 : 0);
+                    put32(pte(0x20000), physical(0x20000) | 0x19u | (push ? 0x40u : 0));
+                    put32(pte(boundary), physical(boundary) | 0x19u | (push ? 0x40u : 0));
+                    code_word(0x10000, 0x4e73);
+                    code_word(frame, 0x200a);
+                    put32(physical(frame + 2), 0x10080);
+                    code_word(frame + 6, 0x7008);
+                    put32(physical(frame + 8), 0x12345678);
+                    code_word(frame + 12, 0x2000); /* CT uses the continuation EA. */
+                    set_status(sr);
+                    EM_A7 = frame;
+                    cpu_state.usp = 0x20100;
+                    cpu_state.isp = master ? 0x20180 : frame;
+                    cpu_state.msp = master ? frame : 0x20180;
+                    invalidate_ssw = physical(frame + 12);
+                    invalidate_pte = pte(boundary);
+                    invalidate_page = boundary;
+                    memory.read = invalidate_after_ssw;
+                    Syn68kMMU040Native native;
+                    if (config & 2)
+                        assert(syn68k_native040_memory(&memory, &native, (Syn68kNative040RAM){0}));
+                    require_native_rte = config & 1;
+                    Syn68kMappedCPU cpu = {.pc = 0x10000, .memory = &memory, .native = config & 1};
+                    Syn68kMappedRun run;
+                    assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+                    if (invalidate_ssw != UINT32_MAX || run.reason != SYN68K_MAPPED_HALTED)
+                        fprintf(stderr,
+                                "RTE supervisor config=%u page=%u master=%u source=%u ssw=%08x pc=%08x "
+                                "reason=%u vector=%u fault=%u fc=%u logical=%08x\n",
+                                config, page, master, fault_source, invalidate_ssw, cpu.pc, run.reason, run.step.vector,
+                                run.step.access.translation.fault, run.step.access.fc, run.step.access.logical);
+                    assert(invalidate_ssw == UINT32_MAX && run.reason == SYN68K_MAPPED_HALTED);
+                    assert(cpu.halted == SYN68K_HALT_DOUBLE_FAULT && !run.completed && run.step.rte_internal_fault);
+                    assert(run.step.access.translation.fault == MMU040_PHYSICAL_ABORT && run.step.access.fc == 5 &&
+                           run.step.access.logical == boundary && !run.step.cache_restart &&
+                           !run.step.restartable_read);
+                    if (push)
+                        assert(run.step.access.cache.fault == CACHE040_PUSH_FAULT &&
+                               push_beats == (fault_source == RTE_PUSH_LAST ? 4u : 1u));
+                    assert(cpu.pc == 0x10000 && EM_A7 == frame && status() == sr && cpu_state.usp == 0x20100);
+                    assert(cpu_state.isp == (master ? 0x20180u : frame) &&
+                           cpu_state.msp == (master ? frame : 0x20180u));
+                    ++passed;
+                }
+    restore_fc = 1;
+    return passed;
 }
 
 static unsigned header_faults(void)
@@ -561,6 +636,7 @@ int main(int argc, char** argv)
     count += header_faults();
     count += odd_traced_targets();
     count += traced_movem_continuations();
+    count += supervisor_descriptor_aborts();
     uint64_t emitted = syn68k_native_compile_count() - compiled, loaded = syn68k_aot_hit_count() - hits;
     if (argc == 3)
         assert(atoi(argv[2]) ? !emitted && loaded : emitted);
