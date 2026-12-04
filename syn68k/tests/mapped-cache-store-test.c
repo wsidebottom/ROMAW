@@ -483,8 +483,9 @@ static int table_update(void* opaque, uint32_t address, uint32_t bits, int locke
     return 1;
 }
 
-static void descriptor_store(unsigned mode)
+static void descriptor_store(unsigned mode, unsigned snan)
 {
+    unsigned next = snan ? 0x8004 : 0x8002, output = snan ? 0x81234567 : 0x87654321;
     for (unsigned trace = 0; trace < 3; ++trace) {
         Syn68kMappedCPU cpu = setup(mode);
         bind(mode);
@@ -495,7 +496,11 @@ static void descriptor_store(unsigned mode)
         EM_A0 = 0x04000040;
         EM_A1 = 0xb000;
         put(0xb000, 4, 0x87654321);
-        put(0x8000, 2, 0x20d9);
+        put(0x8000, 2, snan ? 0xf218 : 0x20d9);
+        if (snan) {
+            put(0x8002, 2, 0x6000); /* FMOVE.L FP0,(A0)+ */
+            cpu_state.fpu.regs[0] = (Syn68kFP80){0x7fff, UINT64_C(0x8123456789abcdef)};
+        }
         mmu.tc = 0x8000;
         mmu.srp = 0x1000;
         put(0x1008, 4, 0x200a);
@@ -521,22 +526,27 @@ static void descriptor_store(unsigned mode)
                 run.step.access.translation.fault, run.step.access.bus_error, run.step.access.cache_table,
                 run.step.access.cache.fault, run.step.access.completed, failed_push, EM_A0);
         assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.step.vector == 2 &&
-               run.step.store_state == (trace == 2 ? 3u : 2u) && cpu.pc == 0x8002 &&
+               run.step.store_state == (!snan && trace == 2 ? 3u : 2u) && cpu.pc == next &&
                run.step.access.translation.fault == MMU040_PHYSICAL_ABORT && !run.step.access.bus_error &&
                run.step.access.cache_table && !run.step.access.completed);
         Syn68kMappedDelivery delivery;
         assert(syn68k_mapped_exception_enter(&cpu, &run.step, 0, &delivery));
         assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == 0x8100);
         unsigned sp = EM_A7;
-        assert(visible(sp + 12, 2) == (0x200 | (trace == 2 ? 0x2000 : 0)) && visible(sp + 16, 2) == 0x85);
+        assert(visible(sp + 12, 2) == (0x200 | (snan ? 0x8000 : trace == 2 ? 0x2000 : 0)) &&
+               visible(sp + 16, 2) == 0x85);
+        assert(visible(sp + 8, 4) == (snan ? 0x04000040 : trace == 2 ? 0x8000 : 0));
         assert(visible(sp + 20, 4) == 0x3000 && visible(sp + 40, 4) == 0x3000 && visible(sp + 32, 4) == 0x04000040 &&
-               visible(sp + 36, 4) == 0x87654321 && visible(sp + 44, 4) == 0x9031);
+               visible(sp + 36, 4) == output && visible(sp + 44, 4) == 0x9031);
         assert(syn68k_mapped_cpu_run(&cpu, steps, &run));
-        assert(run.reason == (trace == 2 ? SYN68K_MAPPED_EXCEPTION : SYN68K_MAPPED_BUDGET) && cpu.pc == 0x8002);
-        if (trace == 2)
+        assert(run.reason == (snan || trace == 2 ? SYN68K_MAPPED_EXCEPTION : SYN68K_MAPPED_BUDGET) && cpu.pc == next);
+        if (snan)
+            assert(run.step.vector == 54 && run.step.format == 3 && run.step.fault_address == 0x04000040 &&
+                   cpu_state.fpu.pending_vector == 54);
+        else if (trace == 2)
             assert(run.step.vector == 9 && run.step.fault_address == 0x8000);
-        assert(visible(0x04000040, 4) == 0x87654321 && (get(0x3000, 4) & 0x18) == 0x18 && EM_A0 == 0x04000044 &&
-               EM_A1 == 0xb004 && source_reads == 4);
+        assert(visible(0x04000040, 4) == output && (get(0x3000, 4) & 0x18) == 0x18 && EM_A0 == 0x04000044 &&
+               EM_A1 == (snan ? 0xb000 : 0xb004) && source_reads == (snan ? 0 : 4));
         ++cases;
     }
 }
@@ -656,7 +666,8 @@ int main(int argc, char** argv)
         compound(mode);
         numeric_pending(mode, 0);
         numeric_pending(mode, 1);
-        descriptor_store(mode);
+        descriptor_store(mode, 0);
+        descriptor_store(mode, 1);
         invalid_metadata(mode);
     }
     printf("%u cache store retirement/PD/WB2/WB3/guest-cleanup/trace cases passed; emitted=%llu hits=%llu\n", cases,
