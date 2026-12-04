@@ -204,6 +204,118 @@ static void double_faults(unsigned mode)
             }
 }
 
+static Syn68kMappedCPU odd_stack_setup(unsigned mode, unsigned saved_sr, unsigned sp)
+{
+    Syn68kMappedCPU cpu = setup(mode);
+    cpu_state.sr = saved_sr;
+    cpu_state.isp = cpu_state.msp = sp;
+    EM_A7 = saved_sr ? sp : 0x9000;
+    memory.read = read_bus;
+    memory.write = write_bus;
+    memory.cache = NULL;
+    memory.aligned_transfers = 1;
+    if (mode == 2)
+        native.ram = (Syn68kNative040RAM){ram + 0x8000, 0x8000, 0x1000};
+    return cpu;
+}
+
+static void odd_exception_stacks(unsigned mode)
+{
+    static const unsigned lengths[] = {2, 4, 2, 4};
+    static const unsigned offsets[] = {0, 2, 6, 8, 12};
+    static const unsigned beats[] = {0, 1, 2, 3, 5, 6, 7, 8, 9, 11, 12};
+
+    for (unsigned vector = 2; vector <= 3; ++vector)
+        for (unsigned bank = 0; bank < 3; ++bank)
+            for (unsigned alignment = 0; alignment < 2; ++alignment)
+                for (unsigned failed = 0; failed < sizeof beats / sizeof *beats; ++failed) {
+                    unsigned stack = 0x9ffd + 2 * alignment;
+                    unsigned saved_sr = bank ? 0x2000 | (bank == 2 ? 0x1000 : 0) : 0;
+                    Syn68kMappedCPU cpu = odd_stack_setup(mode, saved_sr, stack + 12);
+                    put(vector * 4, 4, 0x8100);
+                    put(0x8100, 2, 0x4e73); /* RTE */
+                    memset(ram + stack, 0xa5, 12);
+                    fail_at = beats[failed] == 12 ? ~0u : stack + beats[failed];
+                    callbacks = 0;
+
+                    Syn68kIntegerStep record = {
+                        .vector = vector, .format = 2, .exception_pc = cpu.pc, .fault_address = 0x12345678};
+                    unsigned frame_fields[] = {saved_sr, cpu.pc, 0x2000 | vector * 4, record.fault_address};
+                    Syn68kMappedDelivery delivery;
+                    assert(syn68k_mapped_exception_enter(&cpu, &record, 0, &delivery));
+                    assert(EM_A7 == stack);
+                    for (unsigned field = 0; field < 4; ++field)
+                        for (unsigned byte = 0; byte < lengths[field]; ++byte) {
+                            unsigned offset = offsets[field] + byte;
+                            unsigned expected = offset < beats[failed]
+                                                    ? (frame_fields[field] >> (8 * (lengths[field] - byte - 1))) & 255
+                                                    : 0xa5;
+                            assert(ram[stack + offset] == expected);
+                        }
+                    if (beats[failed] == 12) {
+                        assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && !cpu.halted && cpu.pc == 0x8100);
+                        Syn68kMappedRun run;
+                        assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+                        assert(run.reason == SYN68K_MAPPED_BUDGET && run.completed == 1 && cpu.pc == 0x8000);
+                        assert(EM_A7 == (bank ? stack + 12 : 0x9000) && COMPUTE_SR_FROM_CPU_STATE() == saved_sr);
+                    }
+                    else {
+                        unsigned field = 0;
+                        while (beats[failed] >= offsets[field + 1])
+                            ++field;
+                        assert(delivery.reason == SYN68K_DELIVERY_DOUBLE_FAULT && delivery.stacking);
+                        assert(cpu.halted == SYN68K_HALT_DOUBLE_FAULT && cpu.pc == 0x8000);
+                        assert(delivery.access.fc == 5 && delivery.access.writing && delivery.access.bus_error);
+                        assert(delivery.access.request == stack + offsets[field] &&
+                               delivery.access.logical == fail_at && delivery.access.size == lengths[field] &&
+                               delivery.access.completed == beats[failed] - offsets[field]);
+                        /* A page-crossing field first writes its one-byte prefix, then replays it. */
+                        unsigned crossing = alignment ? 0 : 2;
+                        assert(callbacks == failed + 1 + (beats[failed] > crossing));
+                    }
+                    ++cases;
+                }
+}
+
+static void odd_access_restart(unsigned mode)
+{
+    for (unsigned bank = 0; bank < 3; ++bank)
+        for (unsigned beat = 1; beat <= 3; beat += 2) {
+            unsigned sp = 0xa01d;
+            unsigned saved_sr = bank ? 0x2000 | (bank == 2 ? 0x1000 : 0) : 0;
+            Syn68kMappedCPU cpu = odd_stack_setup(mode, saved_sr, sp);
+            EM_A0 = 0xb001;
+            EM_D0 = 0xfeedbeef;
+            put(0x8000, 2, 0x2018); /* MOVE.L (A0)+,D0 */
+            put(0x8100, 2, 0x4e73); /* RTE */
+            put(2 * 4, 4, 0x8100);
+            put(0xb001, 4, 0x12345678);
+            fail_at = 0xb001 + beat;
+
+            Syn68kMappedRun run;
+            assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+            assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.step.vector == 2 && run.step.format == 7);
+            assert(run.step.restartable_read && run.step.access.completed == beat);
+            assert(cpu.pc == 0x8000 && EM_A0 == 0xb001 && EM_D0 == 0xfeedbeef);
+
+            Syn68kMappedDelivery delivery;
+            assert(syn68k_mapped_exception_enter(&cpu, &run.step, 0, &delivery));
+            assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && !cpu.halted && cpu.pc == 0x8100);
+            unsigned stack = sp - 60;
+            assert(EM_A7 == stack && get(stack, 2) == saved_sr && get(stack + 2, 4) == 0x8000);
+            assert(get(stack + 6, 2) == 0x7008);
+            fail_at = ~0u;
+            assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+            assert(run.reason == SYN68K_MAPPED_BUDGET && run.completed == 1 && cpu.pc == 0x8000);
+            assert(EM_A7 == (bank ? sp : 0x9000) && COMPUTE_SR_FROM_CPU_STATE() == saved_sr);
+            assert(EM_A0 == 0xb001 && EM_D0 == 0xfeedbeef);
+            assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+            assert(run.reason == SYN68K_MAPPED_BUDGET && cpu.pc == 0x8002);
+            assert(EM_A0 == 0xb005 && EM_D0 == 0x12345678);
+            ++cases;
+        }
+}
+
 static void normal_controls(unsigned mode)
 {
     for (unsigned level = 0; level < 3; ++level)
@@ -231,6 +343,8 @@ int main(int argc, char** argv)
         instruction_lockups(mode);
         delivery_lockups(mode);
         double_faults(mode);
+        odd_exception_stacks(mode);
+        odd_access_restart(mode);
         normal_controls(mode);
     }
     printf("%u descriptor-lockup/double-fault/halt/IRQ/reset cases passed; emitted=%llu hits=%llu\n", cases,
