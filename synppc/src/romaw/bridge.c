@@ -5543,6 +5543,28 @@ PRIVATE int ppc_layer_dispatch(ppc_context* ctx, const char* import, ROMlib_ppc_
     return 0;
 }
 
+static int ppc_appearance_font_bundle_lookup(ppc_context* ctx, uint32 return_pc)
+{
+    enum { font_bundle_return = 0xf64, appearance_code_size = 0x405a4 };
+
+    for (const ppc_fragment* member = ctx->fragments; member; member = member->next) {
+        if (!member->image || strcmp(member->name, "AppearanceLib"))
+            continue;
+        uint32 base, size;
+        unsigned kind;
+        if (!ROMlib_pef_find_section(member->image, return_pc, 4, &base, &size, &kind, NULL) || kind != 0 ||
+            size != appearance_code_size || return_pc - base != font_bundle_return)
+            continue;
+        const uint32* call = ppc_memory(ctx, return_pc - 4, 4, FALSE);
+        const uint32* family_store = ppc_memory(ctx, base + 0xf90, 4, FALSE);
+        const uint32* size_store = ppc_memory(ctx, base + 0xfb0, 4, FALSE);
+        if (call && family_store && size_store && CL(*call) == 0x4803b371 && CL(*family_store) == 0xb0050000 &&
+            CL(*size_store) == 0xb0050000)
+            return 1;
+    }
+    return 0;
+}
+
 PRIVATE int ppc_dispatch_service(void* opaque, uint32 id, ROMlib_ppc_registers* r)
 {
     ppc_context* ctx = opaque;
@@ -5705,6 +5727,22 @@ PRIVATE int ppc_dispatch_service(void* opaque, uint32 id, ROMlib_ppc_registers* 
         return ok && !ctx->error[0];
     }
     const ppc_native_import native = {binding->name, binding->function, binding->magic};
+    if (native.function == C_GetResource && r->gpr[3] == T('i', 't', 'l', 'b') &&
+        ppc_appearance_font_bundle_lookup(ctx, r->lr)) {
+        if (!ppc_call_typed_native(ctx, &native, r))
+            return 0;
+        if (r->gpr[3]) {
+            /* The saved font updater writes the extended itlb fields at
+               0x24 and 0x26. Its null-handle branch still updates live fonts
+               and invalidates cached window and menu metrics. */
+            Handle bundle = ppc_memory(ctx, r->gpr[3], sizeof(HIDDEN_Ptr), FALSE);
+            const INTEGER memory_error = MemErr;
+            if (!bundle || !STARH(bundle) || GetHandleSize(bundle) < 0x28)
+                r->gpr[3] = 0;
+            MemErr = memory_error;
+        }
+        return 1;
+    }
     if (native.function == C_InitWindows && CL(ctx->tool_vectors[0x112]) != (uint32)(uintptr_t)toolstuff[0x112].orig) {
         /* The patched Window Manager allocates its update scratch region at
            system startup. A classic InitWindows import clears the low-memory
