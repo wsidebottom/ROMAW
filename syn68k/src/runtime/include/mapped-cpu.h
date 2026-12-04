@@ -56,6 +56,7 @@ typedef struct {
     /* A delivered exception retains its vector through the initial pipe fill. */
     uint32_t handler_pc;
     unsigned handler_vector;
+    unsigned handler_interrupt; /* Vector bytes and interrupt priority are independent. */
     /* Sticky until the embedding performs a CPU reset and reinitializes this
        instance. IRQs and exception entry cannot release a hardware halt. */
     enum Syn68kMappedHalt halted;
@@ -119,8 +120,11 @@ typedef struct {
 int syn68k_mapped_cpu_reset(Syn68kMappedCPU* cpu, Syn68kMappedDelivery* result);
 
 /* Enter an ordinary format-0/2/3 exception through the supervisor logical
-   stack and vector buses. interrupt_level is zero for synchronous exceptions,
-   or 1..7 for vector 24+level. Master IRQ entry preserves both stack frames.
+   stack and vector buses. For interrupts, the embedding supplies the acknowledged
+   vector byte and interrupt_level (1..7). This includes 24 on an acknowledge
+   bus error and 24+level for an autovector. A synchronous exception uses level
+   zero. Master IRQ entry preserves both stack frames. An interrupt handler
+   executes its first instruction before another interrupt is recognized.
    A runner-marked completed forced exception under entry T1 enters its own
    frame/vector first, then a format-2 trace frame before its handler executes.
    The trace frame retains the forced handler PC and original instruction EA;

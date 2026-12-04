@@ -628,10 +628,14 @@ int syn68k_mapped_cpu_run(Syn68kMappedCPU* cpu, unsigned budget, Syn68kMappedRun
             result->reason = result->interrupt_level ? SYN68K_MAPPED_INTERRUPT : SYN68K_MAPPED_STOPPED;
             return 1;
         }
-        int first_handler_fetch = cpu->handler_vector && cpu->handler_pc == cpu->pc;
-        int first_error_fetch = first_handler_fetch && (cpu->handler_vector == 2 || cpu->handler_vector == 3);
-        if (!first_handler_fetch)
+        int first_handler_fetch = (cpu->handler_vector || cpu->handler_interrupt) && cpu->handler_pc == cpu->pc;
+        int first_interrupt_fetch = first_handler_fetch && cpu->handler_interrupt;
+        int first_error_fetch =
+            first_handler_fetch && !first_interrupt_fetch && (cpu->handler_vector == 2 || cpu->handler_vector == 3);
+        if (!first_handler_fetch) {
             cpu->handler_vector = 0;
+            cpu->handler_interrupt = 0;
+        }
         if (cpu->pc & 1) {
             result->step.vector = 3;
             result->step.format = 2;
@@ -657,7 +661,9 @@ int syn68k_mapped_cpu_run(Syn68kMappedCPU* cpu, unsigned budget, Syn68kMappedRun
         Syn68kCache040Bus cache_bus;
         if (memory.cache) {
             cache = *memory.cache;
-            cache.interrupt = (Syn68kCache040Interrupt){cpu_state.interrupt_pending, &cpu_state.sr};
+            cache.interrupt = first_interrupt_fetch
+                                  ? (Syn68kCache040Interrupt){0}
+                                  : (Syn68kCache040Interrupt){cpu_state.interrupt_pending, &cpu_state.sr};
             cache_bus = (Syn68kCache040Bus){
                 .opaque = &bus, .read_cycle = instruction_cache_read, .write_cycle = instruction_cache_write};
             cache.bus = &cache_bus;
@@ -687,9 +693,9 @@ int syn68k_mapped_cpu_run(Syn68kMappedCPU* cpu, unsigned budget, Syn68kMappedRun
             context.error = 2;
             context.fault_address = context.access.logical;
         }
-        /* The handler refill completes exception entry. Leave the
-           successful refill queued if the caller polls the IRQ. */
-        if (first_handler_fetch && !context.error && !cpu->movem_pending &&
+        /* A synchronous handler may be interrupted after its refill. An IRQ
+           handler executes at least one instruction before nesting (UM 7.5.1). */
+        if (first_handler_fetch && !first_interrupt_fetch && !context.error && !cpu->movem_pending &&
             (result->interrupt_level = pending_interrupt())) {
             cpu->handler_vector = 0;
             result->reason = SYN68K_MAPPED_INTERRUPT;
@@ -701,6 +707,7 @@ int syn68k_mapped_cpu_run(Syn68kMappedCPU* cpu, unsigned budget, Syn68kMappedRun
         unsigned opcode = context.error ? 0 : syn68k_ea_fetch_memory(&context, cpu->pc, 2);
         cpu->prefetch_valid = 0;
         cpu->handler_vector = 0;
+        cpu->handler_interrupt = 0;
         result->opcode = opcode;
         if (context.error) {
             result->step.vector = 2;
@@ -1170,11 +1177,10 @@ double_fault:
     return 1;
 }
 
-static int delivery_fault(Syn68kMappedCPU* cpu, const Syn68kIntegerStep* record, Syn68kMappedDelivery* result,
-                          Syn68kMMU040Access access, int stacking)
+static int delivery_fault(Syn68kMappedCPU* cpu, Syn68kMappedDelivery* result, Syn68kMMU040Access access, int stacking,
+                          int error_delivery)
 {
-    result->reason =
-        record->vector == 2 || record->vector == 3 ? SYN68K_DELIVERY_DOUBLE_FAULT : SYN68K_DELIVERY_ACCESS_FAULT;
+    result->reason = error_delivery ? SYN68K_DELIVERY_DOUBLE_FAULT : SYN68K_DELIVERY_ACCESS_FAULT;
     if (descriptor_lockup(&access)) {
         halt_cpu(cpu, SYN68K_HALT_DESCRIPTOR_LOCKUP);
         result->reason = SYN68K_DELIVERY_HALTED;
@@ -1201,7 +1207,7 @@ static Syn68kMMU040Access exception_access(Syn68kMappedCPU* cpu, uint32 address,
 }
 
 static int push_frame(Syn68kMappedCPU* cpu, const Syn68kIntegerStep* record, uint16 sr, unsigned format,
-                      Syn68kMappedDelivery* result)
+                      Syn68kMappedDelivery* result, int error_delivery)
 {
     unsigned length = format <= 1 ? 8 : format == 7 ? 60 : 12;
     EM_A7 -= length;
@@ -1224,7 +1230,7 @@ static int push_frame(Syn68kMappedCPU* cpu, const Syn68kIntegerStep* record, uin
         uint32 value = values[i];
         Syn68kMMU040Access access = exception_access(cpu, EM_A7 + offsets[i], sizes[i], 1, &value);
         if (access.translation.fault != MMU040_OK || access.bus_error)
-            return delivery_fault(cpu, record, result, access, 1);
+            return delivery_fault(cpu, result, access, 1, error_delivery);
     }
     if (format == 7) {
         uint16 ssw = 0;
@@ -1324,7 +1330,7 @@ static int push_frame(Syn68kMappedCPU* cpu, const Syn68kIntegerStep* record, uin
             }
             Syn68kMMU040Access access = exception_access(cpu, EM_A7 + offset, 4, 1, &value);
             if (access.translation.fault != MMU040_OK || access.bus_error)
-                return delivery_fault(cpu, record, result, access, 1);
+                return delivery_fault(cpu, result, access, 1, error_delivery);
         }
     }
     return 1;
@@ -1366,8 +1372,8 @@ int syn68k_mapped_exception_enter(Syn68kMappedCPU* cpu, const Syn68kIntegerStep*
         return 0;
     *result = (Syn68kMappedDelivery){.reason = SYN68K_DELIVERY_BAD_REQUEST};
     if (!cpu || !cpu->memory || !cpu->memory->mmu || !record || (unsigned)cpu->halted > SYN68K_HALT_DOUBLE_FAULT ||
-        record->vector < 2 || record->vector > 255 || interrupt_level > 7 ||
-        (interrupt_level && (record->vector != 24 + interrupt_level || record->format)))
+        record->vector > 255 || interrupt_level > 7 || (!interrupt_level && record->vector < 2) ||
+        (interrupt_level && (record->format || record->forced_trace)))
         return 0;
     if (cpu->halted) {
         result->reason = SYN68K_DELIVERY_HALTED;
@@ -1401,7 +1407,9 @@ int syn68k_mapped_exception_enter(Syn68kMappedCPU* cpu, const Syn68kIntegerStep*
     }
     cpu->prefetch_valid = 0;
     cpu->handler_vector = 0;
+    cpu->handler_interrupt = 0;
     cpu->stopped = 0; // Accepted exception entry resumes a stopped processor.
+    int error_delivery = !interrupt_level && (record->vector == 2 || record->vector == 3);
     uint16 old_sr = COMPUTE_SR_FROM_CPU_STATE();
     uint16 next_sr = (old_sr & 0x3FFF) | SR_SUPERVISOR_BIT;
     if (interrupt_level)
@@ -1411,7 +1419,7 @@ int syn68k_mapped_exception_enter(Syn68kMappedCPU* cpu, const Syn68kIntegerStep*
     unsigned format = record->format;
     if (interrupt_level) {
         if ((old_sr & 0x3000) == 0x3000) {
-            if (!push_frame(cpu, record, old_sr, 0, result))
+            if (!push_frame(cpu, record, old_sr, 0, result, 0))
                 return 1;
             format = 1;
         }
@@ -1421,24 +1429,25 @@ int syn68k_mapped_exception_enter(Syn68kMappedCPU* cpu, const Syn68kIntegerStep*
         SWITCH_A7(previous_sr, next_sr);
     }
     uint16 stacked_sr = record->rte_user_trace ? old_sr | SR_SUPERVISOR_BIT : old_sr;
-    if (!push_frame(cpu, record, stacked_sr, format, result))
+    if (!push_frame(cpu, record, stacked_sr, format, result, error_delivery))
         return 1;
     uint32 target = 0;
     Syn68kMMU040Access access = exception_access(cpu, cpu_state.vbr + record->vector * 4, 4, 0, &target);
     if (access.translation.fault != MMU040_OK || access.bus_error) {
-        delivery_fault(cpu, record, result, access, 0);
+        delivery_fault(cpu, result, access, 0, error_delivery);
         return 1;
     }
-    if ((target & 1) && (record->vector == 2 || record->vector == 3)) {
+    if ((target & 1) && error_delivery) {
         /* The first handler prefetch would raise an address error during
            access/address-error delivery. No instruction bus cycle occurs. */
         Syn68kMMU040Access odd = {.logical = target, .request = target, .size = 2, .fc = 6};
-        delivery_fault(cpu, record, result, odd, 0);
+        delivery_fault(cpu, result, odd, 0, error_delivery);
         return 1;
     }
     cpu->pc = target;
     cpu->handler_pc = target;
     cpu->handler_vector = record->vector;
+    cpu->handler_interrupt = !!interrupt_level;
     cpu->movem_pending = 0; // Continuation now belongs to the guest CM frame.
     cpu->movem_trace_pending = 0;
     if (interrupt_level)
