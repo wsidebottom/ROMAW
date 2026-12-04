@@ -228,15 +228,19 @@ static void integer_moveout_exception(unsigned config, unsigned page, unsigned w
     EM_A0 = operand;
     EM_A1 = output;
     EM_A7 = stack;
-    EM_D0 = integer;
+    EM_D0 = 0xa5a5a5a5;
     cpu_state.vbr = 0x20800;
     put32(physical(cpu_state.vbr + 8), access_handler);
     put32(physical(cpu_state.vbr + vector * 4), fpu_handler);
     code_word(0x10000, 0xf210);
     code_word(0x10002, 0x6000 | format << 10); /* FMOVE.B/W/L FP0,(A0). */
     code_word(access_handler, 0xf518); /* PFLUSHA after repair. */
-    code_word(access_handler + 2, width == 8 ? 0x1080 : width == 16 ? 0x3080 : 0x2080); /* Complete writeback. */
-    code_word(access_handler + 4, 0x4e73);
+    code_word(access_handler + 2, 0x206f); /* MOVEA.L WB1A/WB2A(SP),A0. */
+    code_word(access_handler + 4, fault == MOVE_BUS_FAULT ? 40 : 32);
+    code_word(access_handler + 6, width == 8 ? 0x102f : width == 16 ? 0x302f : 0x202f);
+    code_word(access_handler + 8, fault == MOVE_BUS_FAULT ? 44 : 40 - width / 8);
+    code_word(access_handler + 10, width == 8 ? 0x1080 : width == 16 ? 0x3080 : 0x2080); /* Complete writeback. */
+    code_word(access_handler + 12, 0x4e73);
     code_word(fpu_handler, 0xf311); /* FSAVE (A1). */
     code_word(fpu_handler + 2, 0x4e73);
     memset(ram + physical(operand), 0xa5, 4);
@@ -264,7 +268,9 @@ static void integer_moveout_exception(unsigned config, unsigned page, unsigned w
         assert(syn68k_mapped_exception_enter(&cpu, &run.step, 0, &delivery));
         assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == access_handler && EM_A7 == stack - 60);
         assert(ram[physical(EM_A7 + 12)] & 0x80); /* CP */
-        assert(syn68k_mapped_cpu_run(&cpu, 3, &run));
+        unsigned slot = fault == MOVE_BUS_FAULT ? 18 : 16;
+        assert(ram[physical(EM_A7 + slot + 1)] == (0x85 | (width == 8 ? 0x20 : width == 16 ? 0x40 : 0)));
+        assert(syn68k_mapped_cpu_run(&cpu, 5, &run));
     }
     assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.step.vector == vector && run.step.format == 3 &&
            cpu.pc == next && run.step.exception_pc == next && run.step.fault_address == operand);
