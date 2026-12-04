@@ -159,6 +159,38 @@ static void pending_snan_fetch_priority(unsigned mode, unsigned opcode_fault)
            run.step.format == 0 && run.step.exception_pc == 0x8010 && partial_fetches == 1);
 }
 
+static void trace_before_posted_snan(unsigned mode)
+{
+    Syn68kMappedCPU cpu = setup(mode);
+    cpu.pc = 0x800c;
+    cpu_state.sr |= 0x8000;
+    cpu_state.fpu.regs[0] = (Syn68kFP80){0x7fff, UINT64_C(0x8123456789abcdef)};
+    cpu_state.fpu.fpcr = 0x4000;
+    EM_D0 = 0x12345678;
+    put(36, 4, 0x9000);    /* Trace vector. */
+    put(0x9000, 2, 0x0257); /* ANDI.W #$7fff,(SP) */
+    put(0x9002, 2, 0x7fff);
+    put(0x9004, 2, 0x4e73); /* RTE */
+    put(0x800c, 2, 0xf200);
+    put(0x800e, 2, 0x6400); /* FMOVE.S FP0,D0 */
+    put(0x8010, 2, 0xf280); /* FNOP */
+    put(0x8012, 2, 0);
+
+    Syn68kMappedRun run;
+    assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+    assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.step.vector == 9 && run.step.format == 2 &&
+           run.step.exception_pc == 0x8010 && EM_D0 == 0x12345678 && cpu_state.fpu.pending_vector == 54);
+    Syn68kMappedDelivery delivery;
+    assert(syn68k_mapped_exception_enter(&cpu, &run.step, 0, &delivery));
+    assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == 0x9000);
+    assert(get(EM_A7, 2) & 0x8000);
+    assert(syn68k_mapped_cpu_run(&cpu, 2, &run));
+    assert(run.completed == 2 && cpu.pc == 0x8010 && EM_A7 == 0xa000 && cpu_state.fpu.pending_vector == 54);
+    assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+    assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.completed == 0 && run.step.vector == 54 &&
+           run.step.format == 0 && run.step.exception_pc == 0x8010);
+}
+
 static int byte_immediate_fault;
 static unsigned byte_immediate_cycles;
 
@@ -355,6 +387,8 @@ int main(int argc, char** argv)
         for (unsigned opcode_fault = 0; opcode_fault < 2; ++opcode_fault)
             pending_snan_fetch_priority(mode, opcode_fault);
     for (unsigned mode = 0; mode < 3; ++mode)
+        trace_before_posted_snan(mode);
+    for (unsigned mode = 0; mode < 3; ++mode)
         for (int fault = 0; fault < 2; ++fault)
             byte_immediate(mode, fault);
     for (unsigned mode = 0; mode < 3; ++mode) {
@@ -362,6 +396,6 @@ int main(int argc, char** argv)
         status_discards_fault(mode);
     }
     printf(
-        "49 guest FPU, retained opcode, split branch, partial fetch and SR refill cases passed; emitted=%llu hits=%llu\n",
+        "52 guest FPU, retained opcode, split branch, partial fetch and SR refill cases passed; emitted=%llu hits=%llu\n",
         (unsigned long long)syn68k_native_compile_count(), (unsigned long long)syn68k_aot_hit_count());
 }
