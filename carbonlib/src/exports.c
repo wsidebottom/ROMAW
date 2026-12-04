@@ -8572,6 +8572,8 @@ static const ROMlib_carbon_export exports[] = {
      ROMLIB_CARBON_PPC_ONLY},
     {"LAContinuousMorphemeAnalysisPriv", carbon_LAContinuousMorphemeAnalysisPriv, ROMLIB_CARBON_PPC_FRAME, 0xa44, "LanguageAnalysisMgrLib",
      ROMLIB_CARBON_PPC_ONLY},
+    {"LAReanalyzePartially", carbon_LAReanalyzePartially, ROMLIB_CARBON_PPC_FRAME, 0xa40, "LanguageAnalysisMgrLib",
+     ROMLIB_CARBON_PPC_ONLY},
     {"LAMorphemeAnalysisPriv", carbon_LAMorphemeAnalysisPriv, ROMLIB_CARBON_PPC_FRAME, 0xa47, "LanguageAnalysisMgrLib",
      ROMLIB_CARBON_PPC_ONLY},
     {"LAGetMorphemesPriv", carbon_LAGetMorphemesPriv, ROMLIB_CARBON_PPC_FRAME, 0xa3e, "LanguageAnalysisMgrLib",

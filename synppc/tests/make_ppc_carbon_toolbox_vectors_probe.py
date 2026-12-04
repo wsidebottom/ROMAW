@@ -13690,6 +13690,7 @@ LA_ENVIRONMENT_APIS = (
     "LADeleteCustomEnvironment", "LAOpenAnalysisContext", "LACloseAnalysisContext",
     "LAOpenDictionary", "LAOpenDictionaryPriv", "LACloseDictionary", "LAListAvailableDictionaries",
     "LAResetAnalysis", "LAContinuousMorphemeAnalysis", "LAGetMorphemes", "LAShiftMorphemes",
+    "LAReanalyzePartially",
     "LAMorphemeAnalysis", "LATextToMorphemes", "LAAddNewWord",
 )
 
@@ -13850,6 +13851,42 @@ def dictionary_registry_operations(probe):
     word(count, 3, "continuous analysis joins both input fragments")
     call("AEDisposeDesc", [analysis_items])
     call("AEDisposeDesc", [analysis_path])
+    partial = probe.far_raw(bytes.fromhex("6e756c6c00000000"))
+    filter_data = probe.far_raw(bytes(16))
+    filter_code = probe.far_raw(bytes(24))
+    filter_upp = probe.far_raw(bytes(4))
+    probe.p.routines.append((filter_code[1], [
+        0x90670000, 0x90870004, 0x90A70008, 0x90C7000C, 0x38600000, 0x4E800020,
+    ]))
+    probe.call("NewRoutineDescriptor", [filter_code, 0xEEE0, 1])
+    p.nonzero("create a partial-analysis filter callback")
+    p.emit(0x7C651B78)
+    probe.arguments([filter_upp], 0)
+    p.emit(0x90A30000)
+    call("LAReanalyzePartially", [context_id, 1, 2, 1, 0, 0, partial], -6990)
+    call("LAReanalyzePartially", [context_id, 10, 2, 1, probe.slot(filter_upp[1]), filter_data, partial])
+    word(filter_data, 10, "partial-analysis filter receives the source byte offset")
+    word(probe.ptr(filter_data[1] + 8), 2, "partial-analysis filter receives the byte length")
+    call("AEGetParamDesc", [partial, 0x6C6D6670, 0x6C697374, analysis_items])
+    call("AECountItems", [analysis_items, count])
+    word(count, 1, "the partial bundle has one path")
+    call("AEDisposeDesc", [analysis_items])
+    call("AEGetParamDesc", [partial, 0x6C6D666E, 0x6C697374, analysis_items])
+    call("AECountItems", [analysis_items, count])
+    word(count, 1, "the partial bundle has one pooled morpheme")
+    pooled = probe.far_raw(bytes.fromhex("6e756c6c00000000"))
+    range_desc = probe.far_raw(bytes.fromhex("6e756c6c00000000"))
+    range_data = probe.far_raw(bytes(8))
+    call("AEGetNthDesc", [analysis_items, 1, 0x7265636F, 0, pooled])
+    call("AEGetParamDesc", [pooled, 0x6C616D74, 0x6C616D74, range_desc])
+    call("AEGetDescData", [range_desc, range_data, 8])
+    word(range_data, 0, "pooled morpheme starts at the target-relative byte offset")
+    word(probe.ptr(range_data[1] + 4), 2, "pooled morpheme describes a two-byte range")
+    call("AEDisposeDesc", [range_desc])
+    call("AEDisposeDesc", [pooled])
+    call("AEDisposeDesc", [analysis_items])
+    call("AEDisposeDesc", [partial])
+    probe.call("DisposeRoutineDescriptor", [probe.slot(filter_upp[1])])
     call("LAShiftMorphemes", [context_id, 1, analysis_path, shifted])
     word(shifted, 4, "shifting removes the first complete word")
     call("AEDisposeDesc", [analysis_path])

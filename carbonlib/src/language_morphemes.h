@@ -19,6 +19,7 @@
 
 enum {
     la_no_morpheme = -6989,
+    la_invalid_partial_range = -6990,
     la_text_overflow = -6991,
     la_buffer_header = 12,
     la_buffer_record = 20,
@@ -341,6 +342,131 @@ static int carbon_LAShiftMorphemes(ROMlib_carbon_ppc_frame* call)
             context->tokens[i].offset -= shifted;
         font_store32(length, shifted);
     }
+    return font_result(call, status);
+}
+
+static OSErr la_append_partial_morpheme(AEDesc* pool, const uint16_t* text, const la_token* token)
+{
+    AEDesc morpheme = {CLC(typeNull), {0}}, homographs = {CLC(typeNull), {0}}, homograph = {CLC(typeNull), {0}};
+    const uint32_t range[] = {CL(token->offset * 2), CL(token->length * 2)};
+    uint16_t part_of_speech = 0;
+    OSErr status = C_AECreateList(NULL, 0, TRUE, &morpheme);
+    if (!status)
+        status = la_put_scalar(&morpheme, TICK("lamt"), range, sizeof range);
+    if (!status)
+        status = C_AEPutKeyPtr(&morpheme, TICK("lamc"), TICK("shor"), (Ptr)&part_of_speech, sizeof part_of_speech);
+    if (!status)
+        status = C_AECreateList(NULL, 0, FALSE, &homographs);
+    if (!status)
+        status = C_AECreateList(NULL, 0, TRUE, &homograph);
+    if (!status)
+        status = C_AEPutKeyPtr(&homograph, TICK("ktxt"), TICK("utxt"),
+                              (Ptr)(text + token->offset), token->length * 2);
+    if (!status)
+        status = C_AEPutDesc(&homographs, 0, &homograph);
+    if (!status)
+        status = C_AEPutKeyDesc(&morpheme, TICK("lmfh"), &homographs);
+    if (!status)
+        status = C_AEPutDesc(pool, 0, &morpheme);
+    C_AEDisposeDesc(&homograph);
+    C_AEDisposeDesc(&homographs);
+    C_AEDisposeDesc(&morpheme);
+    return status;
+}
+
+static OSErr la_partial_bundle(const uint16_t* text, uint32_t length, const la_token* tokens, uint32_t count,
+                                AEDesc* output)
+{
+    AEDesc bundle = {CLC(typeNull), {0}}, morphemes = {CLC(typeNull), {0}};
+    AEDesc path = {CLC(typeNull), {0}}, paths = {CLC(typeNull), {0}}, indices = {CLC(typeNull), {0}};
+    OSErr status = C_AECreateList(NULL, 0, FALSE, &morphemes);
+    if (!status)
+        status = C_AECreateList(NULL, 0, FALSE, &indices);
+    for (uint32_t i = 0; i < count && !status; ++i) {
+        uint32_t index = CL(i + 1);
+        status = la_append_partial_morpheme(&morphemes, text, &tokens[i]);
+        if (!status)
+            status = C_AEPutPtr(&indices, 0, TICK("long"), (Ptr)&index, sizeof index);
+    }
+    if (!status)
+        status = C_AECreateList(NULL, 0, FALSE, &paths);
+    if (!status)
+        status = C_AECreateList(NULL, 0, TRUE, &path);
+    if (!status)
+        status = C_AEPutKeyDesc(&path, TICK("lmfn"), &indices);
+    if (!status)
+        status = C_AEPutKeyPtr(&path, TICK("eval"), TICK("long"), (Ptr)&(uint32_t){0}, 4);
+    if (!status)
+        status = C_AEPutDesc(&paths, 0, &path);
+    if (!status)
+        status = C_AECreateList(NULL, 0, TRUE, &bundle);
+    if (!status)
+        status = C_AEPutKeyPtr(&bundle, TICK("ktxt"), TICK("utxt"), (Ptr)text, length * 2);
+    if (!status)
+        status = C_AEPutKeyDesc(&bundle, TICK("lmfp"), &paths);
+    if (!status)
+        status = C_AEPutKeyDesc(&bundle, TICK("lmfn"), &morphemes);
+    C_AEDisposeDesc(&morphemes);
+    C_AEDisposeDesc(&indices);
+    C_AEDisposeDesc(&path);
+    C_AEDisposeDesc(&paths);
+    if (!status)
+        *output = bundle;
+    else
+        C_AEDisposeDesc(&bundle);
+    return status;
+}
+
+/* The private ABI uses UTF-16 byte ranges and passes five words to the
+   filter. The native analyzer currently produces one candidate path. */
+static int carbon_LAReanalyzePartially(ROMlib_carbon_ppc_frame* call)
+{
+    const la_context* context = *la_context_slot(call->words[0]);
+    if (!context)
+        return la_saved(call, "LAReanalyzePartially", la_invalid_path);
+    const uint32_t start = call->words[1] / 2, length = call->words[2] / 2;
+    AEDesc* output = font_output(call->words[6], sizeof *output);
+    if (!output)
+        return font_result(call, paramErr);
+    if (((call->words[1] | call->words[2]) & 1) || start >= context->length ||
+        length > context->length - start)
+        return font_result(call, la_invalid_partial_range);
+    if (!length || !call->words[3]) {
+        *output = (AEDesc){CLC(typeNull), {0}};
+        return font_result(call, la_invalid_partial_range);
+    }
+    void* filter = call->words[4] ? ROMlib_carbon_try_guest_memory(call->words[4], 8, 0) : NULL;
+    if (call->words[4] && !filter)
+        return font_result(call, paramErr);
+    /* A guest callback may reset or close the context. Keep a snapshot
+       for this operation and validate the result address after callbacks. */
+    uint16_t* text = malloc((size_t)length * sizeof *text);
+    if (!text)
+        return font_result(call, memFullErr);
+    memcpy(text, context->text + start, (size_t)length * sizeof *text);
+    la_token* tokens;
+    uint32_t count, state = 0;
+    OSErr status = la_segment(context->environment, text, length, &tokens, &count);
+    for (uint32_t i = 0; filter && !status && i < count; ++i) {
+        const uint32_t args[] = {(start + tokens[i].offset) * 2, state, tokens[i].length * 2, 0, call->words[5]};
+        if (!ROMlib_carbon_invoke_callback(filter, args, NELEM(args), &state)) {
+            free(tokens);
+            free(text);
+            return 0;
+        }
+        state = (uint16_t)state;
+        if (state == UINT16_MAX)
+            status = la_invalid_partial_range;
+    }
+    output = font_output(call->words[6], sizeof *output);
+    if (!output)
+        status = paramErr;
+    else if (!status)
+        status = la_partial_bundle(text, length, tokens, count, output);
+    if (output && status)
+        *output = (AEDesc){CLC(typeNull), {0}};
+    free(tokens);
+    free(text);
     return font_result(call, status);
 }
 
