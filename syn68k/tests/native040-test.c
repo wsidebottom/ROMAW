@@ -30,8 +30,8 @@ static FPUdivision expected_arithmetic(floatx80 target, floatx80 source, unsigne
                            operation == 0x24 || operation == 0x27;
     int source_nonfinite = (source.high & 0x7fff) == 0x7fff;
     int source_nan = source_nonfinite && (source.low & UINT64_C(0x7fffffffffffffff));
-    int target_nan = uses_destination && (target.high & 0x7fff) == 0x7fff &&
-                     (target.low & UINT64_C(0x7fffffffffffffff));
+    int target_nan =
+        uses_destination && (target.high & 0x7fff) == 0x7fff && (target.low & UINT64_C(0x7fffffffffffffff));
     if (source_nan || target_nan) {
         if ((source_nan && !(source.low & UINT64_C(0x4000000000000000))) ||
             (target_nan && !(target.low & UINT64_C(0x4000000000000000))))
@@ -40,10 +40,11 @@ static FPUdivision expected_arithmetic(floatx80 target, floatx80 source, unsigne
         result.low |= UINT64_C(0x4000000000000000);
         return (FPUdivision){.result = result};
     }
-    if (!operation && precision == 80 && source_nonfinite)
+    if (!operation && precision == 80)
         return (FPUdivision){.result = source};
     return fpu_calculate(target, source, operation, precision);
 }
+
 int main(void)
 {
     static const unsigned operations[] = {0x22, 0x28, 0x23, 0x20, 4, 0, 0x18, 0x1a, 0x24, 0x27};
@@ -60,6 +61,7 @@ int main(void)
                                        {0x43fe, UINT64_MAX},
                                        {1, UINT64_C(0x8000000000000000)},
                                        {0, UINT64_C(0x8000000000000000)},
+                                       {0x8000, UINT64_C(0x8000000000000001)},
                                        {0x7ffe, UINT64_MAX},
                                        {0x7fff, UINT64_C(0x8000000000000000)},
                                        {0xffff, UINT64_C(0x8000000000000000)},
@@ -84,7 +86,8 @@ int main(void)
                         floatx80_rounding_precision = widths[precision];
                         float_detect_tininess = float_tininess_after_rounding;
                         float_exception_flags = 0;
-                        FPUdivision expected = expected_arithmetic(vectors[b], vectors[a], operations[op], widths[precision]);
+                        FPUdivision expected =
+                            expected_arithmetic(vectors[b], vectors[a], operations[op], widths[precision]);
                         unsigned flags = float_exception_flags;
                         // Template-local state must not alter the compiled runtime's state.
                         float_exception_flags = 0x5a;

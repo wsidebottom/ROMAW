@@ -57,15 +57,32 @@ static int restore_arithmetic(const uint8* frame, unsigned size, unsigned operat
     if (operation & 0x40) {
         precision = operation & 4 ? 64 : 32;
         switch (operation & ~4u) {
-        case 0x40: base = 0; break;
-        case 0x41: base = 4; break;
-        case 0x58: base = 0x18; break;
-        case 0x5a: base = 0x1a; break;
-        case 0x60: base = 0x20; break;
-        case 0x62: base = 0x22; break;
-        case 0x63: base = 0x23; break;
-        case 0x68: base = 0x28; break;
-        default: return 0;
+        case 0x40:
+            base = 0;
+            break;
+        case 0x41:
+            base = 4;
+            break;
+        case 0x58:
+            base = 0x18;
+            break;
+        case 0x5a:
+            base = 0x1a;
+            break;
+        case 0x60:
+            base = 0x20;
+            break;
+        case 0x62:
+            base = 0x22;
+            break;
+        case 0x63:
+            base = 0x23;
+            break;
+        case 0x68:
+            base = 0x28;
+            break;
+        default:
+            return 0;
         }
     }
     else if (!operation)
@@ -73,16 +90,16 @@ static int restore_arithmetic(const uint8* frame, unsigned size, unsigned operat
     else if (operation == 5)
         base = 4;
     floatx80 source = restore_operand(frame + size - 12), target = restore_operand(frame + size - 24);
-    int uses_target = base == 0x20 || base == 0x22 || base == 0x23 || base == 0x28 ||
-                      base == 0x24 || base == 0x27 || base == 0x38;
+    int uses_target =
+        base == 0x20 || base == 0x22 || base == 0x23 || base == 0x28 || base == 0x24 || base == 0x27 || base == 0x38;
     int se = operand_frame_exponent(source, frame[size - 40]);
     int te = operand_frame_exponent(target, frame[size - 32]);
     if (!restore_supported_operand(source, se) || (uses_target && !restore_supported_operand(target, te)))
         return 0;
     int source_nan = se == 0x7fff && (source.low << 1);
     int target_nan = uses_target && te == 0x7fff && (target.low << 1);
-    int signaling = (source_nan && floatx80_is_signaling_nan(source)) ||
-                    (target_nan && floatx80_is_signaling_nan(target));
+    int signaling =
+        (source_nan && floatx80_is_signaling_nan(source)) || (target_nan && floatx80_is_signaling_nan(target));
     if (signaling)
         native_fpu->flags |= float_flag_invalid;
     if (base == 0x38 && (source_nan || target_nan))
@@ -244,13 +261,14 @@ static void calculate(unsigned operation)
             /* The 68040 prefers the destination NaN, keeping its sign and J bit. */
             result.result = target_nan ? target : source;
             result.result.low |= UINT64_C(0x4000000000000000);
-            if ((source_nan && floatx80_is_signaling_nan(source)) || (target_nan && floatx80_is_signaling_nan(target))) {
+            if ((source_nan && floatx80_is_signaling_nan(source)) ||
+                (target_nan && floatx80_is_signaling_nan(target))) {
                 native_fpu->signaling = 1;
                 float_exception_flags |= float_flag_invalid;
             }
         }
-        else if (!operation && native_fpu->precision == 80 && source_special)
-            result.result = source; // Plain FMOVE retains either infinity encoding.
+        else if (!operation && native_fpu->precision == 80)
+            result.result = source; // Plain FMOVE transfers the extended encoding without rounding.
         else
             result = fpu_calculate(target, source, operation, native_fpu->precision);
     }
