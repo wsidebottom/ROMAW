@@ -130,10 +130,12 @@ typedef struct {
    retains DOUBLE_FAULT and latches the halt as well. For an odd handler PC
    during access/address-error delivery, access describes the rejected prefetch
    without a completed bus cycle. The stream runner prefetches four aligned
-   longwords before executing a handler. During access/address-error entry this
-   precedes interrupt recognition and a fault reports HALTED. During ordinary
+   longwords before executing a handler or reporting a pending interrupt.
+   During access/address-error entry a fault reports HALTED. During ordinary
    handler entry a fault reports a format-7 access error whose saved PC is the
    handler entry and whose fault address identifies the failed transfer.
+   After a successful ordinary refill, a pending interrupt can be reported
+   before the handler opcode, with the prefetched words still queued.
    Further exception entries
    report HALTED without touching state or buses; only embedding reset releases
    either halt. Format 7 accepts opcode-fetch faults

@@ -612,7 +612,7 @@ int syn68k_mapped_cpu_run(Syn68kMappedCPU* cpu, unsigned budget, Syn68kMappedRun
             exception(cpu, result);
             return 1;
         }
-        result->interrupt_level = cpu->movem_pending || first_error_fetch ? 0 : pending_interrupt();
+        result->interrupt_level = cpu->movem_pending || first_handler_fetch ? 0 : pending_interrupt();
         if (result->interrupt_level) {
             result->reason = SYN68K_MAPPED_INTERRUPT;
             return 1;
@@ -671,6 +671,14 @@ int syn68k_mapped_cpu_run(Syn68kMappedCPU* cpu, unsigned budget, Syn68kMappedRun
                 }
                 append_prefetch(cpu, access, offset ? address : cpu->pc);
             }
+        }
+        /* An ordinary handler refills before the next interrupt boundary.
+           Leave the successful refill queued if the caller polls the IRQ. */
+        if (first_handler_fetch && !first_error_fetch && !context.error && !cpu->movem_pending &&
+            (result->interrupt_level = pending_interrupt())) {
+            cpu->handler_vector = 0;
+            result->reason = SYN68K_MAPPED_INTERRUPT;
+            return 1;
         }
         if (cpu->prefetch_valid && cpu->prefetch_access[0].request == cpu->pc &&
             cpu->prefetch_access[0].fc == bus.instruction_fc)
