@@ -380,6 +380,25 @@ class CoverageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Missing or mismatched companion re-export"):
             coverage.audit({"exports": []}, native, companions=companions)
 
+    def test_sdk_component_needs_matching_multimedia_import(self):
+        native = coverage.native_entries(
+            "CARBON_SDK_COMPONENT(QTStreamLib, QTSSourcerSetInfo, 0x6d4, 0x507, 044)"
+        )
+        source = "Apple;Carbon;Multimedia"
+        companions = {
+            source: {
+                "exports": [{"name": "QTSSourcerSetInfo", "symbol_class": 2, "section": -3, "offset": 0x6d4}],
+                "imports": [{"name": "QTSSourcerSetInfo", "library": "QTStreamLib", "symbol_class": 2, "index": 0x6d4}],
+            },
+        }
+        report = coverage.audit({"exports": []}, native, companions=companions)
+        self.assertEqual(report["native_sdk_component_dispatchers"], 1)
+        self.assertEqual(report["libraries"][source]["native_archive_exports"], 1)
+        self.assertNotIn("QTStreamLib", report["libraries"])
+        companions[source]["imports"][0]["library"] = "QuickTimeLib"
+        with self.assertRaisesRegex(ValueError, "Invalid SDK component import"):
+            coverage.audit({"exports": []}, native, companions=companions)
+
     def test_partial_companion_checks_present_symbols_and_records_missing_bindings(self):
         native = coverage.native_entries(
             '{"Resident", fn, 0, 0x10, "InterfaceLib", ROMLIB_CARBON_COMPANION_ONLY},'

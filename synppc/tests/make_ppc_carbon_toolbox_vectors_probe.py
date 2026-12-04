@@ -17786,6 +17786,7 @@ def component_operations(probe):
     component_function_operations(probe)
     p, ptr, slot = probe.p, probe.ptr, probe.slot
     _, base = probe.raw(bytes(72))
+    _, large_parameters = probe.far_raw(bytes(84))
     query = probe.far_raw(struct.pack(">5I", 0x43507072, 0x74657374, 0, 0, 0))
     descriptions = [
         probe.far_raw(struct.pack(">5I", 0x43507072, 0x74657374, manufacturer, 0, 0))
@@ -17800,9 +17801,14 @@ def component_operations(probe):
                 0x90020000 | (base + 48),
                 0x88A30001,
                 0x2C050000,
-                0x41820024,
+                0x41820038,  # Empty records skip the copy loop.
                 0x38C00000,
                 0x38E30004,
+                0x2C050014,  # Records larger than the 20-byte inline capture use the far buffer.
+                0x40810010,
+                0x3D020000 | ((large_parameters + 0x8000) >> 16),
+                0x39080000 | (large_parameters & 0xFFFF),
+                0x48000008,
                 0x39020000 | (base + 52),
                 0x7CA903A6,
                 0x7C0730AE,
@@ -17935,6 +17941,8 @@ def component_operations(probe):
         ("MediaSetActive", 0x506, (0xBBCCDD81,), "8100"),
         ("MediaSetSoundBalance", 0x514, (0xABCD8123,), "8123"),
         ("MediaSetGWorld", 0x50C, (0x11223344, 0xAABBCCDD), "AABBCCDD11223344"),
+        ("ClockStartStopChanged", 9, (0xAABBCCDD, 0x12, 0x23), "23001200AABBCCDD"),
+        ("GraphicsExportSetInputPtr", 0x2B, (0x11223344, 0x22334455, 0x33445566), "334455662233445511223344"),
         ("MovieExportToFile", 0x81,
          (0x11223344, 0x22334455, 0x33445566, 0x44556677, 0x55667788),
          "5566778844556677334455662233445511223344"),
@@ -17963,6 +17971,45 @@ def component_operations(probe):
     p.expect(0, "the direct QuickTime provider dispatches to the registered component")
     p.emit(0x807E0000 | (base + 48))
     p.expect(0x1A, "the direct QuickTime provider forwards the MCIdle selector")
+
+    widths = (4, 4, 2, 2, 1, 4, 4, 2, 4, 4, 4, 2, 2, 4, 4, 4)
+    arguments = tuple(0x10203080 + index * 0x01010101 for index in range(len(widths)))
+    recorded = bytearray()
+    for width, value in reversed(tuple(zip(widths, arguments))):
+        recorded.extend((value & ((1 << (8 * width)) - 1)).to_bytes(width, "big"))
+        if width == 1:
+            recorded.append(0)
+    probe.arguments((instance, *arguments), 0)
+    p.call("TextMediaAddTextSample", library=multimedia)
+    p.expect(0, "TextMediaAddTextSample dispatches a component with stack arguments")
+    p.emit(0x807E0000 | (base + 48))
+    p.expect(0x00340102, "TextMediaAddTextSample forwards its selector and 52-byte parameter size")
+    for offset in range(0, len(recorded), 2):
+        probe.arguments((ptr(large_parameters + offset),), 0)
+        p.emit(0xA0630000)
+        p.expect(int.from_bytes(recorded[offset:offset + 2], "big"),
+                 f"TextMediaAddTextSample preserves mixed register and stack parameter word {offset // 2}")
+
+    for library, name, selector in (
+        ("QTStreamLib", "QTSSourcerSetInfo", 0x507),
+        ("IsochronousDataHandlerLib", "IDHGetDeviceStatus", 4),
+    ):
+        pascal_library = bytes((len(library),)) + library.encode("ascii")
+        pascal_name = bytes((len(name),)) + name.encode("ascii")
+        probe.call("GetSharedLibrary", [probe.far_raw(pascal_library), 0x70777063, 1, ptr(connection), 0, 0])
+        p.expect(0, f"open {library} through the Classic runtime loader")
+        probe.call("FindSymbol", [slot(connection), probe.far_raw(pascal_name), ptr(entry), 0])
+        p.expect(0, f"lookup the documented {name} in its provider")
+        probe.arguments((instance, 0x12345678, 0x23456789), 0)
+        p.emit(0x3D9E0000 | ((entry + 0x8000) >> 16), 0x818C0000 | (entry & 0xFFFF),
+               0x800C0000, 0x804C0004, 0x7C0903A6, 0x4E800421, 0x7FC2F378)
+        p.expect(0, f"{name} dispatches through its direct provider")
+        p.emit(0x807E0000 | (base + 48))
+        p.expect(0x00080000 | selector, f"{name} preserves its documented selector")
+        p.emit(0x807E0000 | (base + 52))
+        p.expect(0x23456789, f"{name} puts the last argument first")
+        p.emit(0x807E0000 | (base + 56))
+        p.expect(0x12345678, f"{name} packs the first argument after it")
 
     forwarded = probe.far_raw(struct.pack(">BBhI", 0, 4, 42, 0x76543210))
     expect("DelegateComponentCall", [forwarded, instance], 0)
@@ -20850,6 +20897,7 @@ ADDITIONAL_COMPANION_IMPORTS = {
     "Apple;Carbon;Multimedia": (
         "NewStdPixUPP", "InvokeStdPixUPP", "DisposeStdPixUPP",
         "MCIdle", "MediaSetActive", "MediaSetSoundBalance", "MediaSetGWorld", "MovieExportToFile",
+        "GraphicsExportSetInputPtr", "TextMediaAddTextSample", "ClockStartStopChanged",
     ),
     "DriverServicesLib": (
         "AddAtomic16",
@@ -23642,7 +23690,10 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
         if not original_only:
             write_list_window_companions(destination)
             probe.list_window_companions = True
-    probe.p.reserve_parameter_words(9 if math_only else 15 if file_entries else 12)
+    parameter_words = 9 if math_only else 15 if file_entries else 12
+    if not (math_only or text_only):
+        parameter_words = 17  # TextMediaAddTextSample includes the component instance.
+    probe.p.reserve_parameter_words(parameter_words)
     if file_entries:
         # Textension also reads the fixture when the URL Access checks are filtered out.
         (destination / "URL buffer fixture").write_bytes(b"HEAD" + bytes(16380) + b"TAIL")

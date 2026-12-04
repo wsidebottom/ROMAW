@@ -278,17 +278,21 @@ static int carbon_component_CallComponentFunctionWithStorageProcInfo(ROMlib_carb
     return carbon_component_invoke(call, "CallComponentFunctionWithStorageProcInfo", true, true);
 }
 
-static int carbon_component_message(ROMlib_carbon_ppc_frame* call, int16_t selector, unsigned layout)
+static int carbon_component_message(ROMlib_carbon_ppc_frame* call, int16_t selector, uint64_t layout)
 {
-    /* Parameters appear in Pascal stack order, with the last argument first. */
-    _Alignas(16) unsigned char parameters[4 + sizeof call->words - sizeof call->words[0]] = {0};
+    /* The octal digits describe arguments in declaration order. The least
+       significant digit describes the last argument, packed first on a Pascal stack. */
+    enum { max_arguments = sizeof layout * 8 / 3 };
+    _Alignas(16) unsigned char parameters[4 + max_arguments * sizeof(uint32_t)] = {0};
     const uint16_t guest_selector = CW(selector);
     memcpy(parameters + 2, &guest_selector, 2);
     unsigned count = 0;
-    for (unsigned spec = layout; spec; spec >>= 3)
+    for (uint64_t spec = layout; spec; spec >>= 3)
         ++count;
     for (unsigned index = count; index; --index, layout >>= 3) {
-        uint32_t word = call->words[index];
+        uint32_t word;
+        if (!ROMlib_carbon_frame_word(call, index, &word))
+            return 0;
         const unsigned type = layout & 7;
         const unsigned width = type == 1 ? 2 : type;
         if (type == 1)

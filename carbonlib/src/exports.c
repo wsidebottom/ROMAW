@@ -10427,9 +10427,16 @@ static const ROMlib_carbon_export exports[] = {
     {#name, carbon_quicktime_component_##name, ROMLIB_CARBON_PPC_FRAME, offset, "QuickTimeLib",                \
      ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},                                                    \
     {#name, carbon_quicktime_component_##name, ROMLIB_CARBON_PPC_FRAME, reexport, "Apple;Carbon;Multimedia",   \
-     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_MULTIMEDIA_IMPORT},
 #include "quicktime_component_entries.h"
 #undef CARBON_QUICKTIME_COMPONENT
+#define CARBON_SDK_COMPONENT(library, name, index, selector, layout)                                        \
+    {#name, carbon_quicktime_component_##name, ROMLIB_CARBON_PPC_FRAME, index, #library,                   \
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_MULTIMEDIA_IMPORT},              \
+    {#name, carbon_quicktime_component_##name, ROMLIB_CARBON_PPC_FRAME, index, "Apple;Carbon;Multimedia",   \
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_MULTIMEDIA_IMPORT},
+#include "quicktime_sdk_component_entries.h"
+#undef CARBON_SDK_COMPONENT
     {"NewAECoerceDescUPP", carbon_NewAECoerceDescUPP, 4 | (UINT64_C(4) << 3), 0x75980, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"NewAECoercePtrUPP", carbon_NewAECoercePtrUPP, 4 | (UINT64_C(4) << 3), 0x759ac, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"DisposeAECoerceDescUPP", ROMlib_carbon_dispose_descriptor, 0 | (UINT64_C(4) << 3), 0x759dc, NULL,

@@ -43,13 +43,15 @@ extern "C" {
 #define ROMLIB_CARBON_REFERENCE_RETURN 16
 /* Bind only if the named real PEF export can be loaded. */
 #define ROMLIB_CARBON_REQUIRE_REFERENCE 32
+/* The reference offset is an import index in Apple;Carbon;Multimedia. */
+#define ROMLIB_CARBON_MULTIMEDIA_IMPORT 64
 
 typedef struct ROMlib_carbon_export {
     const char* name;
     void* function;
     uint64_t signature;
     /* Code offset in CarbonLib, or imported-symbol index when reference_library != NULL.
-       COMPANION_ONLY entries instead use the code offset in reference_library.
+       COMPANION_ONLY entries use the companion code offset unless MULTIMEDIA_IMPORT is set.
        EXTENSION entries have no reference offset and store 0xffffffff. */
     uint32_t reference_offset;
     const char* reference_library;

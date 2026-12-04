@@ -10269,7 +10269,8 @@ PRIVATE int ppc_cfm_service(ppc_context* ctx, const char* name, ROMlib_ppc_regis
              !strcmp(fragment_name, "PrivateInterfaceLib") || !strcmp(fragment_name, "WindowsLib") ||
              !strcmp(fragment_name, "SpeechLib") || !strcmp(fragment_name, "QuickTimeLib") ||
              (cfm_architecture(ctx) == kPowerPCArch &&
-              (!strcmp(fragment_name, "CursorDevicesLib") || !strcmp(fragment_name, "QuickdrawLib"))))) {
+              (!strcmp(fragment_name, "CursorDevicesLib") || !strcmp(fragment_name, "QuickdrawLib") ||
+               !strcmp(fragment_name, "QTStreamLib") || !strcmp(fragment_name, "IsochronousDataHandlerLib"))))) {
             if (flags == kLoadNewCopy) {
                 r->gpr[3] = (uint32)(int32)-4;
                 return 1;

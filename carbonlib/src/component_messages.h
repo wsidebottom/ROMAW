@@ -132,19 +132,29 @@ CARBON_TYPED_COMPONENT(SetTextServiceProperty, 0x000d, 044, "CarbonLib")
 
 #undef CARBON_TYPED_COMPONENT
 
-/* The QuickTime PEF remains responsible for component instances it owns.
-   The native Component Manager handles instances registered through ROMAW. */
-#define CARBON_QUICKTIME_COMPONENT(name, offset, reexport, selector, layout)             \
-    static int carbon_quicktime_component_##name(ROMlib_carbon_ppc_frame* call)          \
-    {                                                                                  \
-        if (!ROMlib_component_can_dispatch(call->words[0])) {                          \
-            ROMlib_carbon_reference saved;                                             \
-            if (ROMlib_carbon_load_reference("QuickTimeLib", #name, &saved))            \
-                return ROMlib_carbon_invoke_frame(saved.function, call);                \
-        }                                                                              \
-        return carbon_component_message(call, selector, layout);                       \
+/* The exported selectors have the same parameter layout for native and
+   real QuickTime components. Use the provider PEF for foreign instances. */
+static int quicktime_component_message(ROMlib_carbon_ppc_frame* call, const char* library, const char* name,
+                                      int16_t selector, uint64_t layout)
+{
+    if (!ROMlib_component_can_dispatch(call->words[0])) {
+        ROMlib_carbon_reference saved;
+        if (ROMlib_carbon_load_reference(library, name, &saved))
+            return ROMlib_carbon_invoke_frame(saved.function, call);
     }
+    return carbon_component_message(call, selector, layout);
+}
+
+#define CARBON_SDK_COMPONENT(library, name, index, selector, layout)                           \
+    static int carbon_quicktime_component_##name(ROMlib_carbon_ppc_frame* call)                \
+    {                                                                                         \
+        return quicktime_component_message(call, #library, #name, selector, layout);          \
+    }
+#define CARBON_QUICKTIME_COMPONENT(name, offset, reexport, selector, layout) \
+    CARBON_SDK_COMPONENT(QuickTimeLib, name, reexport, selector, layout)
 #include "quicktime_component_entries.h"
 #undef CARBON_QUICKTIME_COMPONENT
+#include "quicktime_sdk_component_entries.h"
+#undef CARBON_SDK_COMPONENT
 
 #endif

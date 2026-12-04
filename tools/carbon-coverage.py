@@ -45,6 +45,7 @@ def native_entries(source):
             "ROMLIB_CARBON_PRELOAD_REFERENCE",
             "ROMLIB_CARBON_REQUIRE_REFERENCE",
             "ROMLIB_CARBON_REFERENCE_RETURN",
+            "ROMLIB_CARBON_MULTIMEDIA_IMPORT",
         }:
             raise ValueError(f"Unrecognized native binding flags: {name}")
         if {"ROMLIB_CARBON_PRELOAD_REFERENCE", "ROMLIB_CARBON_REQUIRE_REFERENCE"}.intersection(flags) and not library:
@@ -235,6 +236,23 @@ def native_entries(source):
             entries[scope] = {"offset": int(location, 16), "library": library, "companion_only": True}
             companion_scopes.add(scope)
         entries[multimedia, name]["reexport_provider"] = provider
+    sdk_component_rows = re.findall(
+        r"\bCARBON_SDK_COMPONENT\(\s*(QuickTimeLib|QTStreamLib|IsochronousDataHandlerLib)\s*,\s*(\w+)\s*,"
+        r"\s*(0x[0-9a-f]+)\s*,\s*0x[0-9a-f]+\s*,\s*0[124]{0,21}\s*\)",
+        invocations,
+    )
+    if len(sdk_component_rows) != len(re.findall(r"\bCARBON_SDK_COMPONENT\(", invocations)):
+        raise ValueError("Unparsed SDK component binding")
+    for provider, name, index in sdk_component_rows:
+        for library in (provider, "Apple;Carbon;Multimedia"):
+            scope = (library, name)
+            if scope in companion_scopes:
+                raise ValueError(f"Duplicate native binding: {name}")
+            entries[scope] = {
+                "offset": int(index, 16), "library": library, "companion_only": True,
+                "sdk_component_provider": provider,
+            }
+            companion_scopes.add(scope)
     nqd_rows = re.findall(
         r"\bNQD_(?:COMPANION_)?(?:TOOLBOX|OFFSCREEN)\(\s*(NQD\w+)\s*,\s*0x[0-9a-f]+\s*,"
         r"\s*0x[0-9a-f]+\s*,\s*\w+\s*,\s*(0x[0-9a-f]+)\s*\)",
@@ -358,6 +376,18 @@ def audit(reference, native, imports=(), observed=(), companions=None, reference
             continue
         if location.get("companion_only"):
             library = location["library"]
+            provider = location.get("sdk_component_provider")
+            if provider:
+                multimedia = "Apple;Carbon;Multimedia"
+                index = location["offset"]
+                export = companions.get(multimedia, {}).get(name, {})
+                origin = companion_imports.get(multimedia, {}).get(index, {})
+                if (export.get("section") != -3 or export.get("offset") != index
+                        or export.get("symbol_class") not in (0, 2)
+                        or origin.get("library") != provider or origin.get("name") != name
+                        or origin.get("symbol_class") not in (0, 2)):
+                    raise ValueError(f"Invalid SDK component import: {library}:{name}")
+                continue
             item = companions.get(library, {}).get(name)
             if item is None and library in partial_companions:
                 continue
@@ -448,7 +478,7 @@ def audit(reference, native, imports=(), observed=(), companions=None, reference
             if item is None and name in main_native and exports[name].get("section") == -3:
                 unverified_companion_reexports.append({"library": library, "name": name})
                 continue
-            if item is None and library in partial_companions:
+            if item is None and (library in partial_companions or binding.get("sdk_component_provider")):
                 unverified_partial_companion_bindings.append({"library": library, "name": name})
                 continue
             item = item or {}
@@ -469,6 +499,10 @@ def audit(reference, native, imports=(), observed=(), companions=None, reference
         "native_archive_exports": len(main_native),
         "native_archive_total_exports": len(native),
         "native_companion_only_exports": len(native) - len(main_native) - len(extensions),
+        "native_sdk_component_dispatchers": sum(
+            item.get("sdk_component_provider") is not None and item["library"] == "Apple;Carbon;Multimedia"
+            for _, item in definitions
+        ),
         "native_extension_exports": sorted(extensions),
         "native_code_exports": sum("code_offset" in exports[name] for name in main_native),
         "native_data_exports": sum(bool(item.get("data")) for item in main_native.values()),
@@ -528,7 +562,7 @@ def main():
         ROOT / "carbonlib/src" / name
         for name in ("exports.c", "cf_key_entries.h", "nqd_entries.h", "multimedia_upp_entries.h", "telephone_entries.h",
                      "private_low_memory_entries.h", "companion_vector_entries.h", "sound_plugin_entries.h", "interface_overlay_entries.h",
-                     "quicktime_component_entries.h")
+                     "quicktime_component_entries.h", "quicktime_sdk_component_entries.h")
     ]
     native = native_entries("\n".join(source.read_text() for source in sources))
     companion_paths = {}
