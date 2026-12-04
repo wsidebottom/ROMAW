@@ -8,7 +8,9 @@
   Copyright and Legal notices: Applicable license: COPYING.
 ===================================================================+*/
 
+#include "rsys/common.h"
 #include "rsys/m68k_system.h"
+#include "rsys/osutil.h"
 #include "../syn68k/src/runtime/include/mapped-cpu.h"
 #include "../syn68k/src/runtime/include/native040.h"
 #include "syn68k_public.h"
@@ -101,7 +103,65 @@ static int load_image(const char* path, M68kRAM* ram)
     return loaded;
 }
 
-static int run_board(M68kRAM* ram, unsigned steps, int native)
+typedef struct {
+    Syn68kMMU040Memory* memory;
+    uint32_t argument[2];
+    unsigned fc;
+    Syn68kMMU040Access access;
+} M68kStringTrap;
+
+static int read_string_byte(void* opaque, unsigned input, unsigned offset, unsigned char* byte)
+{
+    M68kStringTrap* source = opaque;
+    uint32_t value = 0;
+    source->access = syn68k_mmu040_read(source->memory, source->argument[input] + offset, source->fc, 1, 0, &value);
+    if (source->access.bus_error || source->access.translation.fault != MMU040_OK)
+        return 0;
+    *byte = (unsigned char)value;
+    return 1;
+}
+
+/* The RAM board can opt into these two register-based OS traps. All other
+   A-line instructions still enter the guest's vector 10. */
+static void mapped_string_trap(Syn68kMappedCPU* cpu, Syn68kMappedRun* run)
+{
+    unsigned opcode = run->opcode, selector = opcode & 0xf8ff;
+    if (run->reason != SYN68K_MAPPED_EXCEPTION || run->step.vector != 10 || (selector != 0xa03c && selector != 0xa050))
+        return;
+
+    M68kStringTrap source = {.memory = cpu->memory, .argument = {EM_A0, EM_A1}, .fc = cpu_state.sr & 0x2000 ? 5 : 1};
+    LONGINT relation;
+    uint32_t pc = cpu->pc;
+    if (!ROMlib_relstring_read(read_string_byte, &source, !!(opcode & 0x400), !(opcode & 0x200), EM_D0, &relation)) {
+        uint16_t ssw;
+        int cache_push = syn68k_mmu040_cache_push_ssw(&source.access, &ssw);
+        run->step = (Syn68kIntegerStep){.next = pc,
+                                        .exception_pc = pc,
+                                        .fault_address = source.access.logical,
+                                        .vector = 2,
+                                        .format = 7,
+                                        .access = source.access,
+                                        .restartable_read = !cache_push,
+                                        .cache_restart = cache_push};
+        return;
+    }
+
+    EM_D0 = selector == 0xa03c ? relation != 0 : relation;
+    cpu_state.ccc = cpu_state.ccv = 0;
+    cpu_state.ccn = cpu_state.regs[0].sw.n < 0;
+    cpu_state.ccnz = cpu_state.regs[0].sw.n != 0;
+    cpu->pc = pc + 2;
+    if (cpu_state.sr & 0x8000) {
+        run->step = (Syn68kIntegerStep){
+            .next = cpu->pc, .exception_pc = cpu->pc, .fault_address = pc, .vector = 9, .format = 2};
+    }
+    else {
+        run->reason = SYN68K_MAPPED_BUDGET;
+        ++run->completed;
+    }
+}
+
+static int run_board(M68kRAM* ram, unsigned steps, int native, int toolbox)
 {
     Syn68kMMU040 mmu = {0};
     Syn68kCache040 cache = {0};
@@ -132,6 +192,8 @@ static int run_board(M68kRAM* ram, unsigned steps, int native)
             fprintf(stderr, "Unable to run the mapped 68040 at $%08" PRIx32 ".\n", cpu.pc);
             return 1;
         }
+        if (toolbox)
+            mapped_string_trap(&cpu, &run);
         retired += run.completed;
         steps -= run.completed;
         if (run.reason == SYN68K_MAPPED_STOPPED) {
@@ -140,7 +202,7 @@ static int run_board(M68kRAM* ram, unsigned steps, int native)
             return 0;
         }
         if (run.reason == SYN68K_MAPPED_BUDGET)
-            break;
+            continue;
         if (run.reason != SYN68K_MAPPED_EXCEPTION && run.reason != SYN68K_MAPPED_INTERRUPT) {
             fprintf(stderr, "Mapped 68040 stopped at $%08" PRIx32 " with runtime status %d.\n", cpu.pc, run.reason);
             return 1;
@@ -162,10 +224,10 @@ static int run_board(M68kRAM* ram, unsigned steps, int native)
     return 1;
 }
 
-int ROMlib_run_m68k_system(const char* image, unsigned steps, int native)
+int ROMlib_run_m68k_system(const char* image, unsigned steps, int native, int toolbox)
 {
     M68kRAM ram = {0};
-    int status = load_image(image, &ram) ? run_board(&ram, steps, native) : 1;
+    int status = load_image(image, &ram) ? run_board(&ram, steps, native, toolbox) : 1;
     free(ram.bytes);
     return status;
 }

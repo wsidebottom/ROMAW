@@ -5,7 +5,7 @@
 
   Classes:   None.
 
-  Functions: C_ROMlib_wakeup, GetDateTime, GetMMUMode, GetSysPPtr, GetTime, NGetTrapAddress, ROMlib_RelString,
+  Functions: ROMlib_relstring_read, C_ROMlib_wakeup, GetDateTime, GetMMUMode, GetSysPPtr, GetTime, NGetTrapAddress, ROMlib_RelString,
              ROMlib_UprString, ROMlib_get_local_clock, ROMlib_long_long_secs, ROMlib_machine_gmt_delta,
              ROMlib_read_machine_location, ROMlib_set_local_clock, ROMlib_set_mmu_mode,
              ROMlib_strcmp, ROMlib_strip_diacritics, ROMlib_write_highlight_color, ROMlib_write_machine_location,
@@ -216,63 +216,50 @@ PRIVATE unsigned char order[256] = {
     0xF7, 0xF8, 0xF9, 0xFA, 0xFB, 0xFC, 0xFD, 0xFE, 0xFF,
 };
 
+/* The mapped and flat traps share the folding and ordering rules. */
+static int compare_strings(const unsigned char* s1, const unsigned char* s2, ROMlibStringByteReader read_byte,
+                           void* opaque, BOOLEAN casesig, BOOLEAN diacsig, LONGINT lengths, LONGINT* relation)
+{
+    unsigned n1 = (uint32)lengths >> 16, n2 = (uint32)lengths & 0xffff;
+    unsigned limit = n1 < n2 ? n1 : n2;
+    const unsigned char* fold = casesig ? (diacsig ? NULL : diacfold) : diacsig ? casefold : bothfold;
+    for (unsigned offset = 0; offset < limit; ++offset) {
+        unsigned char c1, c2;
+        if (read_byte) {
+            if (!read_byte(opaque, 0, offset, &c1) || !read_byte(opaque, 1, offset, &c2))
+                return 0;
+        }
+        else {
+            c1 = s1[offset];
+            c2 = s2[offset];
+        }
+        if ((c1 == 0x20 && c2 == 0xCA) || (c2 == 0x20 && c1 == 0xCA))
+            continue;
+        if (fold) {
+            c1 = fold[c1];
+            c2 = fold[c2];
+        }
+        if (c1 != c2) {
+            *relation = order[c1] < order[c2] ? -1 : 1;
+            return 1;
+        }
+    }
+    *relation = (n1 > n2) - (n1 < n2);
+    return 1;
+}
+
+int ROMlib_relstring_read(ROMlibStringByteReader read_byte, void* opaque, BOOLEAN casesig, BOOLEAN diacsig,
+                          LONGINT lengths, LONGINT* relation)
+{
+    return compare_strings(NULL, NULL, read_byte, opaque, casesig, diacsig, lengths, relation);
+}
+
 A5(PUBLIC, LONGINT, ROMlib_RelString, unsigned char*, s1, unsigned char*, s2, BOOLEAN, casesig, BOOLEAN, diacsig,
    LONGINT, d0)
 {
-    register INTEGER n1, n2;
-    register unsigned char *s, *t;
-    unsigned char c1, c2;
-
-    s = s1;
-    t = s2;
-    n1 = d0 >> 16;
-    n2 = d0 & 0xFFFF;
-    if (n1 > n2)
-        n1 = n2;
-    if (casesig && diacsig) {
-        while (n1--) {
-            c1 = *s++;
-            c2 = *t++;
-            if ((c1 == 0x20 && c2 == 0xCA) || (c2 == 0x20 && c1 == 0xCA))
-                /*-->*/ continue;
-            if (c1 != c2)
-                /*-->*/ return order[c1] < order[c2] ? -1 : 1;
-        }
-    }
-    else if (casesig && !diacsig) {
-        while (n1--) {
-            c1 = *s++;
-            c2 = *t++;
-            if ((c1 == 0x20 && c2 == 0xCA) || (c2 == 0x20 && c1 == 0xCA))
-                /*-->*/ continue;
-            if (diacfold[c1] != diacfold[c2])
-                /*-->*/ return order[diacfold[c1]] < order[diacfold[c2]] ? -1 : 1;
-        }
-    }
-    else if (!casesig && diacsig) {
-        while (n1--) {
-            c1 = *s++;
-            c2 = *t++;
-            if ((c1 == 0x20 && c2 == 0xCA) || (c2 == 0x20 && c1 == 0xCA))
-                /*-->*/ continue;
-            if (casefold[c1] != casefold[c2])
-                /*-->*/ return order[casefold[c1]] < order[casefold[c2]] ? -1 : 1;
-        }
-    }
-    else { /*!casesig && !diacsig*/
-        while (n1--) {
-            c1 = *s++;
-            c2 = *t++;
-            if ((c1 == 0x20 && c2 == 0xCA) || (c2 == 0x20 && c1 == 0xCA))
-                /*-->*/ continue;
-            if (bothfold[c1] != bothfold[c2])
-                /*-->*/ return order[bothfold[c1]] < order[bothfold[c2]] ? -1 : 1;
-        }
-    }
-    n1 = d0 >> 16;
-    if (n1 != n2)
-        /*-->*/ return n1 < n2 ? -1 : 1;
-    return 0;
+    LONGINT relation;
+    compare_strings(s1, s2, NULL, NULL, casesig, diacsig, d0, &relation);
+    return relation;
 }
 
 A4(PUBLIC trap, INTEGERRET, RelString, StringPtr, s1, StringPtr, s2, BOOLEAN, casesig, BOOLEAN, diacsig)
@@ -684,6 +671,7 @@ static Byte machine_location[ROMLIB_MACHINE_LOCATION_SIZE];
 static Boolean machine_location_set;
 static const Byte location_tag[] = {'L', 'o', 'c', '1'};
 static const Byte highlight_tag[] = {'H', 'l', 't', '1'};
+
 enum { highlight_offset = sizeof(SysParmType) + sizeof location_tag + sizeof machine_location };
 
 static void load_machine_location(INTEGER ref)
@@ -726,8 +714,8 @@ static void write_parameter_record(LONGINT offset, const Byte* record, LONGINT c
     if (openparam(&ref) != noErr)
         return;
     LONGINT length;
-    if (GetEOF(ref, &length) == noErr &&
-        (CL(length) >= offset || SetEOF(ref, offset) == noErr) && SetFPos(ref, fsFromStart, offset) == noErr)
+    if (GetEOF(ref, &length) == noErr && (CL(length) >= offset || SetEOF(ref, offset) == noErr) &&
+        SetFPos(ref, fsFromStart, offset) == noErr)
         FSWrite(ref, &count, (Ptr)record);
     FSClose(ref);
 }

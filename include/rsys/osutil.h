@@ -32,6 +32,12 @@ extern void date_to_swapped_fields(long long mactime, INTEGER* yearp, INTEGER* m
 
 extern void C_ROMlib_wakeup(void);
 
+/* Each input is read only up to the first decisive difference. On a failed
+   byte read the caller retains the previous relation and owns fault delivery. */
+typedef int (*ROMlibStringByteReader)(void* opaque, unsigned input, unsigned offset, unsigned char* value);
+int ROMlib_relstring_read(ROMlibStringByteReader read_byte, void* opaque, BOOLEAN casesig, BOOLEAN diacsig,
+                          LONGINT lengths, LONGINT* relation);
+
 extern LONGINT ROMlib_GMTcorrect; /* Correction for GMT to localtime */
 
 enum {

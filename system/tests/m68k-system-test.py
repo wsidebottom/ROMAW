@@ -46,6 +46,50 @@ def firmware():
     return data
 
 
+def string_board():
+    data = firmware()
+    data.extend(bytes(0x2000))
+
+    def put(address, *words):
+        struct.pack_into(f">{len(words)}H", data, address, *words)
+
+    put(10 * 4, 0, 0x7000)
+    put(0x301C, 0, 0x7041)  # Map the guest A-line handler when host services are disabled.
+    put(0x307C, 0, 0xC041)  # Last byte of this page is the first input byte.
+    put(0x3084, 0, 0xE041)
+    put(0x7000, 0x4E72, 0x2700)
+    data[0xCFFF] = ord("A")
+    data[0xD000:0xD003] = b"bCd"
+    data[0xE000:0xE004] = b"abcd"
+    data[0xE010:0xE014] = b"Zzzz"
+
+    # The first mismatch must finish without asking for the nonresident tail.
+    words = [0x41F9, 1, 0xFFFF, 0x43F9, 2, 0x1010, 0x203C, 4, 4, 0xA03C]
+    fail_branches = []
+
+    def fail_if(condition):
+        fail_branches.append((len(words), condition))
+        words.append(0)
+
+    fail_if(0x6700)  # BEQ.S, EqualString sets Z only for equality.
+    words.extend((0x4AB9, 0, 0x3080))  # TST.L $3080.L, still nonresident.
+    fail_if(0x6600)
+
+    # A matching prefix must read the next page. The guest vector-2 code
+    # repairs it and RTE reexecutes the same A-line instruction.
+    words.extend((0x43F9, 2, 0x1000, 0x203C, 4, 4, 0xA03C))
+    fail_if(0x6600)
+    words.extend((0x203C, 4, 4, 0xA450))  # RelString with case sensitivity.
+    fail_if(0x6700)
+    words.extend((0x4E72, 0x2700))
+    failure = len(words)
+    words.extend((0x4E72, 0x2700))
+    for pos, condition in fail_branches:
+        words[pos] = condition | (failure - pos - 1) * 2
+    put(0x9014, *words)
+    return data, 0x8014 + failure * 2
+
+
 def windows_path(path):
     return subprocess.check_output(["wslpath", "-w", str(path)], text=True).strip()
 
@@ -95,6 +139,24 @@ def main():
         assert compiled
         compiled, hits = stopped(launch("warm-aot", aot=True))
         assert not compiled and hits
+
+        strings = work / "string-board.img"
+        data, stop = string_board()
+        strings.write_bytes(data)
+
+        def compared(report):
+            stats = re.search(rf"68040 STOP at \${stop:08x}, retired=\d+, compiled=(\d+), aot_hits=(\d+)", report)
+            assert stats, report
+            return tuple(map(int, stats.groups()))
+
+        assert "68040 STOP at $00007004" in launch("guest-aline", board=strings)
+        assert compared(launch("toolbox-checked", "-m68k-toolbox", "-notnative", board=strings)) == (0, 0)
+        compiled, hits = compared(launch("toolbox-jit", "-m68k-toolbox", board=strings))
+        assert compiled and not hits
+        compiled, _ = compared(launch("toolbox-cold-aot", "-m68k-toolbox", board=strings, aot=True))
+        assert compiled
+        compiled, hits = compared(launch("toolbox-warm-aot", "-m68k-toolbox", board=strings, aot=True))
+        assert not compiled and hits
         assert "step budget exhausted at $00008006" in launch("budget", "-m68k-steps", "1", expected=1)
         assert "positive step budget" in launch("invalid-budget", "-m68k-steps", "0", expected=1)
         repeated_trap = work / "repeated-trap.img"
@@ -113,7 +175,9 @@ def main():
         struct.pack_into(">I", bad_data, 4, 0x8001)
         bad_reset.write_bytes(bad_data)
         assert "68040 reset failed at $00008001" in launch("reset-fault", board=bad_reset, expected=1)
-    print("ROMAW mapped 68040 boot, paging, guest repair and RTE passed in checked, JIT and cold/warm AOT modes.")
+    print(
+        "ROMAW mapped 68040 boot, paging, guest RTE and mapped Toolbox strings passed in checked, JIT and cold/warm AOT modes."
+    )
 
 
 if __name__ == "__main__":

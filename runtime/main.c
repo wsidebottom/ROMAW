@@ -313,6 +313,7 @@ static option_t common_opts[] = {
     {"32bit", "force 32-bit Macintosh addressing", opt_no_arg, NULL},
     {"m68k-system", "boot a mapped 68040 from a physical RAM image", opt_sep, NULL},
     {"m68k-steps", "limit mapped 68040 instructions and exception entries", opt_sep, NULL},
+    {"m68k-toolbox", "provide mapped EqualString and RelString services", opt_no_arg, NULL},
     {"notnative", "don't use native code in syn68k", opt_no_arg, NULL},
 #endif
 
@@ -910,7 +911,8 @@ int ROMlib_run_m68k_command(int argc, char** argv)
         fprintf(stderr, "The 68040 system mode requires a RAM image and a positive step budget.\n");
         return 1;
     }
-    return ROMlib_run_m68k_system(image, (unsigned)steps, !opt_val(db, "notnative", NULL));
+    return ROMlib_run_m68k_system(image, (unsigned)steps, !opt_val(db, "notnative", NULL),
+                                  opt_val(db, "m68k-toolbox", NULL));
 }
 #endif
 

@@ -45,6 +45,12 @@ Run `bash system/tests/check-runtime.sh m68k-system /path/to/ROMAW.exe` to
 check reset, nonidentity instruction fetches, FPU execution and guest RTE after
 repairing a nonresident data page.
 
+The optional `-m68k-toolbox` switch supplies the host's `EqualString` and
+`RelString` OS traps to a mapped RAM image. Comparisons read guest bytes
+through the active data address space and stop at the first decisive byte.
+An access error is delivered to the guest, which can repair the mapping and
+retry the trap through `RTE`. Other A-line traps still use the guest vector.
+
 Synppc separates the flat application adapter from the experimental `-ppc-system`
 architectural path. Its interpreter, JIT and AOT share guest state contracts;
 checked fault/device/embedding boundaries remain part of native execution.
