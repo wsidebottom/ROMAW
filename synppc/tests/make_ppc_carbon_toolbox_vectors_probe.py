@@ -20873,7 +20873,17 @@ ADDITIONAL_COMPANION_IMPORTS = {
         "LNGAddRegion",
         "LNGRemoveRegion",
     ),
-    "ATSUnicodeLib.CL": ("ATSUVersionInformation",),
+    "ATSUnicodeLib.CL": (
+        "ATSUVersionInformation",
+        "ATSUCreateTextLayout",
+        "ATSUDisposeTextLayout",
+        "ATSUSetLayoutControls",
+        "ATSUGetLayoutControl",
+        "ATSUClearLayoutControls",
+    ),
+    "ATSGlue.CL": ("SetPointSize__8ATSStyleFl", "SetStyleTransformOptions__8ATSStyleFUl"),
+    "LayoutCore.CL": ("LLCDisposeLayout",),
+    "Textension_CL": ("TXNGetActionChangeCount", "TXNClearActionChangeCount", "TXNGetChangeCount", "TXNCanRedo"),
     "StdCLib": ("_filbuf",),
     "ATSUnicodeLib": (
         "ATSUCreateMemorySetting",
@@ -21142,6 +21152,79 @@ def companion_arithmetic_operations(probe):
     p.expect(0, "Carbon ATS reports its version")
     expect_words(ats_cl_version_offset, (0x00040000,), "Carbon ATS reports its engine version")
     expect_words(ats_cl_data_offset, (7,), "Carbon ATS reports its data version")
+
+    carbon_layout, carbon_layout_slot = raw(bytes(4))
+    dispatch("ATSUnicodeLib.CL", "ATSUCreateTextLayout", carbon_layout)
+    p.expect(0, "Carbon ATS creates a layout through its companion")
+    layout_tag, _ = raw(struct.pack(">I", 1))
+    layout_size, _ = raw(struct.pack(">I", 4))
+    line_width, _ = raw(struct.pack(">I", 240 << 16))
+    layout_output, layout_output_offset = raw(bytes(4))
+    actual_size, actual_size_offset = raw(bytes(4))
+    width_pointer, _ = raw(bytes(4))
+    probe.arguments((width_pointer, line_width), 0)
+    p.emit(0x90830000)  # stw r4,0(r3)
+    dispatch(
+        "ATSUnicodeLib.CL",
+        "ATSUSetLayoutControls",
+        probe.slot(carbon_layout_slot),
+        1,
+        layout_tag,
+        layout_size,
+        width_pointer,
+    )
+    p.expect(0, "Carbon ATS installs a width control on the companion layout")
+    dispatch(
+        "ATSUnicodeLib.CL",
+        "ATSUGetLayoutControl",
+        probe.slot(carbon_layout_slot),
+        1,
+        4,
+        layout_output,
+        actual_size,
+    )
+    p.expect(0, "Carbon ATS reads the installed width control")
+    expect_words(layout_output_offset, (240 << 16,), "Carbon ATS preserves the control payload")
+    expect_words(actual_size_offset, (4,), "Carbon ATS reports the control size")
+    dispatch("ATSUnicodeLib.CL", "ATSUClearLayoutControls", probe.slot(carbon_layout_slot), 1, layout_tag)
+    p.expect(0, "Carbon ATS clears the width control")
+    dispatch("ATSUnicodeLib.CL", "ATSUDisposeTextLayout", probe.slot(carbon_layout_slot))
+    p.expect(0, "Carbon ATS disposes the companion layout")
+
+    glue_style, glue_style_offset = raw(bytes(0xb4))
+    dispatch("ATSGlue.CL", "SetPointSize__8ATSStyleFl", glue_style, 14 << 16)
+    expect_words(glue_style_offset + 8, (14 << 16,), "Carbon ATSGlue writes the point size")
+    dispatch("ATSGlue.CL", "SetStyleTransformOptions__8ATSStyleFUl", glue_style, 3)
+    expect_words(glue_style_offset + 4, (1,), "Carbon ATSGlue masks the style transform options")
+
+    core_slot, core_slot_offset = raw(bytes(4))
+    dispatch("LayoutCore.CL", "LLCDisposeLayout", core_slot)
+    expect_words(core_slot_offset, (0,), "Carbon LayoutCore accepts an already empty layout slot")
+
+    txn_state = bytearray(0x15c)
+    for offset, value in ((0xf6, 17), (0xfa, 2), (0xfe, 3), (0x102, 5), (0x106, 7), (0x10a, 11), (0x10e, 13)):
+        struct.pack_into(">I", txn_state, offset, value)
+    txn, _ = raw(bytes(txn_state))
+    txn_action_count, txn_action_count_offset = raw(bytes(4))
+    dispatch("Textension_CL", "TXNGetChangeCount", txn)
+    p.expect(17, "Carbon Textension reports the recorded edit total")
+    dispatch("Textension_CL", "TXNGetActionChangeCount", txn, 3, txn_action_count)
+    p.expect(0, "Carbon Textension can count both groups of actions")
+    expect_words(txn_action_count_offset, (41,), "Carbon Textension sums the six action counters")
+    dispatch("Textension_CL", "TXNClearActionChangeCount", txn, 1)
+    p.expect(0, "Carbon Textension clears only the requested action group")
+    dispatch("Textension_CL", "TXNGetActionChangeCount", txn, 3, txn_action_count)
+    p.expect(0, "Carbon Textension reads action counters after clearing one group")
+    expect_words(txn_action_count_offset, (18,), "Carbon Textension preserves the other action group")
+    undo_state = bytearray(0x20)
+    undo_state[0xC:0xE] = bytes((1, 2))
+    undo_record, _ = raw(bytes(undo_state))
+    probe.arguments((txn, undo_record), 0)
+    p.emit(0x90830130)  # stw r4,0x130(r3)
+    dispatch("Textension_CL", "TXNCanRedo", txn, txn_action_count)
+    p.expect(0, "Carbon Textension has no redo from an active record without a predecessor")
+    expect_words(txn_action_count_offset, (0x400,), "Carbon Textension initializes the unavailable redo action")
+
 
     eof_stream, eof_stream_offset = raw(struct.pack(">IIIIHHHH", 0, 0, 0, 0, 0, 0x0090, 0, 0))
     dispatch("StdCLib", "_filbuf", eof_stream)

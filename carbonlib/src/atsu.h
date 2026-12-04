@@ -144,10 +144,17 @@ enum ats_operation {
     ats_apply_baselines,
     ats_layout_glyph_vector,
     ats_calculate_bidi_levels,
+    ats_font_native_curve,
+    ats_strike_ideal_metrics,
+    ats_strike_screen_metrics,
 };
 
 int ROMlib_carbon_atsu(enum ats_operation operation, const char* name, uint32_t reference_offset,
                        ROMlib_carbon_ppc_frame* call);
+
+int ROMlib_carbon_atsu_profile_matches(const ROMlib_carbon_reference* ref, uint32_t offset);
+int ROMlib_carbon_atsu_companion(enum ats_operation operation, const char* name, uint32_t reference_offset,
+                                 ROMlib_carbon_ppc_frame* call);
 
 int ROMlib_carbon_atsu_style_archive_extent(const unsigned char* data, size_t length, uint32_t* largest_value);
 

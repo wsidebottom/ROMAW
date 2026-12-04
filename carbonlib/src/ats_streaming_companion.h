@@ -21,7 +21,7 @@ static int ats_stream_reference(const char* name, uint32 offset, bool carbon, RO
     if (!ROMlib_carbon_load_reference(carbon ? "ATSStreaming.CL" : "ATSStreaming", name, ref))
         return 0;
     if (ref->code_offset == offset && ref->code_size == (carbon ? 0x78bc : 0x75e4) && ref->toc &&
-        ref->toc_offset == (carbon ? 0x100 : 0xfc) && ref->toc_size == (carbon ? 0x240 : 0x1f0))
+        ref->toc_offset == (carbon ? 0x100 : 0xfc) && ref->toc_size == (carbon ? 0x140 : 0xf4))
         return 1;
     return ROMlib_carbon_invoke_frame(ref->function, call) ? 2 : 0;
 }

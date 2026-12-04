@@ -26,6 +26,17 @@ static int ats_glue_companion_reference(const char* name, uint32 offset, ROMlib_
     return ROMlib_carbon_invoke_frame(reference->function, call) ? 2 : 0;
 }
 
+static int ats_glue_carbon_reference(const char* name, uint32 offset, ROMlib_carbon_ppc_frame* call,
+                                     ROMlib_carbon_reference* reference)
+{
+    if (!ROMlib_carbon_load_reference("ATSGlue.CL", name, reference))
+        return 0;
+    if (reference->code_offset == offset && reference->code_size == 0x3424 && reference->toc &&
+        reference->toc_offset == 0x100 && reference->toc_size == 0x688)
+        return 1;
+    return ROMlib_carbon_invoke_frame(reference->function, call) ? 2 : 0;
+}
+
 static int ats_glue_write_byte(uint32 address, Byte value)
 {
     Byte* data = ROMlib_carbon_guest_memory(address, 1, 1);
@@ -37,14 +48,16 @@ static int ats_glue_write_byte(uint32 address, Byte value)
 
 static int ats_glue_free(const ROMlib_carbon_reference* reference, uint32 address)
 {
-    return !address || cfp_private(reference, 0x2b90, &address, 1, NULL);
+    const uint32 free_offset = reference->code_size == 0x3424 ? 0x3008 : 0x2b90;
+    return !address || cfp_private(reference, free_offset, &address, 1, NULL);
 }
 
 static int ats_glue_invalidate_attributes(const ROMlib_carbon_reference* reference, uint32 style)
 {
+    const uint32 field = style + (reference->code_size == 0x3424 ? 0x98 : 0x94);
     uint32 attributes;
-    return cfp_get(style + 0x94, &attributes) &&
-           (!attributes || (ats_glue_free(reference, attributes) && cfp_write(style + 0x94, 0)));
+    return cfp_get(field, &attributes) &&
+           (!attributes || (ats_glue_free(reference, attributes) && cfp_write(field, 0)));
 }
 
 #define ATS_GLUE_STYLE_SETTER(name, offset, field)                                                            \
@@ -221,11 +234,12 @@ static int ats_glue_copy(uint32 destination, uint32 source, size_t size)
 
 static int ats_glue_allocate(const ROMlib_carbon_reference* reference, uint32 size, bool clear, uint32* result)
 {
+    const bool carbon = reference->code_size == 0x3424;
     uint32 zone;
-    if (!cfp_get(US_TO_SYN68K(reference->toc) + 0x660, &zone))
+    if (!cfp_get(US_TO_SYN68K(reference->toc) + (carbon ? 0x66c : 0x660), &zone))
         return 0;
     const uint32 arguments[] = {zone, size, clear};
-    return cfp_private(reference, 0x2c68, arguments, NELEM(arguments), result);
+    return cfp_private(reference, carbon ? 0x30e0 : 0x2c68, arguments, NELEM(arguments), result);
 }
 
 static int ats_glue_array_count(uint32 address, bool short_count, uint32* count)
@@ -244,13 +258,10 @@ static int ats_glue_store_array_count(uint32 address, bool short_count, uint32 c
     return short_count ? toolbox_utils_write_half(address, count) : cfp_write(address, count);
 }
 
-static int ats_glue_set_array(ROMlib_carbon_ppc_frame* call, const char* name, uint32 offset, unsigned count_field,
-                              unsigned pointer_field, uint32 element_size, bool short_count)
+static int ats_glue_set_array_fields(ROMlib_carbon_ppc_frame* call, const ROMlib_carbon_reference* reference,
+                                     unsigned count_field, unsigned pointer_field, uint32 element_size,
+                                     bool short_count)
 {
-    ROMlib_carbon_reference reference;
-    const int disposition = ats_glue_companion_reference(name, offset, call, &reference);
-    if (disposition != 1)
-        return disposition == 2;
     const uint32 style = call->words[0], source = call->words[2];
     const uint32 count = !source ? 0 : short_count ? (uint16)call->words[1] : call->words[1];
     uint32 previous, previous_count;
@@ -261,21 +272,42 @@ static int ats_glue_set_array(ROMlib_carbon_ppc_frame* call, const char* name, u
     const uint32 size = count * element_size;
     uint32 array = count ? previous : 0;
     if (count && (!previous || previous_count != count)) {
-        if (!ats_glue_allocate(&reference, size, false, &array))
+        if (!ats_glue_allocate(reference, size, false, &array))
             return 0;
     }
     if (array && !ats_glue_copy(array, source, size)) {
         if (array != previous)
-            ats_glue_free(&reference, array);
+            ats_glue_free(reference, array);
         return 0;
     }
-    if (previous != array && !ats_glue_free(&reference, previous)) {
-        ats_glue_free(&reference, array);
+    if (previous != array && !ats_glue_free(reference, previous)) {
+        ats_glue_free(reference, array);
         return 0;
     }
     return cfp_write(style + pointer_field, array) &&
            ats_glue_store_array_count(style + count_field, short_count, array ? count : 0) &&
-           ats_glue_invalidate_attributes(&reference, style);
+           ats_glue_invalidate_attributes(reference, style);
+}
+
+static int ats_glue_set_array(ROMlib_carbon_ppc_frame* call, const char* name, uint32 offset, unsigned count_field,
+                              unsigned pointer_field, uint32 element_size, bool short_count)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_glue_companion_reference(name, offset, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return ats_glue_set_array_fields(call, &reference, count_field, pointer_field, element_size, short_count);
+}
+
+static int ats_glue_get_array_fields(ROMlib_carbon_ppc_frame* call, unsigned count_field, unsigned pointer_field,
+                                     bool short_count)
+{
+    const uint32 style = call->words[0], count_out = call->words[1], array_out = call->words[2];
+    uint32 count, array;
+    if (!ats_glue_array_count(style + count_field, short_count, &count) || !cfp_get(style + pointer_field, &array))
+        return 0;
+    return (!array_out || cfp_write(array_out, array)) &&
+           (!count_out || ats_glue_store_array_count(count_out, short_count, count));
 }
 
 static int ats_glue_get_array(ROMlib_carbon_ppc_frame* call, const char* name, uint32 offset, unsigned count_field,
@@ -285,14 +317,8 @@ static int ats_glue_get_array(ROMlib_carbon_ppc_frame* call, const char* name, u
     const int disposition = ats_glue_companion_reference(name, offset, call, &reference);
     if (disposition != 1)
         return disposition == 2;
-    const uint32 style = call->words[0], count_out = call->words[1], array_out = call->words[2];
-    uint32 count, array;
-    if (!ats_glue_array_count(style + count_field, short_count, &count) || !cfp_get(style + pointer_field, &array))
-        return 0;
-    return (!array_out || cfp_write(array_out, array)) &&
-           (!count_out || ats_glue_store_array_count(count_out, short_count, count));
+    return ats_glue_get_array_fields(call, count_field, pointer_field, short_count);
 }
-
 static int carbon_ats_glue_SetVariation__8ATSStyleFUlP13FontVariation(ROMlib_carbon_ppc_frame* call)
 {
     return ats_glue_set_array(call, "SetVariation__8ATSStyleFUlP13FontVariation", 0x1b34, 0xa4, 0xa8, 8, false);
@@ -327,6 +353,32 @@ carbon_ats_glue_GetGlyphJustOverrides__8ATSStyleCFPUsPP30ATSJustGlyphWidthDeltaO
                               0x62, 0x8c, true);
 }
 
+static int ats_glue_set_priority_overrides(const ROMlib_carbon_reference* reference, ROMlib_carbon_ppc_frame* call,
+                                           unsigned field)
+{
+    const uint32 style = call->words[0], input = call->words[1];
+    uint32 existing;
+    if (!cfp_get(style + field, &existing))
+        return 0;
+    if (!input) {
+        if (!ats_glue_free(reference, existing) || !cfp_write(style + field, 0))
+            return 0;
+    }
+    else {
+        uint32 output = existing;
+        if (!output && !ats_glue_allocate(reference, 0x50, true, &output))
+            return 0;
+        if (output && !ats_glue_copy(output, input, 0x50)) {
+            if (!existing)
+                ats_glue_free(reference, output);
+            return 0;
+        }
+        if (!cfp_write(style + field, output))
+            return 0;
+    }
+    return ats_glue_invalidate_attributes(reference, style);
+}
+
 static int
 carbon_ats_glue_SetPriorityJustOverrides__8ATSStyleFP30ATSJustWidthDeltaEntryOverride(ROMlib_carbon_ppc_frame* call)
 {
@@ -335,27 +387,7 @@ carbon_ats_glue_SetPriorityJustOverrides__8ATSStyleFP30ATSJustWidthDeltaEntryOve
         "SetPriorityJustOverrides__8ATSStyleFP30ATSJustWidthDeltaEntryOverride", 0x2358, call, &reference);
     if (disposition != 1)
         return disposition == 2;
-    const uint32 style = call->words[0], input = call->words[1];
-    uint32 existing;
-    if (!cfp_get(style + 0x90, &existing))
-        return 0;
-    if (!input) {
-        if (!ats_glue_free(&reference, existing) || !cfp_write(style + 0x90, 0))
-            return 0;
-    }
-    else {
-        uint32 output = existing;
-        if (!output && !ats_glue_allocate(&reference, 0x50, true, &output))
-            return 0;
-        if (output && !ats_glue_copy(output, input, 0x50)) {
-            if (!existing)
-                ats_glue_free(&reference, output);
-            return 0;
-        }
-        if (!cfp_write(style + 0x90, output))
-            return 0;
-    }
-    return ats_glue_invalidate_attributes(&reference, style);
+    return ats_glue_set_priority_overrides(&reference, call, 0x90);
 }
 
 static int
@@ -445,7 +477,8 @@ static int ats_glue_default_style(const ROMlib_carbon_reference* reference, ROMl
 
 static int ats_glue_identity_matrix(const ROMlib_carbon_reference* reference, uint32* matrix)
 {
-    return cfp_get(US_TO_SYN68K(reference->toc) - 0xe8, matrix) && *matrix;
+    const uint32 offset = reference->code_size == 0x3424 ? 0xf8 : 0xe8;
+    return cfp_get(US_TO_SYN68K(reference->toc) - offset, matrix) && *matrix;
 }
 
 static int ats_glue_init_style(const ROMlib_carbon_reference* reference, ROMlib_carbon_ppc_frame* call)
@@ -591,16 +624,12 @@ static int carbon_ats_glue_SetLineMatrix__9ATSLayoutFP10Mapping3x3(ROMlib_carbon
     return disposition == 1 ? ats_glue_copy(call->words[0] + 8, call->words[1], 0x24) : disposition == 2;
 }
 
-static int carbon_ats_glue_ComputeQDStyle__8ATSStyleFP15StrikeTransform(ROMlib_carbon_ppc_frame* call)
+static int ats_glue_compute_qd_style(const ROMlib_carbon_reference* reference, ROMlib_carbon_ppc_frame* call)
 {
-    ROMlib_carbon_reference reference;
-    const int disposition =
-        ats_glue_companion_reference("ComputeQDStyle__8ATSStyleFP15StrikeTransform", 0x169c, call, &reference);
-    if (disposition != 1)
-        return disposition == 2;
+    const bool carbon = reference->code_size == 0x3424;
     const uint32 style = call->words[0], strike = call->words[1];
     Byte flags;
-    if (!toolbox_utils_read_byte(style + 0x60, &flags) || !ats_glue_copy(strike, style + 4, 0x3c))
+    if (!toolbox_utils_read_byte(style + (carbon ? 0x65 : 0x60), &flags) || !ats_glue_copy(strike, style + 4, 0x3c))
         return 0;
     if (!(flags & 2))
         return 1;
@@ -608,18 +637,31 @@ static int carbon_ats_glue_ComputeQDStyle__8ATSStyleFP15StrikeTransform(ROMlib_c
     uint32 identity;
     _Alignas(16) uint32 matrix[9];
     const uint32 guest_matrix = US_TO_SYN68K(matrix);
-    if (!ats_glue_identity_matrix(&reference, &identity) || !ats_glue_copy(guest_matrix, identity, sizeof matrix))
+    if (!ats_glue_identity_matrix(reference, &identity) || !ats_glue_copy(guest_matrix, identity, sizeof matrix))
         return 0;
     matrix[3] = CLC(0x4000);
     const uint32 arguments[] = {strike + 8, guest_matrix};
-    return cfp_private(&reference, 0x2db8, arguments, NELEM(arguments), NULL);
+    return cfp_private(reference, carbon ? 0x3218 : 0x2db8, arguments, NELEM(arguments), NULL);
+}
+
+static int carbon_ats_glue_ComputeQDStyle__8ATSStyleFP15StrikeTransform(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition =
+        ats_glue_companion_reference("ComputeQDStyle__8ATSStyleFP15StrikeTransform", 0x169c, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return ats_glue_compute_qd_style(&reference, call);
 }
 
 static int ats_glue_attributes(const ROMlib_carbon_reference* reference, uint32 style, uint32* attributes)
 {
-    if (!cfp_get(style + 0x94, attributes))
+    const bool carbon = reference->code_size == 0x3424;
+    const uint32 field = style + (carbon ? 0x98 : 0x94);
+    if (!cfp_get(field, attributes))
         return 0;
-    return *attributes || (cfp_private(reference, 0xf4c, &style, 1, NULL) && cfp_get(style + 0x94, attributes));
+    return *attributes ||
+           (cfp_private(reference, carbon ? 0x12bc : 0xf4c, &style, 1, NULL) && cfp_get(field, attributes));
 }
 
 static int carbon_ats_glue_GetAttributes__8ATSStyleFv(ROMlib_carbon_ppc_frame* call)
@@ -645,21 +687,30 @@ static int carbon_ats_glue_GetStrikeDescription__8ATSStyleFv(ROMlib_carbon_ppc_f
 static int ats_glue_set_font_by_name(const ROMlib_carbon_reference* reference, ROMlib_carbon_ppc_frame* call)
 {
     const uint32 style = call->words[0], name = call->words[1], name_kind = call->words[2];
+    const bool carbon = reference->code_size == 0x3424;
+    const uint32 count_offset = carbon ? 0x3188 : 0x2d10;
+    const uint32 font_offset = carbon ? 0x31a0 : 0x2d28;
+    const uint32 length_offset = carbon ? 0x31b8 : 0x2d40;
+    const uint32 match_offset = carbon ? 0x31d0 : 0x2d58;
+    const uint32 id_offset = carbon ? 0x31e8 : 0x2d70;
+    const uint32 unlock_offset = carbon ? 0x3068 : 0x2bf0;
     uint32 count, length;
-    if (!cfp_private(reference, 0x2d10, NULL, 0, &count) || !cfp_private(reference, 0x2d40, &name, 1, &length))
+    if (!cfp_private(reference, count_offset, NULL, 0, &count) ||
+        !cfp_private(reference, length_offset, &name, 1, &length))
         return 0;
     uint32 font_id = 0;
     for (uint32 index = 1; index && index <= count; ++index) {
         uint32 object;
-        if (!cfp_private(reference, 0x2d28, &index, 1, &object))
+        if (!cfp_private(reference, font_offset, &index, 1, &object))
             return 0;
         if (!object)
             continue;
-        const uint32 args[] = {object, name_kind, 1, 0, UINT32_MAX, length, name};
+        const uint32 args[] = {object, name_kind, carbon ? UINT32_MAX : 1, carbon ? UINT32_MAX : 0, UINT32_MAX,
+                               length, name};
         uint32 match;
-        const bool found = cfp_private(reference, 0x2d58, args, NELEM(args), &match);
-        const bool identified = found && (!match || cfp_private(reference, 0x2d70, &object, 1, &font_id));
-        if (!cfp_private(reference, 0x2bf0, &object, 1, NULL) || !identified)
+        const bool found = cfp_private(reference, match_offset, args, NELEM(args), &match);
+        const bool identified = found && (!match || cfp_private(reference, id_offset, &object, 1, &font_id));
+        if (!cfp_private(reference, unlock_offset, &object, 1, NULL) || !identified)
             return 0;
         if (match)
             break;
@@ -862,6 +913,658 @@ static int carbon_ats_glue_ATSDisposeStrikeDescription(ROMlib_carbon_ppc_frame* 
     ROMlib_carbon_reference reference;
     const int disposition = ats_glue_companion_reference("ATSDisposeStrikeDescription", 0x818, call, &reference);
     return disposition == 1 ? ats_glue_free(&reference, call->words[0]) : disposition == 2;
+}
+
+/* These selectors share ATSGlue operations, but Carbon's style records and
+ * runtime imports have different offsets from the Classic fragment. */
+#define ATS_GLUE_CL_STYLE_FIELD(name, offset, field, operation)                             \
+    static int carbon_ats_glue_cl_##name(ROMlib_carbon_ppc_frame* call)                     \
+    {                                                                                       \
+        ROMlib_carbon_reference reference;                                                  \
+        const int disposition = ats_glue_carbon_reference(#name, offset, call, &reference); \
+        if (disposition != 1)                                                               \
+            return disposition == 2;                                                        \
+        return operation;                                                                   \
+    }
+#define ATS_GLUE_CL_SET(name, offset, field)                                     \
+    ATS_GLUE_CL_STYLE_FIELD(name, offset, field,                                 \
+                            cfp_write(call->words[0] + field, call->words[1]) && \
+                                ats_glue_invalidate_attributes(&reference, call->words[0]))
+#define ATS_GLUE_CL_GET(name, offset, field) \
+    ATS_GLUE_CL_STYLE_FIELD(name, offset, field, cfp_get(call->words[0] + field, &call->words[0]))
+
+ATS_GLUE_CL_SET(SetCharEncodingIndex__8ATSStyleFUl, 0x1d5c, 0x4e)
+ATS_GLUE_CL_SET(SetPointSize__8ATSStyleFl, 0x1e3c, 0x8)
+ATS_GLUE_CL_SET(SetRunControls__8ATSStyleFUl, 0x21b0, 0x68)
+ATS_GLUE_CL_SET(SetHangingInhibit__8ATSStyleFl, 0x2218, 0x88)
+ATS_GLUE_CL_SET(SetKerningInhibit__8ATSStyleFl, 0x2280, 0x80)
+ATS_GLUE_CL_SET(SetBeforeWithStreamShift__8ATSStyleFl, 0x22e8, 0x6c)
+ATS_GLUE_CL_SET(SetAfterWithStreamShift__8ATSStyleFl, 0x2350, 0x70)
+ATS_GLUE_CL_SET(SetCrossStreamShift__8ATSStyleFl, 0x23b8, 0x74)
+ATS_GLUE_CL_SET(SetTrack__8ATSStyleFl, 0x2420, 0x7c)
+ATS_GLUE_CL_SET(SetBaselineClass__8ATSStyleFUl, 0x2488, 0x84)
+ATS_GLUE_CL_SET(SetDecompositionAdjustment__8ATSStyleFl, 0x2648, 0x8c)
+ATS_GLUE_CL_GET(GetCharEncodingIndex__8ATSStyleFv, 0x1dc4, 0x4e)
+ATS_GLUE_CL_GET(GetFont__8ATSStyleCFv, 0x28cc, 0x40)
+
+#undef ATS_GLUE_CL_GET
+#undef ATS_GLUE_CL_SET
+#undef ATS_GLUE_CL_STYLE_FIELD
+
+static int carbon_ats_glue_cl_SetVariation__8ATSStyleFUlPC13FontVariation(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition =
+        ats_glue_carbon_reference("SetVariation__8ATSStyleFUlPC13FontVariation", 0x1fa0, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return ats_glue_set_array_fields(call, &reference, 0xac, 0xb0, 8, false);
+}
+
+static int carbon_ats_glue_cl_GetVariation__8ATSStyleCFRUlRP13FontVariation(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition =
+        ats_glue_carbon_reference("GetVariation__8ATSStyleCFRUlRP13FontVariation", 0x2094, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return ats_glue_get_array_fields(call, 0xac, 0xb0, false);
+}
+
+static int carbon_ats_glue_cl_SetRunFeatures__8ATSStyleFUlPC18sfntFontRunFeature(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition =
+        ats_glue_carbon_reference("SetRunFeatures__8ATSStyleFUlPC18sfntFontRunFeature", 0x20a8, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return ats_glue_set_array_fields(call, &reference, 0xa4, 0xa8, 4, false);
+}
+
+static int carbon_ats_glue_cl_GetRunFeatures__8ATSStyleCFRUlRP18sfntFontRunFeature(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition =
+        ats_glue_carbon_reference("GetRunFeatures__8ATSStyleCFRUlRP18sfntFontRunFeature", 0x219c, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return ats_glue_get_array_fields(call, 0xa4, 0xa8, false);
+}
+
+static int
+carbon_ats_glue_cl_SetGlyphJustOverrides__8ATSStyleFUsPC30ATSJustGlyphWidthDeltaOverride(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_glue_carbon_reference(
+        "SetGlyphJustOverrides__8ATSStyleFUsPC30ATSJustGlyphWidthDeltaOverride", 0x26b0, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return ats_glue_set_array_fields(call, &reference, 0x66, 0x90, 0x16, true);
+}
+
+static int carbon_ats_glue_cl_GetGlyphJustOverrides__8ATSStyleCFPUsPP30ATSJustGlyphWidthDeltaOverride(
+    ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_glue_carbon_reference(
+        "GetGlyphJustOverrides__8ATSStyleCFPUsPP30ATSJustGlyphWidthDeltaOverride", 0x27a0, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return ats_glue_get_array_fields(call, 0x66, 0x90, true);
+}
+
+static int carbon_ats_glue_cl_SetEncoding__8ATSStyleFUlUlUl(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_glue_carbon_reference("SetEncoding__8ATSStyleFUlUlUl", 0x1cec, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 style = call->words[0];
+    return cfp_write(style + 0x52, call->words[1]) && cfp_write(style + 0x56, call->words[2]) &&
+           cfp_write(style + 0x5a, call->words[3]) && ats_glue_invalidate_attributes(&reference, style);
+}
+
+static int carbon_ats_glue_cl_SetScaler__8ATSStyleFUl(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_glue_carbon_reference("SetScaler__8ATSStyleFUl", 0x1dcc, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 style = call->words[0];
+    return cfp_write(style + 0x48, call->words[1]) && ats_glue_write_byte(style + 0x4c, 1) &&
+           ats_glue_invalidate_attributes(&reference, style);
+}
+
+static int carbon_ats_glue_cl_SetStyleTransformOptions__8ATSStyleFUl(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition =
+        ats_glue_carbon_reference("SetStyleTransformOptions__8ATSStyleFUl", 0x1ea4, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 style = call->words[0];
+    uint32 flags;
+    if (!cfp_get(style + 4, &flags))
+        return 0;
+    const uint32 updated = (flags & ~1U) | (call->words[1] & 1U);
+    return updated == flags || (cfp_write(style + 4, updated) && ats_glue_invalidate_attributes(&reference, style));
+}
+
+static int carbon_ats_glue_cl_SetVerticalOrientation__8ATSStyleFUc(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_glue_carbon_reference("SetVerticalOrientation__8ATSStyleFUc", 0x1f20, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 style = call->words[0];
+    const bool vertical = (Byte)call->words[1] != 0;
+    return ats_glue_style_flags(style + 4, 8, vertical) && ats_glue_style_flags(style + 0x68, 0x01000000, vertical) &&
+           ats_glue_invalidate_attributes(&reference, style);
+}
+
+static int carbon_ats_glue_cl_SetAGColor__8ATSStyleFPC8RGBColor(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_glue_carbon_reference("SetAGColor__8ATSStyleFPC8RGBColor", 0x24f0, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 style = call->words[0];
+    return ats_glue_copy(style + 0x5e, call->words[1], sizeof(RGBColor)) &&
+           ats_glue_invalidate_attributes(&reference, style);
+}
+
+static int carbon_ats_glue_cl_SetQDStyle__8ATSStyleFUc(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_glue_carbon_reference("SetQDStyle__8ATSStyleFUc", 0x2568, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 style = call->words[0];
+    return ats_glue_write_byte(style + 0x64, (Byte)call->words[1]) && ats_glue_invalidate_attributes(&reference, style);
+}
+
+static int carbon_ats_glue_cl_SetImposedWidth__8ATSStyleFl(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_glue_carbon_reference("SetImposedWidth__8ATSStyleFl", 0x25d0, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 style = call->words[0], width = call->words[1];
+    const bool imposed = (int32_t)width != -1;
+    return cfp_write(style + 0x78, imposed ? width : 0) && ats_glue_style_flags(style + 0x68, 0x20000000, imposed) &&
+           ats_glue_invalidate_attributes(&reference, style);
+}
+
+static int carbon_ats_glue_cl_InvalidateAttributes__8ATSStyleFv(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_glue_carbon_reference("InvalidateAttributes__8ATSStyleFv", 0xd30, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return ats_glue_invalidate_attributes(&reference, call->words[0]);
+}
+
+static int carbon_ats_glue_cl_DetachAttributes__8ATSStyleFv(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_glue_carbon_reference("DetachAttributes__8ATSStyleFv", 0x18bc, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return cfp_write(call->words[0] + 0x98, 0);
+}
+
+static int carbon_ats_glue_cl_TransferAttributes__8ATSStyleFP8ATSStyle(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition =
+        ats_glue_carbon_reference("TransferAttributes__8ATSStyleFP8ATSStyle", 0x1850, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 destination = call->words[0], source = call->words[1];
+    if (destination == source)
+        return 1;
+    uint32 attributes;
+    if (!cfp_get(source + 0x98, &attributes))
+        return 0;
+    return !attributes || (ats_glue_invalidate_attributes(&reference, destination) &&
+                           cfp_write(destination + 0x98, attributes) && cfp_write(source + 0x98, 0));
+}
+
+static int carbon_ats_glue_cl_GetAttributes__8ATSStyleFv(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_glue_carbon_reference("GetAttributes__8ATSStyleFv", 0x1c04, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return ats_glue_attributes(&reference, call->words[0], &call->words[0]);
+}
+
+static int carbon_ats_glue_cl_GetStrikeDescription__8ATSStyleFv(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_glue_carbon_reference("GetStrikeDescription__8ATSStyleFv", 0x1c58, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    uint32 attributes;
+    if (!ats_glue_virtual(call, 0x100, call->words, 1, &attributes))
+        return 0;
+    const uint32 args[] = {attributes, 0x7374726b, 0};
+    return cfp_private(&reference, 0x3200, args, NELEM(args), &call->words[0]);
+}
+
+static int carbon_ats_glue_cl___ct__11ATSTransferFv(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_glue_carbon_reference("__ct__11ATSTransferFv", 0x28d4, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return ats_glue_write_byte(call->words[0], 0);
+}
+
+static int carbon_ats_glue_cl_SetAntiAliased__11ATSTransferFUc(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_glue_carbon_reference("SetAntiAliased__11ATSTransferFUc", 0x28e4, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return ats_glue_write_byte(call->words[0], (Byte)call->words[1]);
+}
+
+static int carbon_ats_glue_cl_GetAntiAliased__11ATSTransferFv(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_glue_carbon_reference("GetAntiAliased__11ATSTransferFv", 0x28ec, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const Byte* value = ROMlib_carbon_guest_memory(call->words[0], 1, 0);
+    if (!value)
+        return 0;
+    call->words[0] = *value;
+    return 1;
+}
+
+static int carbon_ats_glue_cl___ct__9ATSLayoutFv(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_glue_carbon_reference("__ct__9ATSLayoutFv", 0x28f4, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 layout = call->words[0];
+    uint32 matrix;
+    void* data = ROMlib_carbon_guest_memory(layout, 0xc4, 1);
+    if (!data || !ats_glue_identity_matrix(&reference, &matrix))
+        return 0;
+    memset(data, 0, 0xc4);
+    return ats_glue_copy(layout + 8, matrix, 0x24);
+}
+
+static int carbon_ats_glue_cl_SetLineMatrix__9ATSLayoutFP10Mapping3x3(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition =
+        ats_glue_carbon_reference("SetLineMatrix__9ATSLayoutFP10Mapping3x3", 0x2974, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return ats_glue_copy(call->words[0] + 8, call->words[1], 0x24);
+}
+
+static int ats_glue_cl_set_font_by_id(const ROMlib_carbon_reference* reference, ROMlib_carbon_ppc_frame* call)
+{
+    const uint32 style = call->words[0], font = call->words[1];
+    const uint32 bad_font = (uint32)(int32_t)-8796;
+    uint32 current;
+    if (!cfp_get(style + 0x40, &current))
+        return 0;
+    call->words[0] = bad_font;
+    if (!font)
+        return 1;
+
+    uint32 object;
+    if (!cfp_private(reference, 0x3020, &font, 1, &object))
+        return 0;
+    if (!object) {
+        if (font == current && (!cfp_write(style + 0x40, 0) || !ats_glue_virtual(call, 0x18, &style, 1, NULL)))
+            return 0;
+        return cfp_write(style + 0x44, 0);
+    }
+
+    bool success = true;
+    uint32 status = 0;
+    if (font != current) {
+        Byte explicit_scaler;
+        success = toolbox_utils_read_byte(style + 0x4c, &explicit_scaler);
+        if (success && !explicit_scaler) {
+            uint32 format = 0;
+            success = cfp_private(reference, 0x3038, &object, 1, &format);
+            const uint32 args[] = {format, style + 0x48};
+            if (success)
+                success = cfp_private(reference, 0x3050, args, NELEM(args), &status);
+        }
+        if (success && status != 2) {
+            uint32 count;
+            success = cfp_private(reference, 0x3320, &object, 1, &count) && cfp_write(style + 0x9c, count) &&
+                      cfp_write(style + 0x40, font) && ats_glue_invalidate_attributes(reference, style);
+        }
+    }
+    call->words[0] = status == 2 ? (uint32)(int32_t)-8806 : 0;
+    return cfp_private(reference, 0x3068, &object, 1, NULL) && success && cfp_write(style + 0x44, 0);
+}
+
+static int ats_glue_cl_set_font(const ROMlib_carbon_reference* reference, const ROMlib_carbon_ppc_frame* caller,
+                                uint32 style, uint32 font, uint32* status)
+{
+    const uint32 args[] = {style, font};
+    uint32 vtable, vector;
+    if (!cfp_get(style, &vtable) || !vtable || !cfp_get(vtable + 0x24, &vector))
+        return 0;
+    if (!cfp_is_original_callback(reference, vector, 0x68, 0x1c98))
+        return ats_glue_virtual(caller, 0x24, args, NELEM(args), status);
+    ROMlib_carbon_ppc_frame font_call = *caller;
+    memcpy(font_call.words, args, sizeof(args));
+    if (!ats_glue_cl_set_font_by_id(reference, &font_call))
+        return 0;
+    *status = font_call.words[0];
+    return 1;
+}
+
+static int ats_glue_cl_initialize_font(const ROMlib_carbon_reference* reference, ROMlib_carbon_ppc_frame* call)
+{
+    const uint32 style = call->words[0], toc = US_TO_SYN68K(reference->toc);
+    const uint32 default_id = toc + 0x2b0;
+    uint32 initialized, font, status = 1;
+    Byte cached;
+    if (!cfp_get(toc - 0x2c, &initialized) || !toolbox_utils_read_byte(initialized, &cached))
+        return 0;
+    if (cached) {
+        if (!cfp_get(default_id, &font) || !ats_glue_cl_set_font(reference, call, style, font, &status))
+            return 0;
+        if (status) {
+            if (!cfp_write(default_id, 0) || !ats_glue_write_byte(initialized, 0) ||
+                !ats_glue_virtual(call, 0x18, &style, 1, NULL))
+                return 0;
+        }
+    }
+    else {
+        uint32 font_family_support;
+        if (!cfp_get(toc - 0xbc, &font_family_support))
+            return 0;
+        if (!font_family_support) {
+            uint16 family;
+            uint32 match = 0, object;
+            if (!toolbox_utils_read_half(0x984, &family))
+                return 0;
+            const uint32 args[] = {(int16)family, 0, US_TO_SYN68K(&match)};
+            if (!cfp_private(reference, 0x3260, args, NELEM(args), &object))
+                return 0;
+            if (object) {
+                const bool found = cfp_private(reference, 0x31e8, &object, 1, &font);
+                if (!cfp_private(reference, 0x3068, &object, 1, NULL) || !found ||
+                    !ats_glue_cl_set_font(reference, call, style, font, &status))
+                    return 0;
+            }
+        }
+        else {
+            for (int family = 1; family >= 0 && status; --family) {
+                uint32 found = 0, instance_style = 0;
+                const uint32 args[] = {family, 0, US_TO_SYN68K(&found), US_TO_SYN68K(&instance_style)};
+                if (!cfp_private(reference, 0x3278, args, NELEM(args), &status))
+                    return 0;
+                if (!status && !ats_glue_cl_set_font(reference, call, style, CLC(found), &status))
+                    return 0;
+            }
+        }
+
+        if (status) {
+            ROMlib_carbon_ppc_frame name_call = *call;
+            name_call.words[1] = toc + 0x3e8;
+            name_call.words[2] = 1;
+            uint32 vtable, vector;
+            if (!cfp_get(style, &vtable) || !vtable || !cfp_get(vtable + 0x28, &vector))
+                return 0;
+            if (cfp_is_original_callback(reference, vector, 0x70, 0xb60)) {
+                if (!ats_glue_set_font_by_name(reference, &name_call))
+                    return 0;
+            }
+            else if (!ats_glue_virtual(call, 0x28, name_call.words, 3, NULL))
+                return 0;
+        }
+        if ((!font_family_support || !status) &&
+            (!cfp_get(style + 0x40, &font) || !ats_glue_write_byte(initialized, 1) || !cfp_write(default_id, font)))
+            return 0;
+    }
+    const uint32 encoding[] = {style, 1, 0, UINT32_MAX};
+    return cfp_write(style + 0x4e, 0) && ats_glue_virtual(call, 0x4c, encoding, NELEM(encoding), NULL);
+}
+
+static int ats_glue_cl_init_style(const ROMlib_carbon_reference* reference, ROMlib_carbon_ppc_frame* call)
+{
+    const uint32 style = call->words[0];
+    uint16 system_size;
+    uint32 matrix;
+    if (!toolbox_utils_read_half(0xba8, &system_size) || !ats_glue_identity_matrix(reference, &matrix))
+        return 0;
+    if (!cfp_write(style + 4, 1) || !cfp_write(style + 8, (uint32)system_size << 16) ||
+        !ats_glue_copy(style + 0xc, matrix, 0x24) || !cfp_write(style + 0x30, 0x480000) ||
+        !cfp_write(style + 0x34, 0x480000) || !cfp_write(style + 0x38, 0x10000) || !cfp_write(style + 0x3c, 0x10000) ||
+        !cfp_clear(style + 0x40, 0xd) || !cfp_clear(style + 0x5e, 0x56) || !cfp_write(style + 0x7c, 0x80000000))
+        return 0;
+
+    uint32 vtable, vector;
+    if (!cfp_get(style, &vtable) || !vtable || !cfp_get(vtable + 0x18, &vector))
+        return 0;
+    return cfp_is_original_callback(reference, vector, 0x50, 0x1968) ? ats_glue_cl_initialize_font(reference, call)
+                                                                     : ats_glue_virtual(call, 0x18, &style, 1, NULL);
+}
+
+static int ats_glue_cl_construct_style(const ROMlib_carbon_reference* reference, ROMlib_carbon_ppc_frame* call,
+                                       bool named)
+{
+    const uint32 style = call->words[0], vtable = US_TO_SYN68K(reference->toc) + 0x2bc;
+    ROMlib_carbon_ppc_frame name_call = *call;
+    return cfp_write(style, vtable) && ats_glue_cl_init_style(reference, call) &&
+           (!named || ats_glue_set_font_by_name(reference, &name_call));
+}
+
+static int ats_glue_cl_clean_style(const ROMlib_carbon_reference* reference, ROMlib_carbon_ppc_frame* call,
+                                   bool destroy)
+{
+    const uint32 style = call->words[0];
+    const uint16 fields[] = {0x98, 0xb0, 0xa8, 0x90, 0x94};
+    for (unsigned index = 0; index < NELEM(fields); ++index) {
+        uint32 storage;
+        if (!cfp_get(style + fields[index], &storage) || !ats_glue_free(reference, storage))
+            return 0;
+    }
+    return destroy || ats_glue_virtual(call, 0x14, &style, 1, NULL);
+}
+
+static int
+carbon_ats_glue_cl_SetPriorityJustOverrides__8ATSStyleFPC30ATSJustWidthDeltaEntryOverride(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_glue_carbon_reference(
+        "SetPriorityJustOverrides__8ATSStyleFPC30ATSJustWidthDeltaEntryOverride", 0x27c4, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return ats_glue_set_priority_overrides(&reference, call, 0x94);
+}
+
+static int carbon_ats_glue_cl_GetPriorityJustOverrides__8ATSStyleCFPP30ATSJustWidthDeltaEntryOverride(
+    ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_glue_carbon_reference(
+        "GetPriorityJustOverrides__8ATSStyleCFPP30ATSJustWidthDeltaEntryOverride", 0x28b8, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    uint32 overrides;
+    return !call->words[1] || (cfp_get(call->words[0] + 0x94, &overrides) && cfp_write(call->words[1], overrides));
+}
+
+static int carbon_ats_glue_cl_ATSInitialize(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_glue_carbon_reference("ATSInitialize", 0x83c, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 zone = call->words[0];
+    if (zone && !cfp_write(US_TO_SYN68K(reference.toc) + 0x66c, zone))
+        return 0;
+    call->words[0] = zone ? 0 : 5;
+    return 1;
+}
+
+static int carbon_ats_glue_cl_ATSDisposeStrikeDescription(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_glue_carbon_reference("ATSDisposeStrikeDescription", 0x818, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return ats_glue_free(&reference, call->words[0]);
+}
+
+static int carbon_ats_glue_cl_ComputeQDStyle__8ATSStyleFP15StrikeTransform(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition =
+        ats_glue_carbon_reference("ComputeQDStyle__8ATSStyleFP15StrikeTransform", 0x1b80, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return ats_glue_compute_qd_style(&reference, call);
+}
+
+static int carbon_ats_glue_cl_InitStyleObject__8ATSStyleFv(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_glue_carbon_reference("InitStyleObject__8ATSStyleFv", 0xa18, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return ats_glue_cl_init_style(&reference, call);
+}
+
+static int carbon_ats_glue_cl___ct__8ATSStyleFv(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_glue_carbon_reference("__ct__8ATSStyleFv", 0xb24, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return ats_glue_cl_construct_style(&reference, call, false);
+}
+
+static int carbon_ats_glue_cl___ct__8ATSStyleFPcUl(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_glue_carbon_reference("__ct__8ATSStyleFPcUl", 0xc40, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return ats_glue_cl_construct_style(&reference, call, true);
+}
+
+static int carbon_ats_glue_cl___dt__8ATSStyleFv(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_glue_carbon_reference("__dt__8ATSStyleFv", 0xca4, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return ats_glue_cl_clean_style(&reference, call, true);
+}
+
+static int carbon_ats_glue_cl_CleanStyleObject__8ATSStyleFv(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_glue_carbon_reference("CleanStyleObject__8ATSStyleFv", 0x18c8, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return ats_glue_cl_clean_style(&reference, call, false);
+}
+
+static int carbon_ats_glue_cl_SetFont__8ATSStyleFPcUl(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_glue_carbon_reference("SetFont__8ATSStyleFPcUl", 0xb60, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return ats_glue_set_font_by_name(&reference, call);
+}
+
+static int carbon_ats_glue_cl_SetFont__8ATSStyleFUl(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_glue_carbon_reference("SetFont__8ATSStyleFUl", 0x1c98, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return ats_glue_cl_set_font_by_id(&reference, call);
+}
+
+static int carbon_ats_glue_cl_InitializeFont__8ATSStyleFv(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_glue_carbon_reference("InitializeFont__8ATSStyleFv", 0x1968, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return ats_glue_cl_initialize_font(&reference, call);
+}
+
+static int carbon_ats_glue_cl___as__8ATSStyleFRC8ATSStyle(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_glue_carbon_reference("__as__8ATSStyleFRC8ATSStyle", 0xd94, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 destination = call->words[0], source = call->words[1];
+    if (destination == source)
+        return 1;
+    if (!ats_glue_virtual(call, 0x10, &destination, 1, NULL) || !ats_glue_copy(destination + 4, source + 4, 0x49) ||
+        !ats_glue_copy(destination + 0x4e, source + 0x4e, 0x42) || !ats_glue_copy(destination + 0x9c, source + 0x9c, 8))
+        return 0;
+
+    const struct {
+        uint16 slot, count, pointer;
+        bool short_count;
+    } arrays[] = {{0x40, 0xac, 0xb0, false}, {0x48, 0xa4, 0xa8, false}, {0x58, 0x66, 0x90, true}};
+
+    for (unsigned index = 0; index < NELEM(arrays); ++index) {
+        uint32 args[] = {destination, 0, 0};
+        if (!ats_glue_array_count(source + arrays[index].count, arrays[index].short_count, &args[1]) ||
+            !cfp_get(source + arrays[index].pointer, &args[2]) ||
+            !ats_glue_virtual(call, arrays[index].slot, args, NELEM(args), NULL))
+            return 0;
+    }
+    uint32 args[] = {destination, 0};
+    return cfp_get(source + 0x94, &args[1]) && ats_glue_virtual(call, 0x5c, args, NELEM(args), NULL) &&
+           ats_glue_invalidate_attributes(&reference, destination);
+}
+
+static int carbon_ats_glue_cl___eq__8ATSStyleFR8ATSStyle(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_glue_carbon_reference("__eq__8ATSStyleFR8ATSStyle", 0xf3c, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    uint32 unequal;
+    if (!ats_glue_virtual(call, 0xc, call->words, 2, &unequal))
+        return 0;
+    call->words[0] = unequal == 0;
+    return 1;
+}
+
+static int carbon_ats_glue_cl___ne__8ATSStyleFR8ATSStyle(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_glue_carbon_reference("__ne__8ATSStyleFR8ATSStyle", 0x1798, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    uint32 left, right;
+    if (!ats_glue_attributes(&reference, call->words[0], &left) ||
+        !ats_glue_attributes(&reference, call->words[1], &right))
+        return 0;
+    uint32 left_checksum, right_checksum;
+    if (left && right &&
+        (!cfp_private(&reference, 0x3290, &right, 1, &right_checksum) ||
+         !cfp_private(&reference, 0x3290, &left, 1, &left_checksum)))
+        return 0;
+    call->words[0] = !left || !right || left_checksum != right_checksum;
+    return 1;
 }
 
 #endif

@@ -7,7 +7,7 @@
 
   Functions: Private LayoutCore PowerPC frame handlers.
 
-  Origin:    System 9 LayoutCore fragment and ATSSupport allocator.
+  Origin:    Classic and Carbon LayoutCore fragments and the ATSSupport allocator.
 
   Copyright and Legal notices: See COPYING.
 ===================================================================+*/
@@ -15,13 +15,14 @@
 #ifndef ROMAW_CARBON_LAYOUT_CORE_COMPANION_H
 #define ROMAW_CARBON_LAYOUT_CORE_COMPANION_H
 
-static int layout_core_reference(const char* name, uint32 offset, ROMlib_carbon_ppc_frame* call,
+static int layout_core_reference(const char* name, uint32 offset, bool carbon, ROMlib_carbon_ppc_frame* call,
                                  ROMlib_carbon_reference* ref)
 {
-    if (!ROMlib_carbon_load_reference("LayoutCore", name, ref))
+    const char* library = carbon ? "LayoutCore.CL" : "LayoutCore";
+    if (!ROMlib_carbon_load_reference(library, name, ref))
         return 0;
-    if (ref->code_offset == offset && ref->code_size == 0xf978 && ref->toc && ref->toc_offset == 0xfc &&
-        ref->toc_size == 0x94c)
+    if (ref->code_offset == offset && ref->code_size == (carbon ? 0x109d8 : 0xf978) && ref->toc &&
+        ref->toc_offset == (carbon ? 0x10c : 0xfc) && ref->toc_size == (carbon ? 0x978 : 0x94c))
         return 1;
     return ROMlib_carbon_invoke_frame(ref->function, call) ? 2 : 0;
 }
@@ -32,10 +33,10 @@ static int layout_core_result(ROMlib_carbon_ppc_frame* call, int32 status)
     return 1;
 }
 
-static int carbon_layout_core_LLCHitTest(ROMlib_carbon_ppc_frame* call)
+static int layout_core_LLCHitTest(ROMlib_carbon_ppc_frame* call, bool carbon)
 {
     ROMlib_carbon_reference ref;
-    const int disposition = layout_core_reference("LLCHitTest", 0x3110, call, &ref);
+    const int disposition = layout_core_reference("LLCHitTest", carbon ? 0x30f4 : 0x3110, carbon, call, &ref);
     if (disposition != 1)
         return disposition == 2;
 
@@ -47,14 +48,15 @@ static int carbon_layout_core_LLCHitTest(ROMlib_carbon_ppc_frame* call)
     rounded.h = CW(((int32)(x + 0x8000) >> 16) + 1);
     rounded.v = CW((int32)(y + 0x8000) >> 16);
     const uint32 arguments[] = {call->words[0], US_TO_SYN68K(&rounded), call->words[2]};
-    return cfp_private(&ref, y && (flags & 0x08000000) ? 0x25a8 : 0x2334, arguments, NELEM(arguments), NULL) &&
+    return cfp_private(&ref, y && (flags & 0x08000000) ? (carbon ? 0x256c : 0x25a8) : (carbon ? 0x22f4 : 0x2334),
+                       arguments, NELEM(arguments), NULL) &&
            layout_core_result(call, 0);
 }
 
-static int carbon_layout_core_LLCDisposeLayout(ROMlib_carbon_ppc_frame* call)
+static int layout_core_LLCDisposeLayout(ROMlib_carbon_ppc_frame* call, bool carbon)
 {
     ROMlib_carbon_reference ref;
-    const int disposition = layout_core_reference("LLCDisposeLayout", 0xf4b0, call, &ref);
+    const int disposition = layout_core_reference("LLCDisposeLayout", carbon ? 0x104f8 : 0xf4b0, carbon, call, &ref);
     if (disposition != 1)
         return disposition == 2;
 
@@ -66,14 +68,15 @@ static int carbon_layout_core_LLCDisposeLayout(ROMlib_carbon_ppc_frame* call)
         return 1;
     if (!cfp_get(layout, &positions) || !cfp_get(layout + 4, &glyphs))
         return 0;
-    return cfp_private(&ref, 0xa1c4, &positions, 1, NULL) && cfp_private(&ref, 0xa1c4, &glyphs, 1, NULL) &&
-           cfp_private(&ref, 0xa1c4, &layout, 1, NULL) && cfp_write(slot, 0);
+    return cfp_private(&ref, carbon ? 0xa2d4 : 0xa1c4, &positions, 1, NULL) &&
+           cfp_private(&ref, carbon ? 0xa2d4 : 0xa1c4, &glyphs, 1, NULL) &&
+           cfp_private(&ref, carbon ? 0xa2d4 : 0xa1c4, &layout, 1, NULL) && cfp_write(slot, 0);
 }
 
-static int carbon_layout_core_LLCFreeGlyphRecs(ROMlib_carbon_ppc_frame* call)
+static int layout_core_LLCFreeGlyphRecs(ROMlib_carbon_ppc_frame* call, bool carbon)
 {
     ROMlib_carbon_reference ref;
-    const int disposition = layout_core_reference("LLCFreeGlyphRecs", 0xf508, call, &ref);
+    const int disposition = layout_core_reference("LLCFreeGlyphRecs", carbon ? 0x10550 : 0xf508, carbon, call, &ref);
     if (disposition != 1)
         return disposition == 2;
 
@@ -86,7 +89,7 @@ static int carbon_layout_core_LLCFreeGlyphRecs(ROMlib_carbon_ppc_frame* call)
     if (!cfp_get(layout_slot, &layout) || !cfp_get(base + 0x1c, &records) ||
         !toolbox_utils_read_half(base + 0x20, &count))
         return 0;
-    if (layout && !cfp_private(&ref, 0xf64c, &layout_slot, 1, NULL))
+    if (layout && !cfp_private(&ref, carbon ? 0x10694 : 0xf64c, &layout_slot, 1, NULL))
         return 0;
     if (records) {
         if (count && !ROMlib_carbon_guest_memory(records, (size_t)count * 8, 1))
@@ -97,7 +100,7 @@ static int carbon_layout_core_LLCFreeGlyphRecs(ROMlib_carbon_ppc_frame* call)
             if (!cfp_get(field, &record) || !cfp_get(field + 4, &flags))
                 return 0;
             if (record && (flags & 0x80000000)) {
-                if (!cfp_private(&ref, 0xf6dc, &record, 1, &released))
+                if (!cfp_private(&ref, carbon ? 0x107cc : 0xf6dc, &record, 1, &released))
                     return 0;
                 if (!released)
                     return layout_core_result(call, -11);
@@ -105,7 +108,7 @@ static int carbon_layout_core_LLCFreeGlyphRecs(ROMlib_carbon_ppc_frame* call)
                     return 0;
             }
         }
-        if (!cfp_private(&ref, 0xf6dc, &records, 1, &released))
+        if (!cfp_private(&ref, carbon ? 0x107cc : 0xf6dc, &records, 1, &released))
             return 0;
         if (!released)
             return layout_core_result(call, -11);
@@ -118,7 +121,7 @@ static int carbon_layout_core_LLCFreeGlyphRecs(ROMlib_carbon_ppc_frame* call)
         if (!cfp_get(base + field, &address))
             return 0;
         if (address) {
-            if (!cfp_private(&ref, 0xf6dc, &address, 1, &released))
+            if (!cfp_private(&ref, carbon ? 0x107cc : 0xf6dc, &address, 1, &released))
                 return 0;
             if (!released)
                 return layout_core_result(call, -11);
@@ -141,23 +144,25 @@ enum layout_core_pass {
 static int layout_core_release_pass(const ROMlib_carbon_reference* ref, uint32 scratch, bool release_temporary,
                                     bool release_streams)
 {
+    const bool carbon = ref->code_size == 0x109d8;
+    const uint32 free_offset = carbon ? 0xa2d4 : 0xa1c4;
     uint32 temporary = 0, runs, glyphs;
     uint16 count;
     if ((release_temporary && !cfp_get(scratch + 0x18, &temporary)) || !cfp_get(scratch + 4, &runs) ||
         !cfp_get(scratch + 8, &glyphs) || !toolbox_utils_read_half(scratch + 0x10, &count))
         return 0;
     const uint32 registry[] = {glyphs, count};
-    return (!release_temporary || cfp_private(ref, 0xa1c4, &temporary, 1, NULL)) &&
-           cfp_private(ref, 0xefdc, registry, NELEM(registry), NULL) &&
+    return (!release_temporary || cfp_private(ref, free_offset, &temporary, 1, NULL)) &&
+           cfp_private(ref, carbon ? 0x10074 : 0xefdc, registry, NELEM(registry), NULL) &&
            (!release_streams ||
-            (cfp_private(ref, 0xa1c4, &runs, 1, NULL) && cfp_private(ref, 0xa1c4, &glyphs, 1, NULL)));
+            (cfp_private(ref, free_offset, &runs, 1, NULL) && cfp_private(ref, free_offset, &glyphs, 1, NULL)));
 }
 
-static int layout_core_apply_pass(const char* name, uint32 offset, enum layout_core_pass pass,
+static int layout_core_apply_pass(const char* name, uint32 offset, bool carbon, enum layout_core_pass pass,
                                   ROMlib_carbon_ppc_frame* call)
 {
     ROMlib_carbon_reference ref;
-    const int disposition = layout_core_reference(name, offset, call, &ref);
+    const int disposition = layout_core_reference(name, offset, carbon, call, &ref);
     if (disposition != 1)
         return disposition == 2;
 
@@ -166,18 +171,18 @@ static int layout_core_apply_pass(const char* name, uint32 offset, enum layout_c
     if (!layout || !cfp_get(layout_slot, &records) || !ROMlib_carbon_guest_memory(layout_slot, 4, 1))
         return 0;
 
-    _Alignas(8) Byte state[0x50] = {0};
+    _Alignas(8) Byte state[0x58] = {0};
     const uint32 scratch = US_TO_SYN68K(state);
     if (records) {
         if (pass == layout_morph) {
-            if (!cfp_private(&ref, 0xf64c, &layout_slot, 1, NULL))
+            if (!cfp_private(&ref, carbon ? 0x10694 : 0xf64c, &layout_slot, 1, NULL))
                 return 0;
         }
         else {
             uint32 reusable;
             const uint32 resume[] = {layout_slot, scratch};
-            if (!cfp_private(&ref, 0xf424, &records, 1, &reusable) ||
-                (reusable && !cfp_private(&ref, 0xf37c, resume, NELEM(resume), NULL)))
+            if (!cfp_private(&ref, carbon ? 0x1046c : 0xf424, &records, 1, &reusable) ||
+                (reusable && !cfp_private(&ref, carbon ? 0x103c4 : 0xf37c, resume, NELEM(resume), NULL)))
                 return 0;
         }
     }
@@ -185,37 +190,39 @@ static int layout_core_apply_pass(const char* name, uint32 offset, enum layout_c
         return 0;
     if ((pass == layout_positions || pass == layout_baselines) && !cfp_write(scratch + 0x20, call->words[1]))
         return 0;
-    if (pass == layout_morph && !cfp_write(scratch + 0x1c, call->words[1]))
+    if (pass == layout_morph && !cfp_write(scratch + (carbon ? 0x20 : 0x1c), call->words[1]))
         return 0;
 
     const uint32 arguments[] = {scratch, 0};
-    if (!cfp_private(&ref, 0xee58, arguments, 1, &status))
+    if (!cfp_private(&ref, carbon ? 0xfef0 : 0xee58, arguments, 1, &status))
         return 0;
     const bool release_temporary = status == 0;
     if (!status) {
         const bool prepares_positions = pass == layout_positions || pass == layout_shifts;
-        if (!cfp_private(&ref, prepares_positions ? 0xeb74 : 0xe4b0, arguments, prepares_positions ? 1 : 2, &status))
+        if (!cfp_private(&ref, prepares_positions ? (carbon ? 0xfc0c : 0xeb74) : (carbon ? 0xf548 : 0xe4b0), arguments,
+                         prepares_positions ? 1 : 2, &status))
             return 0;
     }
+    const uint32 classic_steps[] = {0xc1b4, 0xc364, 0xc508, 0xc690};
+    const uint32 carbon_steps[] = {0xd25c, 0xd40c, 0xd5b0, 0xd738};
+    const uint32* steps = carbon ? carbon_steps : classic_steps;
     if (!status) {
         if (pass == layout_morph) {
             _Alignas(8) Byte morph_state[16] = {0};
             const uint32 apply[] = {scratch, US_TO_SYN68K(morph_state)};
-            if (!cfp_private(&ref, 0x96a4, apply, NELEM(apply), &status))
+            if (!cfp_private(&ref, carbon ? 0x979c : 0x96a4, apply, NELEM(apply), &status))
                 return 0;
         }
         else if (pass == layout_positions) {
-            const uint32 steps[] = {0xc1b4, 0xc364, 0xc508, 0xc690};
-            if (!cfp_private(&ref, 0xf210, arguments, 1, NULL))
+            if (!cfp_private(&ref, carbon ? 0x10258 : 0xf210, arguments, 1, NULL))
                 return 0;
-            for (unsigned i = 0; i < NELEM(steps) && !status; ++i)
+            for (unsigned i = 0; i < NELEM(classic_steps) && !status; ++i)
                 if (!cfp_private(&ref, steps[i], arguments, 1, &status))
                     return 0;
-            if (status && !cfp_private(&ref, 0xf278, arguments, 1, NULL))
+            if (status && !cfp_private(&ref, carbon ? 0x102c0 : 0xf278, arguments, 1, NULL))
                 return 0;
         }
         else {
-            const uint32 steps[] = {0xc1b4, 0xc364, 0xc508, 0xc690};
             if (!cfp_private(&ref, steps[pass - layout_kerning], arguments, 1, &status))
                 return 0;
         }
@@ -224,7 +231,7 @@ static int layout_core_apply_pass(const char* name, uint32 offset, enum layout_c
         return 0;
     if (!status) {
         uint32 updated;
-        if (!cfp_private(&ref, 0xf2e0, arguments, 1, &updated) || !cfp_write(layout_slot, updated))
+        if (!cfp_private(&ref, carbon ? 0x10328 : 0xf2e0, arguments, 1, &updated) || !cfp_write(layout_slot, updated))
             return 0;
     }
     return layout_core_result(call, status);
@@ -232,38 +239,38 @@ static int layout_core_apply_pass(const char* name, uint32 offset, enum layout_c
 
 static int carbon_layout_core_LLCApplyMorph(ROMlib_carbon_ppc_frame* call)
 {
-    return layout_core_apply_pass("LLCApplyMorph", 0x9b0c, layout_morph, call);
+    return layout_core_apply_pass("LLCApplyMorph", 0x9b0c, false, layout_morph, call);
 }
 
 static int carbon_layout_core_LLCApplyPositions(ROMlib_carbon_ppc_frame* call)
 {
-    return layout_core_apply_pass("LLCApplyPositions", 0x9c44, layout_positions, call);
+    return layout_core_apply_pass("LLCApplyPositions", 0x9c44, false, layout_positions, call);
 }
 
 static int carbon_layout_core_LLCApplyKerning(ROMlib_carbon_ppc_frame* call)
 {
-    return layout_core_apply_pass("LLCApplyKerning", 0xc8e8, layout_kerning, call);
+    return layout_core_apply_pass("LLCApplyKerning", 0xc8e8, false, layout_kerning, call);
 }
 
 static int carbon_layout_core_LLCApplyTracking(ROMlib_carbon_ppc_frame* call)
 {
-    return layout_core_apply_pass("LLCApplyTracking", 0xca2c, layout_tracking, call);
+    return layout_core_apply_pass("LLCApplyTracking", 0xca2c, false, layout_tracking, call);
 }
 
 static int carbon_layout_core_LLCApplyBaselines(ROMlib_carbon_ppc_frame* call)
 {
-    return layout_core_apply_pass("LLCApplyBaselines", 0xcb70, layout_baselines, call);
+    return layout_core_apply_pass("LLCApplyBaselines", 0xcb70, false, layout_baselines, call);
 }
 
 static int carbon_layout_core_LLCApplyImposedStreamShifts(ROMlib_carbon_ppc_frame* call)
 {
-    return layout_core_apply_pass("LLCApplyImposedStreamShifts", 0xccbc, layout_shifts, call);
+    return layout_core_apply_pass("LLCApplyImposedStreamShifts", 0xccbc, false, layout_shifts, call);
 }
 
-static int carbon_layout_core_LLCGetBaselineDeltas(ROMlib_carbon_ppc_frame* call)
+static int layout_core_LLCGetBaselineDeltas(ROMlib_carbon_ppc_frame* call, bool carbon)
 {
     ROMlib_carbon_reference ref;
-    const int disposition = layout_core_reference("LLCGetBaselineDeltas", 0x8ac, call, &ref);
+    const int disposition = layout_core_reference("LLCGetBaselineDeltas", carbon ? 0x8ac : 0x8ac, carbon, call, &ref);
     if (disposition != 1)
         return disposition == 2;
 
@@ -271,22 +278,25 @@ static int carbon_layout_core_LLCGetBaselineDeltas(ROMlib_carbon_ppc_frame* call
     if (!group || !output || baseline >= 32 || !ROMlib_carbon_guest_memory(output, 32 * 4, 1))
         return layout_core_result(call, -10);
     uint32 identifier, font, units, style, transformation, table = 0, status = 0;
-    if (!cfp_private(&ref, 0x108, &group, 1, &identifier) || !cfp_private(&ref, 0xf6f4, &identifier, 1, &font))
+    if (!cfp_private(&ref, 0x108, &group, 1, &identifier) ||
+        !cfp_private(&ref, carbon ? 0x1073c : 0xf6f4, &identifier, 1, &font))
         return 0;
     if (!font)
         return layout_core_result(call, -1);
 
-    bool completed = cfp_private(&ref, 0xf70c, &font, 1, &units);
+    bool completed = cfp_private(&ref, carbon ? 0x10754 : 0xf70c, &font, 1, &units);
     if (completed && (units << 16) == 0)
         status = (uint32)-8;
     if (completed && !status) {
         const uint32 find_style[] = {group, TICK("strk"), 0};
-        completed = cfp_private(&ref, 0xf724, find_style, NELEM(find_style), &style);
+        completed = cfp_private(&ref, carbon ? 0x1076c : 0xf724, find_style, NELEM(find_style), &style);
         if (completed && style) {
             const uint32 find_transform[] = {style, TICK("tran"), 0};
             const uint32 find_table[] = {font, TICK("bsln")};
-            completed = cfp_private(&ref, 0xf724, find_transform, NELEM(find_transform), &transformation) &&
-                        cfp_private(&ref, 0xf73c, find_table, NELEM(find_table), &table);
+            completed =
+                cfp_private(&ref, carbon ? 0x1076c : 0xf724, find_transform, NELEM(find_transform), &transformation);
+            if (completed && (!carbon || transformation))
+                completed = cfp_private(&ref, carbon ? 0x10784 : 0xf73c, find_table, NELEM(find_table), &table);
             uint32 version;
             if (completed && table) {
                 completed = cfp_get(table, &version);
@@ -308,15 +318,15 @@ static int carbon_layout_core_LLCGetBaselineDeltas(ROMlib_carbon_ppc_frame* call
         }
     }
     const uint32 release[] = {font, table};
-    const bool released = !table || cfp_private(&ref, 0xf754, release, NELEM(release), NULL);
-    const bool unlocked = cfp_private(&ref, 0xf76c, &font, 1, NULL);
+    const bool released = !table || cfp_private(&ref, carbon ? 0x1079c : 0xf754, release, NELEM(release), NULL);
+    const bool unlocked = cfp_private(&ref, carbon ? 0x107b4 : 0xf76c, &font, 1, NULL);
     return completed && released && unlocked && layout_core_result(call, status);
 }
 
-static int carbon_layout_core_LLCGetTrapezoids(ROMlib_carbon_ppc_frame* call)
+static int layout_core_LLCGetTrapezoids(ROMlib_carbon_ppc_frame* call, bool carbon)
 {
     ROMlib_carbon_reference ref;
-    const int disposition = layout_core_reference("LLCGetTrapezoids", 0x2c20, call, &ref);
+    const int disposition = layout_core_reference("LLCGetTrapezoids", carbon ? 0x2c04 : 0x2c20, carbon, call, &ref);
     if (disposition != 1)
         return disposition == 2;
     const uint32* args = call->words;
@@ -346,7 +356,7 @@ static int carbon_layout_core_LLCGetTrapezoids(ROMlib_carbon_ppc_frame* call)
         else if (begin != UINT32_MAX) {
             trapezoid[7] = begin;
             trapezoid[8] = i;
-            if (!cfp_private(&ref, 0x28c8, trapezoid, NELEM(trapezoid), &status))
+            if (!cfp_private(&ref, carbon ? 0x2890 : 0x28c8, trapezoid, NELEM(trapezoid), &status))
                 return 0;
             if (status)
                 return layout_core_result(call, status);
@@ -356,16 +366,17 @@ static int carbon_layout_core_LLCGetTrapezoids(ROMlib_carbon_ppc_frame* call)
     if (begin != UINT32_MAX) {
         trapezoid[7] = begin;
         trapezoid[8] = count;
-        if (!cfp_private(&ref, 0x28c8, trapezoid, NELEM(trapezoid), &status))
+        if (!cfp_private(&ref, carbon ? 0x2890 : 0x28c8, trapezoid, NELEM(trapezoid), &status))
             return 0;
     }
     return layout_core_result(call, status);
 }
 
-static int carbon_layout_core_LLCCharOffsetToPosition(ROMlib_carbon_ppc_frame* call)
+static int layout_core_LLCCharOffsetToPosition(ROMlib_carbon_ppc_frame* call, bool carbon)
 {
     ROMlib_carbon_reference ref;
-    const int disposition = layout_core_reference("LLCCharOffsetToPosition", 0x318c, call, &ref);
+    const int disposition =
+        layout_core_reference("LLCCharOffsetToPosition", carbon ? 0x3170 : 0x318c, carbon, call, &ref);
     if (disposition != 1)
         return disposition == 2;
     const uint32* args = call->words;
@@ -379,7 +390,7 @@ static int carbon_layout_core_LLCCharOffsetToPosition(ROMlib_carbon_ppc_frame* c
     _Alignas(8) uint32 caret_indices[2] = {0};
     const uint32 glyphs[] = {layout, args[1], !(flags & 0x40000000), US_TO_SYN68K(caret_indices),
                              US_TO_SYN68K(caret_indices + 1)};
-    if (!cfp_private(&ref, 0xf664, glyphs, NELEM(glyphs), NULL))
+    if (!cfp_private(&ref, carbon ? 0x106ac : 0xf664, glyphs, NELEM(glyphs), NULL))
         return 0;
     const bool differs = caret_indices[0] != caret_indices[1];
     const uint32 destinations[] = {primary, secondary};
@@ -390,7 +401,8 @@ static int carbon_layout_core_LLCCharOffsetToPosition(ROMlib_carbon_ppc_frame* c
         const uint32 measure[] = {layout, CL(caret_indices[i]), 0x7fffffff, full_height ? 0 : destination + 4,
                                   (Byte)args[2] ? 2 : 0};
         uint32 position;
-        if (!cfp_private(&ref, 0x1d6c, measure, NELEM(measure), &position) || !cfp_write(destination, position))
+        if (!cfp_private(&ref, carbon ? 0x1d2c : 0x1d6c, measure, NELEM(measure), &position) ||
+            !cfp_write(destination, position))
             return 0;
     }
     if (!differs && !cfp_move(secondary, primary, 12))
@@ -402,10 +414,11 @@ static int carbon_layout_core_LLCCharOffsetToPosition(ROMlib_carbon_ppc_frame* c
     return layout_core_result(call, 0);
 }
 
-static int carbon_layout_core_LLCOffsetToGlyphOnRight(ROMlib_carbon_ppc_frame* call)
+static int layout_core_LLCOffsetToGlyphOnRight(ROMlib_carbon_ppc_frame* call, bool carbon)
 {
     ROMlib_carbon_reference ref;
-    const int disposition = layout_core_reference("LLCOffsetToGlyphOnRight", 0x2d78, call, &ref);
+    const int disposition =
+        layout_core_reference("LLCOffsetToGlyphOnRight", carbon ? 0x2d5c : 0x2d78, carbon, call, &ref);
     if (disposition != 1)
         return disposition == 2;
     const uint32* args = call->words;
@@ -440,7 +453,7 @@ static int carbon_layout_core_LLCOffsetToGlyphOnRight(ROMlib_carbon_ppc_frame* c
             continue;
         _Alignas(8) uint32 group[2] = {0};
         const uint32 cluster[] = {record, stride, i, count, US_TO_SYN68K(group), US_TO_SYN68K(group + 1)};
-        if (!cfp_private(&ref, 0x2814, cluster, NELEM(cluster), NULL))
+        if (!cfp_private(&ref, carbon ? 0x27dc : 0x2814, cluster, NELEM(cluster), NULL))
             return 0;
         const bool single = CL(group[0]) == i && CL(group[1]) == i;
         candidates[found].glyph = single ? i : CL(group[location == left ? 0 : 1]);
@@ -468,6 +481,106 @@ static int carbon_layout_core_LLCOffsetToGlyphOnRight(ROMlib_carbon_ppc_frame* c
     const uint32 first_position = first_glyph + after_first, second_position = second_glyph + after_second;
     return cfp_write(args[3], swap ? second_position : first_position) &&
            cfp_write(args[4], swap ? first_position : second_position) && layout_core_result(call, 0);
+}
+
+static int carbon_layout_core_LLCHitTest(ROMlib_carbon_ppc_frame* call)
+{
+    return layout_core_LLCHitTest(call, false);
+}
+
+static int carbon_layout_core_cl_LLCHitTest(ROMlib_carbon_ppc_frame* call)
+{
+    return layout_core_LLCHitTest(call, true);
+}
+
+static int carbon_layout_core_LLCDisposeLayout(ROMlib_carbon_ppc_frame* call)
+{
+    return layout_core_LLCDisposeLayout(call, false);
+}
+
+static int carbon_layout_core_cl_LLCDisposeLayout(ROMlib_carbon_ppc_frame* call)
+{
+    return layout_core_LLCDisposeLayout(call, true);
+}
+
+static int carbon_layout_core_LLCFreeGlyphRecs(ROMlib_carbon_ppc_frame* call)
+{
+    return layout_core_LLCFreeGlyphRecs(call, false);
+}
+
+static int carbon_layout_core_cl_LLCFreeGlyphRecs(ROMlib_carbon_ppc_frame* call)
+{
+    return layout_core_LLCFreeGlyphRecs(call, true);
+}
+
+static int carbon_layout_core_LLCGetBaselineDeltas(ROMlib_carbon_ppc_frame* call)
+{
+    return layout_core_LLCGetBaselineDeltas(call, false);
+}
+
+static int carbon_layout_core_cl_LLCGetBaselineDeltas(ROMlib_carbon_ppc_frame* call)
+{
+    return layout_core_LLCGetBaselineDeltas(call, true);
+}
+
+static int carbon_layout_core_LLCGetTrapezoids(ROMlib_carbon_ppc_frame* call)
+{
+    return layout_core_LLCGetTrapezoids(call, false);
+}
+
+static int carbon_layout_core_cl_LLCGetTrapezoids(ROMlib_carbon_ppc_frame* call)
+{
+    return layout_core_LLCGetTrapezoids(call, true);
+}
+
+static int carbon_layout_core_LLCCharOffsetToPosition(ROMlib_carbon_ppc_frame* call)
+{
+    return layout_core_LLCCharOffsetToPosition(call, false);
+}
+
+static int carbon_layout_core_cl_LLCCharOffsetToPosition(ROMlib_carbon_ppc_frame* call)
+{
+    return layout_core_LLCCharOffsetToPosition(call, true);
+}
+
+static int carbon_layout_core_LLCOffsetToGlyphOnRight(ROMlib_carbon_ppc_frame* call)
+{
+    return layout_core_LLCOffsetToGlyphOnRight(call, false);
+}
+
+static int carbon_layout_core_cl_LLCOffsetToGlyphOnRight(ROMlib_carbon_ppc_frame* call)
+{
+    return layout_core_LLCOffsetToGlyphOnRight(call, true);
+}
+
+static int carbon_layout_core_cl_LLCApplyMorph(ROMlib_carbon_ppc_frame* call)
+{
+    return layout_core_apply_pass("LLCApplyMorph", 0x9c10, true, layout_morph, call);
+}
+
+static int carbon_layout_core_cl_LLCApplyPositions(ROMlib_carbon_ppc_frame* call)
+{
+    return layout_core_apply_pass("LLCApplyPositions", 0x9d48, true, layout_positions, call);
+}
+
+static int carbon_layout_core_cl_LLCApplyKerning(ROMlib_carbon_ppc_frame* call)
+{
+    return layout_core_apply_pass("LLCApplyKerning", 0xd990, true, layout_kerning, call);
+}
+
+static int carbon_layout_core_cl_LLCApplyTracking(ROMlib_carbon_ppc_frame* call)
+{
+    return layout_core_apply_pass("LLCApplyTracking", 0xdad4, true, layout_tracking, call);
+}
+
+static int carbon_layout_core_cl_LLCApplyBaselines(ROMlib_carbon_ppc_frame* call)
+{
+    return layout_core_apply_pass("LLCApplyBaselines", 0xdc18, true, layout_baselines, call);
+}
+
+static int carbon_layout_core_cl_LLCApplyImposedStreamShifts(ROMlib_carbon_ppc_frame* call)
+{
+    return layout_core_apply_pass("LLCApplyImposedStreamShifts", 0xdd64, true, layout_shifts, call);
 }
 
 #endif

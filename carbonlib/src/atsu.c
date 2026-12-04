@@ -63,10 +63,17 @@ static int atsu_fallback(const char* name, ROMlib_carbon_ppc_frame* call)
            ROMlib_carbon_invoke_frame(original.function, call);
 }
 
+int ROMlib_carbon_atsu_profile_matches(const ROMlib_carbon_reference* ref, uint32_t offset)
+{
+    /* The bridge reports the allocated PEF section extent from the TOC onward. */
+    return ref->code_offset == offset && ref->code_size == 0x3151c && ref->toc_offset == 0x508 &&
+           ref->toc_size == 0xc044 && ref->toc;
+}
+
 static int atsu_profile(const char* name, uint32_t offset, ROMlib_carbon_reference* ref)
 {
-    return ROMlib_carbon_probe_reference("ATSUnicodeLib.CL", name, ref) && ref->code_offset == offset &&
-           ref->code_size == 0x3151c && ref->toc_offset == 0x508 && ref->toc_size == 0xc044 && ref->toc;
+    return ROMlib_carbon_probe_reference("ATSUnicodeLib.CL", name, ref) &&
+           ROMlib_carbon_atsu_profile_matches(ref, offset);
 }
 
 static uint32_t atsu_toc_address(const ROMlib_carbon_reference* ref, int32_t offset)
@@ -1543,16 +1550,10 @@ static int convert_characters_to_glyphs(const ROMlib_carbon_reference* ref, ROMl
     return atsu_result(call, noErr);
 }
 
-static int native_curve_type(const ROMlib_carbon_reference* ref, uint32_t group, uint32_t output,
-                             ROMlib_carbon_ppc_frame* call)
+static int font_native_curve_type(const ROMlib_carbon_reference* ref, uint32_t strike, uint32_t output,
+                                  ROMlib_carbon_ppc_frame* call)
 {
-    const uint32_t query[] = {group, 0x7374726b, 0}; /* 'strk' */
-    uint32_t strike;
-    if (!atsu_worker(ref, 0x30860, query, NELEM(query), &strike))
-        return 0;
-    if (!strike)
-        return atsu_result(call, -8796);
-    if (!output)
+    if (!strike || !output)
         return atsu_result(call, paramErr);
     const void* context = ROMlib_carbon_guest_memory(atsu_toc_address(ref, -0xbc), 4, 0);
     if (!context)
@@ -1567,6 +1568,18 @@ static int native_curve_type(const ROMlib_carbon_reference* ref, uint32_t group,
     if (status || (quadratic == UINT32_MAX && cubic == UINT32_MAX))
         return atsu_result(call, -8796);
     return atsu_write_output(output, quadratic < cubic ? 2 : 1, 2) && atsu_result(call, noErr);
+}
+
+static int native_curve_type(const ROMlib_carbon_reference* ref, uint32_t group, uint32_t output,
+                             ROMlib_carbon_ppc_frame* call)
+{
+    const uint32_t query[] = {group, 0x7374726b, 0}; /* 'strk' */
+    uint32_t strike;
+    if (!atsu_worker(ref, 0x30860, query, NELEM(query), &strike))
+        return 0;
+    if (!strike)
+        return atsu_result(call, -8796);
+    return font_native_curve_type(ref, strike, output, call);
 }
 
 static int glyph_style_query(enum ats_operation op, const char* name, const ROMlib_carbon_reference* ref,
@@ -3080,12 +3093,19 @@ static int calculate_bidi_levels(const char* name, const ROMlib_carbon_reference
     return atsu_result(call, noErr);
 }
 
-int ROMlib_carbon_atsu(enum ats_operation operation, const char* name, uint32_t reference_offset,
-                       ROMlib_carbon_ppc_frame* call)
+static int atsu_dispatch(enum ats_operation operation, const char* name, ROMlib_carbon_reference ref,
+                         ROMlib_carbon_ppc_frame* call)
 {
-    ROMlib_carbon_reference ref;
-    if (!atsu_profile(name, reference_offset, &ref))
-        return atsu_fallback(name, call);
+    if (operation == ats_font_native_curve)
+        return font_native_curve_type(&ref, call->words[0], call->words[1], call);
+    if (operation == ats_strike_ideal_metrics)
+        return read_glyph_metrics(&ref, call->words, call->words[0], 0, 0, call);
+    if (operation == ats_strike_screen_metrics) {
+        if (!call->words[0])
+            return atsu_result(call, paramErr);
+        const uint32_t args[] = {call->words[0], call->words[1], call->words[2], call->words[3], 0, 0, call->words[5]};
+        return read_glyph_metrics(&ref, args, args[0], 1, (uint8_t)call->words[4], call);
+    }
     if (operation == ats_calculate_bidi_levels)
         return calculate_bidi_levels(name, &ref, call);
     if (operation == ats_layout_glyph_vector)
@@ -3238,4 +3258,24 @@ int ROMlib_carbon_atsu(enum ats_operation operation, const char* name, uint32_t 
     default:
         return soft_breaks(layout, call);
     }
+}
+
+int ROMlib_carbon_atsu(enum ats_operation operation, const char* name, uint32_t reference_offset,
+                       ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    if (!atsu_profile(name, reference_offset, &ref))
+        return atsu_fallback(name, call);
+    return atsu_dispatch(operation, name, ref, call);
+}
+
+int ROMlib_carbon_atsu_companion(enum ats_operation operation, const char* name, uint32_t reference_offset,
+                                 ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    if (!ROMlib_carbon_load_reference("ATSUnicodeLib.CL", name, &ref))
+        return 0;
+    if (!ROMlib_carbon_atsu_profile_matches(&ref, reference_offset))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+    return atsu_dispatch(operation, name, ref, call);
 }
