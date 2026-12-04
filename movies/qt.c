@@ -177,9 +177,10 @@ P2(PUBLIC pascal trap, void, MoviesTask, Movie, movie, LONGINT, maxmillisecs)
 P3(PUBLIC pascal trap, OSErr, PrerollMovie, Movie, movie, TimeValue, time, Fixed, rate)
 {
     movie_state* state = movie_lookup(movie);
-    if (!state || time < 0 || (uint32)time > state->info.duration || rate != 0x10000)
+    if (!state || time < 0 || (uint32)time > state->info.movie_duration || rate != 0x10000)
         return movie_result(paramErr);
-    state->position = state->anchor = time;
+    const uint64 position = (uint64)time * state->info.scale / state->info.movie_scale;
+    state->position = state->anchor = position < state->info.duration ? position : state->info.duration;
     state->clock = TickCount();
     return movie_result(noErr);
 }
@@ -221,6 +222,38 @@ P1(PUBLIC pascal trap, void, GoToBeginningOfMovie, Movie, movie)
         state->clock = TickCount();
     }
     movie_result(state ? noErr : paramErr);
+}
+
+P1(PUBLIC pascal trap, BOOLEAN, GetMovieActive, Movie, movie)
+{
+    const movie_state* state = movie_lookup(movie);
+    movie_result(state ? noErr : paramErr);
+    return state && state->active;
+}
+
+P1(PUBLIC pascal trap, void, GoToEndOfMovie, Movie, movie)
+{
+    movie_state* state = movie_lookup(movie);
+    if (state) {
+        state->position = state->anchor = state->info.duration;
+        state->clock = TickCount();
+        state->running = FALSE;
+    }
+    movie_result(state ? noErr : paramErr);
+}
+
+P1(PUBLIC pascal trap, LONGINT, GetMovieTimeScale, Movie, movie)
+{
+    const movie_state* state = movie_lookup(movie);
+    movie_result(state ? noErr : paramErr);
+    return state ? state->info.movie_scale : 0;
+}
+
+P1(PUBLIC pascal trap, TimeValue, GetMovieDuration, Movie, movie)
+{
+    const movie_state* state = movie_lookup(movie);
+    movie_result(state ? noErr : paramErr);
+    return state ? state->info.movie_duration : 0;
 }
 
 P3(PUBLIC pascal trap, void, SetMovieGWorld, Movie, movie, CGrafPtr, port, GDHandle, device)

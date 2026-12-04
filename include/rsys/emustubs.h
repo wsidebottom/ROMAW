@@ -236,6 +236,7 @@ extern syn68k_addr_t _CodeFragment(syn68k_addr_t ignoreme, void** ignoreme2);
 extern syn68k_addr_t _MixedMode(syn68k_addr_t ignoreme, void** ignoreme2);
 
 extern boolean_t ROMlib_osdispatch_available(uint32 selector);
+extern boolean_t ROMlib_quicktime_dispatch_available(uint16 trap_word, uint32 selector);
 extern boolean_t ROMlib_tsm_dispatch_available(uint32 selector);
 
 extern syn68k_addr_t _MixedModeEntry(syn68k_addr_t, void**);

@@ -3892,6 +3892,9 @@ STUB(IMVI_WriteXPRam)
 /* These are the QuickTime routines called by Quicken Preview from Quicken 6
    Deluxe, which is going to be our first QT 3.0 test application */
 
+/* All four movie property calls below take one translated Movie pointer. */
+#define MOVIE_PROPERTY(name, result_size) {C_##name, (5 << 3) | (result_size)}
+
 PRIVATE selector_table_entry_t qt_table[] = {
     {1, PTOCBLOCK(EnterMovies)},
     {2, PTOCBLOCK(ExitMovies)},
@@ -3900,12 +3903,16 @@ PRIVATE selector_table_entry_t qt_table[] = {
     {5, PTOCBLOCK(MoviesTask)},
     {6, PTOCBLOCK(PrerollMovie)},
     {9, PTOCBLOCK(SetMovieActive)},
+    {10, MOVIE_PROPERTY(GetMovieActive, 1)},
     {11, PTOCBLOCK(StartMovie)},
     {12, PTOCBLOCK(StopMovie)},
     {13, PTOCBLOCK(GoToBeginningOfMovie)},
+    {14, MOVIE_PROPERTY(GoToEndOfMovie, 0)},
     {22, PTOCBLOCK(SetMovieGWorld)},
     {31, PTOCBLOCK(UpdateMovie)},
     {35, PTOCBLOCK(DisposeMovie)},
+    {41, MOVIE_PROPERTY(GetMovieTimeScale, 4)},
+    {43, MOVIE_PROPERTY(GetMovieDuration, 4)},
     {46, PTOCBLOCK(GetMovieVolume)},
     {213, PTOCBLOCK(CloseMovieFile)},
     {221, PTOCBLOCK(IsMovieDone)},
@@ -3918,6 +3925,7 @@ PRIVATE selector_table_entry_t qt_table[] = {
     {395, PTOCBLOCK(DisposeMovieController)},
     {402, PTOCBLOCK(OpenMovieFile)},
 };
+#undef MOVIE_PROPERTY
 
 /* QuickTime preview pickers use the same Pascal ABI as Standard File.
    The existing dialog handles selection, file filters and cancellation.
@@ -3926,6 +3934,18 @@ PRIVATE selector_table_entry_t image_compression_table[] = {
     {0x43, PTOCBLOCK(StandardGetFile)},
     {0x44, PTOCBLOCK(CustomGetFile)},
 };
+
+PUBLIC boolean_t ROMlib_quicktime_dispatch_available(uint16 trap_word, uint32 selector)
+{
+    if (trap_word != 0xaaaa && trap_word != 0xaaa3)
+        return FALSE;
+    const selector_table_entry_t* table = trap_word == 0xaaaa ? qt_table : image_compression_table;
+    const unsigned count = trap_word == 0xaaaa ? NELEM(qt_table) : NELEM(image_compression_table);
+    for (unsigned i = 0; i < count; ++i)
+        if (table[i].selector == (selector & 0xffff))
+            return TRUE;
+    return FALSE;
+}
 
 STUB(ImageCompression)
 {

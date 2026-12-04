@@ -204,6 +204,7 @@ int ROMlib_carbon_call_romaw_service(const char* name, ROMlib_carbon_ppc_frame* 
 
 /* Invoke a low-memory Toolbox vector using ordinary or selector-dispatched Pascal ProcInfo.
    The selector is separate from the function's PPC arguments. The live vector may select 68K code or a PPC callback. */
+int ROMlib_carbon_quicktime_vector_available(uint16_t trap_word, uint32_t selector);
 int ROMlib_carbon_call_toolbox_vector(uint32_t address, uint32_t info, uint32_t selector,
                                       const ROMlib_carbon_ppc_frame* call_frame, uint32_t* result);
 int ROMlib_carbon_call_original_toolbox_trap(uint16_t trap_index, uint32_t info, uint32_t selector,

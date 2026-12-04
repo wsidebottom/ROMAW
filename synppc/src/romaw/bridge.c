@@ -9050,6 +9050,18 @@ PUBLIC int ROMlib_carbon_toolbox_vector_matches(uint32_t address, const ROMlib_c
     return ppc_matches_reference_vector(ctx, vector, reference, code_offset);
 }
 
+PUBLIC int ROMlib_carbon_quicktime_vector_available(uint16_t trap_word, uint32_t selector)
+{
+    ppc_context* ctx = ppc_active_context;
+    if (!ctx || ctx->error[0] || (trap_word != 0xaaaa && trap_word != 0xaaa3))
+        return 0;
+    const unsigned index = trap_word & 0x3ff;
+    const uint32* slot = ppc_memory(ctx, 0xe00 + 4 * index, sizeof *slot, FALSE);
+    const uint32 vector = slot ? CL(*slot) : 0;
+    return vector && vector != (uint32)(uintptr_t)toolstuff[0x9f].orig &&
+           (vector != (uint32)(uintptr_t)toolstuff[index].orig || ROMlib_quicktime_dispatch_available(trap_word, selector));
+}
+
 PUBLIC int ROMlib_carbon_call_toolbox_vector(uint32_t address, uint32_t info, uint32_t selector,
                                              const ROMlib_carbon_ppc_frame* call_frame, uint32_t* result)
 {

@@ -27,6 +27,7 @@ typedef struct {
 typedef struct {
     unsigned width, height;
     uint32_t scale, duration, count;
+    uint32_t movie_scale, movie_duration;
     movie_sample* samples;
 } movie_info;
 
@@ -86,7 +87,7 @@ static int movie_table(movie_atom parent, const char* type, unsigned stride, mov
 static int movie_parse(const uint8_t* data, uint32_t size, movie_info* output)
 {
     movie_atom root = {data, size}, moov, trak, mdia, minf, stbl, mdhd, mdat;
-    movie_atom stsd, stts, stsc, stsz, stco, hdlr;
+    movie_atom stsd, stts, stsc, stsz, stco, hdlr, mvhd;
     movie_info info = {0};
     uint32_t descriptions, times, runs, chunks;
     if (!data || !output || movie_find(root, "mdat", &mdat) != 1 || movie_find(root, "moov", &moov) != 1 ||
@@ -130,6 +131,25 @@ static int movie_parse(const uint8_t* data, uint32_t size, movie_info* output)
     if (sample != info.count || time != movie_long(mdhd.data + 16))
         goto malformed;
     info.duration = time;
+    info.movie_scale = info.scale;
+    info.movie_duration = info.duration;
+    const int has_header = movie_find(moov, "mvhd", &mvhd);
+    if (has_header < 0)
+        goto malformed;
+    if (has_header) {
+        if (mvhd.size >= 20 && mvhd.data[0] == 0) {
+            info.movie_scale = movie_long(mvhd.data + 12);
+            info.movie_duration = movie_long(mvhd.data + 16);
+        }
+        else if (mvhd.size >= 32 && mvhd.data[0] == 1 && !movie_long(mvhd.data + 24)) {
+            info.movie_scale = movie_long(mvhd.data + 20);
+            info.movie_duration = movie_long(mvhd.data + 28);
+        }
+        else
+            goto malformed;
+        if (!info.movie_scale || info.movie_scale > INT32_MAX || info.movie_duration > INT32_MAX)
+            goto malformed;
+    }
     sample = 0;
     for (unsigned i = 0; i < runs; ++i) {
         const uint8_t* run = stsc.data + 8 + 12 * i;

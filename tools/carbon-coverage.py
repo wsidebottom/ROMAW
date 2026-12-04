@@ -227,7 +227,14 @@ def native_entries(source):
     )
     if len(quicktime_rows) != len(re.findall(r"\bCARBON_QUICKTIME_COMPONENT\(", invocations)):
         raise ValueError("Unparsed QuickTime component binding")
-    for name, offset, index in quicktime_rows:
+    quicktime_trap_rows = re.findall(
+        r"\bCARBON_QUICKTIME_TRAP\(\s*(\w+)\s*,\s*(0x[0-9a-f]+)\s*,\s*(0x[0-9a-f]+)"
+        r"\s*,\s*0x(?:aaa3|aaaa)\s*,\s*0x[0-9a-f]+\s*,\s*0x[0-9a-f]+\s*,\s*(?:uint32_t|int16_t|uint8_t)\s*\)",
+        invocations,
+    )
+    if len(quicktime_trap_rows) != len(re.findall(r"\bCARBON_QUICKTIME_TRAP\(", invocations)):
+        raise ValueError("Unparsed QuickTime Toolbox trap binding")
+    for name, offset, index in quicktime_rows + quicktime_trap_rows:
         provider, multimedia = "QuickTimeLib", "Apple;Carbon;Multimedia"
         for library, location in ((provider, offset), (multimedia, index)):
             scope = (library, name)
@@ -562,7 +569,7 @@ def main():
         ROOT / "carbonlib/src" / name
         for name in ("exports.c", "cf_key_entries.h", "nqd_entries.h", "multimedia_upp_entries.h", "telephone_entries.h",
                      "private_low_memory_entries.h", "companion_vector_entries.h", "sound_plugin_entries.h", "interface_overlay_entries.h",
-                     "quicktime_component_entries.h", "quicktime_sdk_component_entries.h")
+                     "quicktime_component_entries.h", "quicktime_sdk_component_entries.h", "quicktime_trap_entries.h")
     ]
     native = native_entries("\n".join(source.read_text() for source in sources))
     companion_paths = {}

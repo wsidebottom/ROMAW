@@ -20898,6 +20898,12 @@ ADDITIONAL_COMPANION_IMPORTS = {
         "NewStdPixUPP", "InvokeStdPixUPP", "DisposeStdPixUPP",
         "MCIdle", "MediaSetActive", "MediaSetSoundBalance", "MediaSetGWorld", "MovieExportToFile",
         "GraphicsExportSetInputPtr", "TextMediaAddTextSample", "ClockStartStopChanged",
+        "GetTrackDimensions", "GetNextImageDescriptionExtensionType",
+        "GetMovieActive", "GetMovieDuration", "GetMovieTimeScale", "GoToEndOfMovie",
+    ),
+    "QuickTimeLib": (
+        "EnterMovies", "OpenMovieFile", "NewMovieFromFile", "CloseMovieFile", "PrerollMovie",
+        "IsMovieDone", "SetMovieActive", "DisposeMovie", "ExitMovies",
     ),
     "DriverServicesLib": (
         "AddAtomic16",
@@ -21951,6 +21957,82 @@ def companion_register_dispatch(probe):
         probe.arguments((request,), 0)
         p.emit(0x809E1914)
         p.equal(f"{name} forwards the Card Services request pointer")
+
+
+QUICKTIME_MOVIE_FIXTURE = b"ROMAW Movie Fixture"
+
+
+def write_quicktime_movie_fixture(destination):
+    from make_ppc_movie_probe import raw_movie
+
+    content = bytearray(raw_movie())
+    mvhd = content.index(b"mvhd") + 4
+    # The movie runs at 600 units/sec while its video samples use 60.
+    struct.pack_into(">II", content, mvhd + 12, 600, 900)
+    (destination / QUICKTIME_MOVIE_FIXTURE.decode("ascii")).write_bytes(content)
+
+
+def quicktime_movie_operations(probe):
+    p = probe.p
+    multimedia = "Apple;Carbon;Multimedia"
+    provider = "QuickTimeLib"
+    for name, vector, args, selector, result in (
+        ("GetTrackDimensions", 0x18A8, (0x11223344, 0x22334455, 0x33445566), 0x5D, 0),
+        ("GetNextImageDescriptionExtensionType", 0x188C, (0x11223344, 0x22334455), 0x8003C, -4217),
+    ):
+        p.emit(0x81600000 | vector, 0x917E1820, 0x397E1800, 0x91600000 | vector)
+        probe.arguments(args, 0)
+        p.call(name, library=multimedia)
+        p.emit(0x817E1820, 0x91600000 | vector)
+        p.expect(result, f"{name} preserves the trap result width")
+        for index, value in enumerate((selector, *args)):
+            p.emit(0x807E0000 | (0x1910 + 4 * index))
+            p.expect(value, f"{name} forwards vector operand {index + 1}")
+
+    _, scratch = probe.far_raw(bytes(224))
+    psn, info, app_file, movie_file, refnum, movie_slot = (scratch + x for x in (0, 8, 68, 140, 212, 216))
+    filename = probe.far_raw(bytes((len(QUICKTIME_MOVIE_FIXTURE),)) + QUICKTIME_MOVIE_FIXTURE)
+    probe.call("GetCurrentProcess", [probe.ptr(psn)])
+    p.expect(0, "find the current process for the QuickTime movie fixture")
+    probe.arguments((probe.ptr(info), probe.ptr(app_file)), 0)
+    p.emit(0x3800003C, 0x90030000, 0x90830038)
+    probe.call("GetProcessInformation", [probe.ptr(psn), probe.ptr(info)])
+    p.expect(0, "obtain the fixture application's directory")
+    probe.arguments((probe.ptr(app_file), 0, filename, probe.ptr(movie_file)), 0)
+    p.emit(0x80830002, 0xA8630000)
+    p.call("FSMakeFSSpec")
+    p.expect(0, "resolve the generated three-frame movie")
+
+    def call(library, name, args, result):
+        probe.arguments(args, 0)
+        p.call(name, library=library)
+        p.expect(result, f"{name} returns the expected Movie Toolbox result")
+
+    call(provider, "EnterMovies", (), 0)
+    call(provider, "OpenMovieFile", (probe.ptr(movie_file), probe.ptr(refnum), 1), 0)
+    probe.arguments((probe.ptr(movie_slot), probe.ptr(refnum), 0, 0, 1, 0), 0)
+    p.emit(0xA8840000)
+    p.call("NewMovieFromFile", library=provider)
+    p.expect(0, "construct a native movie with a separate media timescale")
+    probe.arguments((probe.ptr(refnum),), 0)
+    p.emit(0xA8630000)
+    p.call("CloseMovieFile", library=provider)
+    p.expect(0, "close the source file before querying the native movie")
+    movie = probe.slot(movie_slot)
+    call(multimedia, "GetMovieTimeScale", (movie,), 600)
+    call(multimedia, "GetMovieDuration", (movie,), 900)
+    call(multimedia, "GetMovieActive", (movie,), 1)
+    call(provider, "PrerollMovie", (movie, 600, 0x10000), 0)
+    call(provider, "IsMovieDone", (movie,), 0)
+    probe.arguments((movie,), 0)
+    p.call("GoToEndOfMovie", library=multimedia)
+    call(provider, "IsMovieDone", (movie,), 1)
+    probe.arguments((movie, 0), 0)
+    p.call("SetMovieActive", library=provider)
+    call(multimedia, "GetMovieActive", (movie,), 0)
+    probe.arguments((movie,), 0)
+    p.call("DisposeMovie", library=provider)
+    p.call("ExitMovies", library=provider)
 
 
 def interface_overlay_operations(probe):
@@ -23747,6 +23829,8 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
             probe.section("Driver Services atomics", lambda: driver_services_atomics(probe))
             probe.section("Telephone, Power, Display and Card Services dispatch", lambda: companion_register_dispatch(probe))
             probe.section("Sound Hardware and Sound I/O plug-in dispatch", lambda: sound_plugin_operations(probe))
+            write_quicktime_movie_fixture(destination)
+            probe.section("QuickTime movie properties and patchable traps", lambda: quicktime_movie_operations(probe))
             probe.section("InterfaceLib overlays and cursor trap dispatch", lambda: interface_overlay_operations(probe))
             probe.section("Private Toolbox low-memory accessors", lambda: private_low_memory_operations(probe))
             probe.section("QuickTime callbacks and Classic network records", lambda: classic_multimedia_and_network_records(probe))
