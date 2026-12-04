@@ -193,7 +193,10 @@ static int fpu_replay_results(const ReadCheckpoint* before, unsigned opcode, con
         if (expected_size == 100 && (before->fpu.frame[0x48] & 7) == 5 && (before->fpu.frame[0x49] & 0x80) &&
             (before->fpu.pending_vector == 50 || before->fpu.pending_vector == 52 || before->fpu.pending_vector == 54))
             expected_size -= 48;
-        if ((expected_size != 52 && expected_size != 100) || size != expected_size || fp->access.size != 4)
+        if (fp->store_state == 4 && !expected_size)
+            expected_size = 4;
+        if ((expected_size != 52 && expected_size != 100 && !(fp->store_state == 4 && expected_size == 4)) ||
+            size != expected_size || fp->access.size != 4)
             return 0;
     }
     else
@@ -202,7 +205,8 @@ static int fpu_replay_results(const ReadCheckpoint* before, unsigned opcode, con
     uint32 ea = original - (mode == 4 ? size : 0);
     expected.regs[reg].ul.n = original + (mode == 3 ? size : -size);
     uint32 offset = fp->access.request - ea;
-    return offset < size - 8 && fp->access.size <= size - offset && unchanged_results(&expected, opcode, 16);
+    int in_frame = fp->store_state == 4 ? offset < size : offset < size - 8 && fp->access.size <= size - offset;
+    return in_frame && unchanged_results(&expected, opcode, 16);
 }
 
 static int replay_store_fault(const Syn68kIntegerStep* record)
@@ -211,7 +215,8 @@ static int replay_store_fault(const Syn68kIntegerStep* record)
     uint16 ssw;
     uint16 push_ssw;
     int push = syn68k_mmu040_cache_push_ssw(access, &push_ssw);
-    return record->vector == 2 && record->format == 7 && record->store_state == 4 &&
+    int probe = record->store_state == 5;
+    return record->vector == 2 && record->format == 7 && (record->store_state == 4 || probe) &&
            record->store_next == record->exception_pc && record->next == record->exception_pc &&
            record->fault_address == access->logical && !record->store_ccr && !record->store_trace_pc &&
            !(record->exception_pc & 1) && !record->movem_state && !record->fpu_vector && !record->store_tail_valid &&
@@ -219,6 +224,8 @@ static int replay_store_fault(const Syn68kIntegerStep* record)
            (access->completed < access->size || push) && (access->size == 2 || access->size == 4) &&
            access->logical == (uint32)(access->request + access->completed) && (access->fc == 1 || access->fc == 5) &&
            syn68k_mmu040_operand_status(access, &ssw) && !(access->bus_error && (ssw & 0x400)) &&
+           (!probe || (access->fc == 5 && access->size == 4 && !access->completed && !access->bus_error &&
+                       !access->value && !record->move16.state && !record->cache_restart)) &&
            (push || access->bus_error || ((ssw & 0x400) && (!access->completed || !(access->logical & 0xfff))));
 }
 
@@ -834,9 +841,9 @@ int syn68k_mapped_cpu_run(Syn68kMappedCPU* cpu, unsigned budget, Syn68kMappedRun
                     else
                         result->step.store_state = 0;
                 }
-                else if ((fp.store_state == 2 || fp.store_state == 3) && !fp.store_frame_clear && !fp.post_vector &&
+                else if (fp.store_state >= 2 && fp.store_state <= 4 && !fp.store_frame_clear && !fp.post_vector &&
                          !fp.store_tail_valid && fpu_replay_results(&before, opcode, &fp)) {
-                    result->step.store_state = 4;
+                    result->step.store_state = fp.store_state == 4 ? 5 : 4;
                     result->step.store_next = fp.store_next;
                     if (!replay_store_fault(&result->step))
                         result->step.store_state = 0;

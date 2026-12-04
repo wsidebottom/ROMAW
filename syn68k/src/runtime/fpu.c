@@ -49,7 +49,7 @@ typedef struct {
     uint32 replay_fpsr;
     unsigned trace_flow;
     uint32 prefetch_address;
-    unsigned frame_clear;
+    unsigned frame_clear, fsave_probe;
     uint32 store_tail;
     unsigned store_tail_valid;
     /* Control and frame tails are read by the next normal loop iteration,
@@ -806,9 +806,20 @@ static void state_frame(FPUContext* context)
                   ? context->captured_ea
                   : effective_address(context, !writing && addressing == 3 ? ea_code - 8 : ea_code, size, writing, 0);
     if (writing) {
+        span(context, ea.address, size);
+        if (context->memory) {
+            unsigned fc = (cpu_state.sr >> 11 & 4) | 1;
+            Syn68kMMU040Access access = syn68k_mmu040_fsave_probe(context->memory, ea.address, size, fc);
+            if (access.translation.fault != MMU040_OK) {
+                context->access = access;
+                context->fault_address = access.logical;
+                context->fsave_probe = 1;
+                context->replay_ea_size = addressing == 4 ? size : 0;
+                fault(context, 2);
+            }
+        }
         context->replay_store = !context->captured_frame;
         context->replay_ea_size = addressing == 4 ? size : 0;
-        span(context, ea.address, size);
         if (cpu_state.fpu.frame_size) {
             context->frame_clear = 1;
             for (unsigned i = 0; i < size; i += 4) {
@@ -1078,6 +1089,11 @@ static void step_result(FPUContext* context, unsigned exception, Syn68kFPUStep* 
                      : (exception == 11 && !context->replay && !context->illegal_fline) || exception == 7 ? 2
                                                                                                           : 0;
     result->access = context->access;
+    if (exception == 2 && context->fsave_probe) {
+        result->store_state = 4;
+        result->store_next = context->start;
+        result->store_ea_size = context->replay_ea_size;
+    }
     if (exception == 2 && context->memory && context->store_ready && context->deferred_vector)
         destination_exception_frame(context);
     if (exception == 2 && context->memory && (context->final_store || context->store_tail_valid) &&

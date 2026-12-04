@@ -181,8 +181,13 @@ ROOT(span)
         return;
     const Syn68kNative040FlatState* state = f->memory->native ? f->memory->native->flat : 0;
     if (!state) {
-        f->access.translation.fault = MMU040_OK;
-        f->ok = 1;
+        if (f->writing) {
+            NativeMemory bound;
+            f->access = syn68k_mmu040_fsave_probe(native040_bind_memory(f, &bound), f->address, f->size, f->fc);
+        }
+        else
+            f->access.translation.fault = MMU040_OK;
+        f->ok = f->access.translation.fault == MMU040_OK;
         return;
     }
     Syn68kNative040Flat flat = {.state = state, .address = f->address, .size = f->size};

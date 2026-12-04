@@ -55,7 +55,8 @@ typedef struct {
      0: absent, 1: candidate, 2: retired store, 3: retired store/trace pending,
      4: certified scalar store abort/replay with WB1/WB2 pending. FPU numeric
      output FPSR/FPIAR can be retained while source state is unchanged; an odd
-     BSR/JSR target instead restarts after certified rollback of its SP update. */
+     BSR/JSR target instead restarts after certified rollback of its SP update.
+     5: certified FSAVE page-probe fault, retry from the original PC without a pending write. */
     uint32_t store_next, store_trace_pc;
     unsigned store_ccr, store_state;
     /* 1: MOVEM read/write continuation, including restart fetch faults;

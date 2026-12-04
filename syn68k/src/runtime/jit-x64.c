@@ -95,6 +95,7 @@ enum {
     FPU_EXIT_EA,
     FPU_EXIT_CAPTURED,
     FPU_EXIT_INCOMPLETE,
+    FPU_EXIT_FSAVE_PROBE,
     FPU_EXIT_DESTINATION,
     FPU_EXIT_REGISTERS,
     FPU_EXIT_EXCEPTION,
@@ -3100,7 +3101,7 @@ static int run_fpu_packet(uint32 pc, unsigned opcode, Syn68kMMU040Memory* memory
         }
         return 1;
     }
-    if (packet.exit == FPU_EXIT_ACCESS) {
+    if (packet.exit == FPU_EXIT_ACCESS || packet.exit == FPU_EXIT_FSAVE_PROBE) {
         if (flat && packet.memory.access.translation.fault != MMU040_OK)
             return -1;
         if (!packet.memory.access.bus_error && packet.memory.access.translation.fault == MMU040_OK)
@@ -3112,6 +3113,12 @@ static int run_fpu_packet(uint32 pc, unsigned opcode, Syn68kMMU040Memory* memory
                                   .fault_address = packet.memory.access.logical,
                                   .trace_flow = trace_flow,
                                   .access = flat ? (Syn68kMMU040Access){0} : packet.memory.access};
+        if (!flat && packet.exit == FPU_EXIT_FSAVE_PROBE) {
+            result->store_state = 4;
+            result->store_next = pc;
+            result->store_ea_size = (opcode >> 3 & 7) == 4 ? packet.ea.size : 0;
+            return 1;
+        }
         if (!flat && (opcode & ~63u) == 0xf240 && packet.ea.result.reg < 0 && packet.ea.size == 1 &&
             packet.memory.address == packet.ea.result.address)
             syn68k_fpu_final_store_fault(result, packet.next);

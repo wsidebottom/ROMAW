@@ -162,6 +162,27 @@ Syn68kCache040Snoop syn68k_mmu040_snoop(Syn68kMMU040Memory*, uint32_t physical, 
    remain visible in the returned cache result. */
 Syn68kMMU040Access syn68k_mmu040_memory_translate(Syn68kMMU040Memory*, uint32_t logical, unsigned fc, int writing,
                                                   int ptest);
+
+/* The first scalar store already validates single-page frames. Before a
+   frame spans two pages, FSAVE must validate both without writing any bytes.
+   The failing address describes a longword probe, with no pending operand. */
+static inline Syn68kMMU040Access syn68k_mmu040_fsave_probe(Syn68kMMU040Memory* memory, uint32_t address,
+                                                           unsigned length, unsigned fc)
+{
+    if (!memory || !memory->mmu)
+        return (Syn68kMMU040Access){.logical = address, .request = address, .size = 4, .fc = fc, .writing = 1,
+                                    .translation.fault = MMU040_BAD_REQUEST};
+    unsigned mask = memory->mmu->tc & 0x4000 ? 8191 : 4095;
+    unsigned prefix = mask + 1 - (address & mask);
+    if (length <= prefix)
+        return (Syn68kMMU040Access){0};
+    Syn68kMMU040Access access = syn68k_mmu040_memory_translate(memory, address, fc, 1, 0);
+    if (access.translation.fault == MMU040_OK)
+        access = syn68k_mmu040_memory_translate(memory, address + prefix, fc, 1, 0);
+    access.size = 4;
+    return access;
+}
+
 /* Physical CINV/CPUSH selection through the optional cache binding. Addresses
    bypass translation. A push failure retains its physical cycle and line;
    it must not be interpreted as an ordinary logical operand writeback. */

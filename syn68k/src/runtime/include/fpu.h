@@ -33,7 +33,8 @@ typedef struct {
        2 offers an unfinished control-list, FMOVEM or FSAVE
        store for checked abort/replay from its original PC; no result is retired.
        3 offers an early FMOVE.X store with computed FPSR/FPIAR retained;
-       sources and all remaining state must still match the entry checkpoint. */
+       sources and all remaining state must still match the entry checkpoint.
+       4 offers an FSAVE page-probe fault before any frame word was written. */
     uint32_t store_next;
     unsigned store_state;
     uint32_t post_ea;

@@ -462,15 +462,21 @@ static void fpu_mapped_read(emitter* out, unsigned offset, unsigned size, unsign
 
 /* Mapped buses defer validation to each transfer. The same emitted body
    preflights complete flat stores before their first scalar is published. */
-static void fpu_mapped_preflight(emitter* out, unsigned failures[], unsigned* count)
+static void fpu_mapped_preflight(emitter* out, unsigned save, unsigned failures[], unsigned* count)
 {
     fpu_packet(out, 0x8b, 0, offsetof(FPUInvocation, ea.result.address), 0);
     fpu_packet(out, 0x89, 0, offsetof(FPUInvocation, memory.address), 0);
     fpu_packet(out, 0x8b, 0, offsetof(FPUInvocation, ea.size), 0);
     fpu_packet(out, 0x89, 0, offsetof(FPUInvocation, memory.size), 0);
+    fpu_constant(out, offsetof(FPUInvocation, memory.writing), save, 0);
+    if (save) {
+        fpu_cpu(out, 0x8b, 0, offsetof(CPUState, sr));
+        FP_BYTES(out, 0xc1, 0xe8, 11, 0x83, 0xe0, 4, 0x83, 0xc8, 1);
+        fpu_packet(out, 0x89, 0, offsetof(FPUInvocation, memory.fc), 0);
+    }
     fpu_constant(out, offsetof(FPUInvocation, exit), FPU_EXIT_INCOMPLETE, 0);
     fpu_call_packet(out, NATIVE040_SPAN, offsetof(FPUInvocation, memory), failures, count);
-    fpu_constant(out, offsetof(FPUInvocation, exit), FPU_EXIT_ACCESS, 0);
+    fpu_constant(out, offsetof(FPUInvocation, exit), save ? FPU_EXIT_FSAVE_PROBE : FPU_EXIT_ACCESS, 0);
     fpu_packet(out, 0x83, 7, offsetof(FPUInvocation, memory.access.translation.fault), 0);
     byte(out, 0);
     failures[(*count)++] = jump(out, 0x85);
@@ -668,7 +674,7 @@ static unsigned fpu_mapped_destination(emitter* out, unsigned ea, uint32 pc, uns
     FP_BYTES(out, 0x09, 0xc2);
     fpu_cpu(out, 0x89, 2, offsetof(CPUState, fpu.fpsr));
     fpu_packet(out, 0x89, 2, offsetof(FPUInvocation, exception.replay_fpsr), 0);
-    fpu_mapped_preflight(out, failures, count);
+    fpu_mapped_preflight(out, 0, failures, count);
     fpu_packet(out, 0x83, 7, offsetof(FPUInvocation, ea.size), 0);
     byte(out, 12);
     unsigned extended_store = jump(out, 0x84);
@@ -1469,11 +1475,11 @@ static int fpu_mapped_frame(emitter* out, unsigned opcode, uint32 pc)
     // Frame data uses data space even for a PC-relative/immediate EA.
     fpu_constant(out, offsetof(FPUInvocation, ea.result.instruction), 0, 0);
     if (writing) {
+        fpu_mapped_preflight(out, 1, failures, &count);
         fpu_constant(out, offsetof(FPUInvocation, exit), FPU_EXIT_FRAME, 0);
         fpu_cpu(out, 0x83, 7, offsetof(CPUState, fpu.frame_size));
         byte(out, 0);
         unsigned null_or_idle = jump(out, 0x84);
-        fpu_mapped_preflight(out, failures, &count);
         fpu_constant(out, offsetof(FPUInvocation, operation), 1, 0);
         unsigned posted_done = 0, short_done = 0;
         for (unsigned i = 0; i < 100; i += 4) {
@@ -1542,7 +1548,7 @@ static int fpu_mapped_frame(emitter* out, unsigned opcode, uint32 pc)
         fpu_packet(out, 0x89, 0, offsetof(FPUInvocation, frame_header), 0);
         fpu_packet(out, 0x8b, 2, offsetof(FPUInvocation, restore.size), 0);
         fpu_packet(out, 0x89, 2, offsetof(FPUInvocation, ea.size), 0);
-        fpu_mapped_preflight(out, failures, &count);
+        fpu_mapped_preflight(out, 0, failures, &count);
         fpu_packet(out, 0x8b, 0, offsetof(FPUInvocation, frame_header), 0);
         FP_BYTES(out, 0x0f, 0xc8);
         fpu_packet(out, 0x89, 0, offsetof(FPUInvocation, restore.image), 0);

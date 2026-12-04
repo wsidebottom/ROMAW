@@ -434,6 +434,91 @@ static void paged_master_interrupt(unsigned mode)
             }
 }
 
+static void paged_fsave_restart(unsigned mode)
+{
+    const unsigned pc = 0x8000, handler = 0x8100, stack = 0xa000;
+    const unsigned frame_lengths[] = {4, 4, 52, 100};
+    const unsigned headers[] = {0, 0x41000000, 0x41300000, 0x41600000};
+    for (unsigned page8k = 0; page8k < 2; ++page8k)
+        for (unsigned form = 0; form < 4; ++form)
+            for (unsigned decrement = 0; decrement < 2; ++decrement)
+                for (unsigned high = 0; high < 2; ++high)
+                    for (unsigned protect = 0; protect < 2; ++protect) {
+                        unsigned size = frame_lengths[form], prefix = size == 4 ? 3 : 8;
+                        unsigned page_size = page8k ? 8192 : 4096, boundary = 0x04000000 + page_size;
+                        unsigned address = boundary - prefix;
+                        unsigned lower = 0xa000 + page_size - prefix, upper = 0x10000;
+                        unsigned descriptor = high ? 0x3004 : 0x3000;
+                        unsigned valid = (high ? upper : 0xa000) | 0x59;
+                        Syn68kMappedCPU cpu = setup(mode);
+                        cpu_state.cacr = 0;
+                        cpu_state.fpu.null_state = !form;
+                        cpu_state.fpu.frame_size = form >= 2 ? size : 0;
+                        cpu_state.fpu.pending_vector = form >= 2 ? 55 : 0;
+                        for (unsigned i = 0; i < size; ++i)
+                            cpu_state.fpu.frame[i] = 0x30 + i;
+                        for (unsigned i = 0; i < 4; ++i)
+                            cpu_state.fpu.frame[i] = headers[form] >> (24 - i * 8);
+                        const Syn68kFPUState saved = cpu_state.fpu;
+                        EM_A0 = address + (decrement ? size : 0);
+                        mmu.tc = page8k ? 0xc000 : 0x8000;
+                        mmu.srp = 0x1000;
+                        memory.tables = (Syn68kMMU040Bus){ram, read_table, update_table};
+                        put(0x1008, 4, 0x200a);
+                        put(0x2000, 4, 0x300a);
+                        put(0x3000, 4, 0xa059);
+                        put(0x3004, 4, 0x10059);
+                        put(descriptor, 4, protect ? (valid & ~0x10u) | 4 : 0);
+                        memset(ram + lower, 0xa5, prefix);
+                        memset(ram + upper, 0xa5, size - prefix);
+                        put(pc, 2, decrement ? 0xf320 : 0xf310);
+                        put(8, 4, handler);
+                        put(handler, 2, 0x23fc); /* MOVE.L #descriptor,(pte).L */
+                        put(handler + 2, 4, valid);
+                        put(handler + 6, 4, descriptor);
+                        put(handler + 10, 2, 0xf518); /* PFLUSHA */
+                        put(handler + 12, 2, 0x4e73); /* RTE */
+
+                        Syn68kMappedRun run;
+                        checked_translations = 0;
+                        uint64_t executions = syn68k_native_execution_count();
+                        assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+                        assert(mode ? !checked_translations : checked_translations > 0);
+                        assert(syn68k_native_execution_count() == executions + !!mode);
+                        assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.step.vector == 2);
+                        for (unsigned i = 0; i < size; ++i)
+                            assert(ram[i < prefix ? lower + i : upper + i - prefix] == 0xa5);
+                        if (run.step.store_state != 5)
+                            fprintf(stderr, "FSAVE mode=%u page8k=%u form=%u decrement=%u high=%u protect=%u state=%u next=%x pc=%x a0=%x request=%x fault=%u fc=%u null=%u\n",
+                                    mode, page8k, form, decrement, high, protect, run.step.store_state, run.step.next,
+                                    cpu.pc, EM_A0, run.step.access.request, run.step.access.translation.fault,
+                                    run.step.access.fc, cpu_state.fpu.null_state);
+                        assert(run.step.store_state == 5 && cpu.pc == pc && !run.completed);
+                        assert(run.step.access.request == (high ? boundary : address) && !run.step.access.completed &&
+                               run.step.access.writing && !run.step.access.bus_error);
+                        assert(run.step.access.translation.fault ==
+                               (protect ? MMU040_WRITE_PROTECTED : MMU040_INVALID));
+                        assert(EM_A0 == address + (decrement ? size : 0));
+                        assert(!memcmp(&saved, &cpu_state.fpu, sizeof saved));
+
+                        Syn68kMappedDelivery delivery;
+                        assert(syn68k_mapped_exception_enter(&cpu, &run.step, 0, &delivery));
+                        assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == handler && EM_A7 == stack - 60);
+                        assert(get(EM_A7 + 2, 4) == pc && get(EM_A7 + 6, 2) == 0x7008);
+                        assert(get(EM_A7 + 12, 2) == 0x0405 && !get(EM_A7 + 14, 4) && !get(EM_A7 + 18, 2));
+                        assert(get(EM_A7 + 20, 4) == (high ? boundary : address));
+                        assert(syn68k_mapped_cpu_run(&cpu, 3, &run));
+                        assert(run.reason == SYN68K_MAPPED_BUDGET && cpu.pc == pc && EM_A7 == stack);
+                        assert(!memcmp(&saved, &cpu_state.fpu, sizeof saved));
+                        assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+                        assert(run.reason == SYN68K_MAPPED_BUDGET && cpu.pc == pc + 2 && EM_A0 == address);
+                        assert(!cpu_state.fpu.frame_size && !cpu_state.fpu.pending_vector);
+                        for (unsigned i = 0; i < size; ++i)
+                            assert(ram[i < prefix ? lower + i : upper + i - prefix] == saved.frame[i]);
+                        ++cases;
+                    }
+}
+
 static void aligned_rte_header_faults(unsigned mode)
 {
     static const unsigned formats[] = {0, 2, 3, 7};
@@ -1171,6 +1256,7 @@ int main(int argc, char** argv)
         aligned_exception_stacks(mode);
         aligned_master_interrupt(mode);
         paged_master_interrupt(mode);
+        paged_fsave_restart(mode);
         aligned_rte_header_faults(mode);
         odd_exception_stacks(mode);
         exception_stack_translation(mode, 0);
