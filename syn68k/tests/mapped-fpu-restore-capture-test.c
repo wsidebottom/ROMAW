@@ -779,6 +779,73 @@ static void reposted_numeric_guest_roundtrips(void)
                 }
 }
 
+static void writeback_overflow_bit(void)
+{
+    const uint64_t integer_bit = UINT64_C(0x8000000000000000);
+    const uint64_t increments[] = {1, UINT64_C(1) << 40, UINT64_C(1) << 11};
+    for (unsigned page = 0; page < 2; ++page)
+        for (unsigned precision = 0; precision < 3; ++precision)
+            for (unsigned rounding = 0; rounding < 4; ++rounding)
+                for (unsigned negative = 0; negative < 2; ++negative)
+                    for (unsigned variant = 0; variant < 7; ++variant) {
+                        uint64_t step = increments[precision];
+                        const uint64_t mantissas[] = {0, step - 1, step, step, step * 3, UINT64_MAX, integer_bit};
+                        /* Exact powers and 3, just below the tie, both tie parities,
+                           just above the tie, and a carry after rounding. */
+                        uint64_t lower = variant == 4   ? integer_bit + step
+                                         : variant == 5 ? UINT64_MAX & ~(step - 1)
+                                         : variant == 6 ? UINT64_C(0xc000000000000000)
+                                                        : integer_bit;
+                        int inexact = variant != 0 && variant != 6;
+                        int increment = inexact && (rounding == 0   ? variant >= 3
+                                                    : rounding == 2 ? negative
+                                                    : rounding == 3 ? !negative
+                                                                    : 0);
+                        uint64_t rounded = lower + (increment ? step : 0);
+                        unsigned exponent = (negative << 15) | (rounded ? 0x4000 : 0x4001);
+                        if (!rounded)
+                            rounded = integer_bit;
+                        for (unsigned config = 0; config < 4; ++config) {
+                            unsigned frame = 0x20000 + (page ? 8192 : 4096) - 48;
+                            Syn68kMappedCPU cpu = setup(config, page, 4, frame, 1, 0, precision << 6 | rounding << 4);
+                            put32(physical(frame + 0x18), (0x3fffU | negative << 15) << 16);
+                            put32(physical(frame + 0x1c), mantissas[variant] >> 32);
+                            put32(physical(frame + 0x20), mantissas[variant]);
+                            ram[physical(frame + 0x3c)] = 4 | (variant == 1 ? 2 : 0);
+                            ram[physical(frame + 0x3d)] = variant == 3 ? 0x80 : 0;
+                            Syn68kFPUState before = cpu_state.fpu;
+#ifdef VERIFY_NATIVE_RESTORE_IMAGE
+                            expect_direct_restore = config & 1;
+#endif
+                            Syn68kMappedRun run;
+                            assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+#ifdef VERIFY_NATIVE_RESTORE_IMAGE
+                            expect_direct_restore = 0;
+#endif
+                            assert(run.reason == SYN68K_MAPPED_BUDGET && cpu.pc == 0x10002 && EM_A0 == frame + 100);
+                            if (cpu_state.fpu.regs[0].exponent != exponent ||
+                                cpu_state.fpu.regs[0].significand != rounded)
+                                fprintf(
+                                    stderr,
+                                    "WBTEMP carry config=%u page=%u precision=%u rounding=%u negative=%u variant=%u "
+                                    "FP0=%04x:%016llx expected=%04x:%016llx\n",
+                                    config, page, precision, rounding, negative, variant,
+                                    cpu_state.fpu.regs[0].exponent,
+                                    (unsigned long long)cpu_state.fpu.regs[0].significand, exponent,
+                                    (unsigned long long)rounded);
+                            assert(cpu_state.fpu.regs[0].exponent == exponent &&
+                                   cpu_state.fpu.regs[0].significand == rounded);
+                            assert(!cpu_state.fpu.pending_vector && !cpu_state.fpu.frame_size &&
+                                   !cpu_state.fpu.null_state);
+                            assert(!memcmp(cpu_state.fpu.regs + 1, before.regs + 1, 7 * sizeof before.regs[0]));
+                            assert(cpu_state.fpu.fpsr == before.fpsr && cpu_state.fpu.fpiar == before.fpiar &&
+                                   cpu_state.fpu.fpcr == before.fpcr);
+                            expect_once(25);
+                            ++cases;
+                        }
+                    }
+}
+
 static void malformed_frame_exits(void)
 {
     const uint32_t headers[] = {0x40000000, 0x41000001, 0x41100000, 0x41300000};
@@ -826,6 +893,7 @@ int CAPTURE_TEST_ENTRY(int argc, char** argv)
     tagged_exponent_replay();
     stage_free_conversion_replay();
     reposted_numeric_guest_roundtrips();
+    writeback_overflow_bit();
     malformed_frame_exits();
     uint64_t emitted = syn68k_native_compile_count() - compiled, loaded = syn68k_aot_hit_count() - hits;
     if (argc == 3)

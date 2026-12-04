@@ -229,15 +229,23 @@ static inline int fpu_restore_writeback_operation(unsigned command, unsigned com
 
 static inline floatx80 fpu_frame_writeback(const uint8* frame, unsigned operation, unsigned entry_precision)
 {
-    unsigned exponent = frame[0x18] * 256u + frame[0x19];
+    unsigned sign = (frame[0x18] & 0x80u) << 8;
+    int exponent = (frame[0x18] & 0x7f) * 256 + frame[0x19];
     uint64 high = 0;
     for (unsigned i = 0x1c; i < 0x24; ++i)
         high = high << 8 | frame[i];
     uint64 low = (uint64)(frame[0x3c] & 3) << 62 | !!(frame[0x3d] & 0x80);
+    /* WBTM66 is one bit above the stored mantissa. Shift it into the
+       integer bit and retain the shifted guard, round and sticky bits. */
+    if (frame[0x3c] & 4) {
+        low = (high << 63) | (low >> 1) | (low & 1);
+        high = UINT64_C(0x8000000000000000) | (high >> 1);
+        ++exponent;
+    }
     unsigned precision = operation == 0x24 || operation == 0x27 ? 96
                          : operation & 0x40                     ? operation & 4 ? 64 : 32
                                                                 : entry_precision;
-    return fpu_intermediate(exponent & 0x8000, exponent & 0x7fff, high, low, precision).result;
+    return fpu_intermediate(sign, exponent, high, low, precision).result;
 }
 
 static FPUdivision fpu_calculate_ex(floatx80 destination, floatx80 source, unsigned operation, unsigned precision,
