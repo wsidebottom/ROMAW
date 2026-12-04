@@ -41,6 +41,7 @@ typedef struct {
     Syn68kMMU040Memory* memory;
     uint32_t movem_pc, movem_ea;
     unsigned movem_pending;
+    unsigned movem_trace_pending; /* A traced RTE defers trace through the resumed MOVEM. */
     /* Opt into available mapped native instruction bodies and native MMU
        transfers. Checked execution still covers unfinished instruction forms.
        AOT persistence uses SYN68K_AOT_CACHE, as with flat native execution. */

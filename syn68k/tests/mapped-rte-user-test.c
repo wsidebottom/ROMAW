@@ -402,6 +402,99 @@ static unsigned odd_traced_targets(void)
     return passed;
 }
 
+static unsigned traced_movem_continuations(void)
+{
+    unsigned passed = 0;
+    for (unsigned config = 0; config < 4; ++config)
+        for (unsigned page = 0; page < 2; ++page)
+            for (unsigned master = 0; master < 2; ++master)
+                for (unsigned entry_trace = 0; entry_trace < 3; ++entry_trace)
+                    for (unsigned saved_trace = 0; saved_trace < 2; ++saved_trace)
+                        for (unsigned failure = 0; failure < 2; ++failure) {
+                            const unsigned entry = 0x10000, restart = 0x10080, next = restart + 4;
+                            const unsigned trace_handler = 0x10040, fault_handler = 0x10050;
+                            const unsigned frame = 0x20180, operand = 0x20200;
+                            const unsigned bank = master ? 0x3000 : 0x2000;
+                            const unsigned saved_sr = bank | (saved_trace ? 0x8000 : 0) | 0x13;
+                            memory.native = NULL;
+                            memory.cache = NULL;
+                            fixture(page, 1);
+                            set_status(bank | (entry_trace << 14));
+                            EM_A7 = frame;
+                            cpu_state.isp = master ? 0x20100 : frame;
+                            cpu_state.msp = master ? frame : 0x20100;
+                            cpu_state.vbr = 0x20000;
+                            EM_A0 = 0x30000;
+                            EM_D0 = EM_D1 = 0;
+                            put32(physical(cpu_state.vbr + 9 * 4), trace_handler);
+                            put32(physical(cpu_state.vbr + 2 * 4), fault_handler);
+                            code_word(entry, 0x4e73);
+                            code_word(trace_handler, 0x4e73);
+                            code_word(fault_handler, 0x4e73);
+                            code_word(restart, 0x4cd0); /* MOVEM.L (A0),D0-D1 uses the saved EA. */
+                            code_word(restart + 2, 3);
+                            put32(physical(operand), 0x87654321);
+                            put32(physical(operand + 4), 0x12345678);
+                            for (unsigned i = 0; i < 60; i += 4)
+                                put32(physical(frame + i), 0);
+                            code_word(frame, saved_sr);
+                            put32(physical(frame + 2), restart);
+                            code_word(frame + 6, 0x7008);
+                            put32(physical(frame + 8), operand);
+                            code_word(frame + 12, 0x1000);
+
+                            Syn68kMMU040Native native;
+                            if (config & 2)
+                                assert(syn68k_native040_memory(&memory, &native, (Syn68kNative040RAM){0}));
+                            require_native_rte = config & 1;
+                            Syn68kMappedCPU cpu = {.pc = entry, .memory = &memory, .native = config & 1};
+                            Syn68kMappedRun run;
+                            Syn68kMappedDelivery delivery;
+                            assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+                            assert(run.reason == SYN68K_MAPPED_BUDGET && run.completed == 1 && cpu.pc == restart);
+                            assert(cpu.movem_pending && cpu.movem_ea == operand && !EM_D0 && !EM_D1);
+                            assert(EM_A7 == frame + 60 && status() == saved_sr);
+                            if (failure) {
+                                fail_physical = physical(operand + 4);
+                                assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+                                assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.step.vector == 2 && !run.completed);
+                                assert(run.step.movem_state == 1 && run.step.movem_ea == operand);
+                                assert(EM_D0 == 0x87654321 && !EM_D1);
+                                fail_physical = UINT32_MAX;
+                                assert(syn68k_mapped_exception_enter(&cpu, &run.step, 0, &delivery));
+                                assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == fault_handler);
+                                assert(EM_A7 == frame && (mapped_value(frame + 12, 2) & 0xf000) == 0x1000);
+                                assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+                                assert(run.reason == SYN68K_MAPPED_BUDGET && run.completed == 1 && cpu.pc == restart);
+                                assert(cpu.movem_pending && cpu.movem_ea == operand);
+                            }
+
+                            if (!failure)
+                                cpu_state.interrupt_pending[3] = 1;
+                            assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+                            assert(!cpu.movem_pending && cpu.pc == next && EM_A0 == 0x30000);
+                            if (!failure) {
+                                assert(!run.interrupt_level && cpu_state.interrupt_pending[3]);
+                                cpu_state.interrupt_pending[3] = 0;
+                            }
+                            assert(EM_D0 == 0x87654321 && EM_D1 == 0x12345678);
+                            if (saved_trace || (entry_trace && !failure)) {
+                                assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.step.vector == 9);
+                                assert(run.step.format == 2 && run.step.exception_pc == next &&
+                                       run.step.fault_address == restart && !run.step.movem_state);
+                                assert(syn68k_mapped_exception_enter(&cpu, &run.step, 0, &delivery));
+                                assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == trace_handler);
+                                assert(mapped_value(EM_A7 + 2, 4) == next && mapped_value(EM_A7 + 8, 4) == restart);
+                                assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+                            }
+                            assert(run.reason == SYN68K_MAPPED_BUDGET && run.completed == 1 && cpu.pc == next);
+                            assert(!cpu.movem_pending && EM_A7 == frame + 60 && status() == saved_sr);
+                            ++passed;
+                        }
+    memory.native = NULL;
+    return passed;
+}
+
 int main(int argc, char** argv)
 {
     assert(argc == 1 || argc == 2 || argc == 3);
@@ -410,6 +503,7 @@ int main(int argc, char** argv)
     unsigned count = cache_faults();
     count += header_faults();
     count += odd_traced_targets();
+    count += traced_movem_continuations();
     uint64_t emitted = syn68k_native_compile_count() - compiled, loaded = syn68k_aot_hit_count() - hits;
     if (argc == 3)
         assert(atoi(argv[2]) ? !emitted && loaded : emitted);

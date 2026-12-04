@@ -716,6 +716,7 @@ int syn68k_mapped_cpu_run(Syn68kMappedCPU* cpu, unsigned budget, Syn68kMappedRun
             return 1;
         }
         int handled;
+        unsigned resume_trace = 0;
         if (cpu->movem_pending) {
             handled = 0;
             if (cpu->pc == cpu->movem_pc) {
@@ -734,6 +735,8 @@ int syn68k_mapped_cpu_run(Syn68kMappedCPU* cpu, unsigned budget, Syn68kMappedRun
                 result->reason = SYN68K_MAPPED_UNSUPPORTED;
                 return 1;
             }
+            resume_trace = cpu->movem_trace_pending;
+            cpu->movem_trace_pending = 0;
             cpu->movem_pending = 0;
             handled = 1;
         }
@@ -880,7 +883,10 @@ int syn68k_mapped_cpu_run(Syn68kMappedCPU* cpu, unsigned budget, Syn68kMappedRun
             result->step.rte_user_trace =
                 opcode == 0x4e73 && !(cpu_state.sr & SR_SUPERVISOR_BIT) && (cpu_state.sr & 0xc000);
         }
-        if (!result->step.vector && trace_scope && instruction_traced(before.sr, trace_flow)) {
+        int trace_after_step = trace_scope && instruction_traced(before.sr, trace_flow);
+        /* A restored CM frame completes the interrupted instruction before
+           the RTE's trace becomes eligible. A renewed access fault wins. */
+        if (!result->step.vector && result->step.movem_state != 2 && (trace_after_step || resume_trace)) {
             result->step.vector = 9;
             result->step.format = 2;
             result->step.exception_pc = result->step.next;
@@ -1068,6 +1074,7 @@ int syn68k_mapped_cpu_run(Syn68kMappedCPU* cpu, unsigned budget, Syn68kMappedRun
             cpu->movem_pc = cpu->pc;
             cpu->movem_ea = result->step.movem_ea;
             cpu->movem_pending = 1;
+            cpu->movem_trace_pending = trace_after_step;
         }
         ++result->completed;
         if (result->step.stopped) {
@@ -1351,6 +1358,7 @@ int syn68k_mapped_exception_enter(Syn68kMappedCPU* cpu, const Syn68kIntegerStep*
     cpu->handler_pc = target;
     cpu->handler_vector = record->vector;
     cpu->movem_pending = 0; // Continuation now belongs to the guest CM frame.
+    cpu->movem_trace_pending = 0;
     if (interrupt_level)
         cpu_state.interrupt_pending[interrupt_level] = 0;
     if (record->forced_trace) {
