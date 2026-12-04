@@ -4083,7 +4083,33 @@ COMPANION_INTERNATIONAL_LIBRARIES = (
     ("EventsLib", ("IsFKEYEvent",)),
     ("FontManager", ("FastFixMul", "X_VisibleLength", "X_HiliteText")),
     ("MathLib", ("cconj", "cadd", "csquare")),
-    ("NQD", ("NQDSetRect", "NQDInsetRect", "NQDEmptyRect", "NQDAddPt", "NQDEqualPt")),
+    (
+        "NQD",
+        (
+            "NQDSetRect",
+            "NQDInsetRect",
+            "NQDEmptyRect",
+            "NQDAddPt",
+            "NQDEqualPt",
+            "NQDNewRgn",
+            "NQDSetRectRgn",
+            "NQDOffsetRgn",
+            "NQDSetEmptyRgn",
+            "NQDPtInRgn",
+            "NQDEmptyRgn",
+            "NQDDisposeRgn",
+            "NQDQDError",
+            "NQDGetPixBaseAddr",
+            "NQDGetPixRowBytes",
+            "NQDPixMap32Bit",
+            "NQDOffscreenVersion",
+            "NQDGetPenState",
+            "NQDSetPenState",
+            "NQDGetPen",
+            "NQDMoveTo",
+            "NQDMove",
+        ),
+    ),
     (
         "ATSSupport",
         (
@@ -4227,6 +4253,58 @@ def international_companion_operations(probe, call):
     call("NQDAddPt", 0x00050006, point)
     call("NQDEqualPt", probe.slot(point[1]), 0x0002000A)
     p.expect(1, "NQD adds signed vertical and horizontal point coordinates")
+
+    region = probe.far_raw(bytes(4))[1]
+    call("NQDNewRgn")
+    p.emit(0x3C9E0000 | ((region + 0x8000) >> 16), 0x90640000 | (region & 0xFFFF))
+    call("NQDSetRectRgn", probe.slot(region), -2, -3, 8, 9)
+    call("NQDPtInRgn", 0, probe.slot(region))
+    p.expect(1, "NQD tests a point inside a region created from a rectangle")
+    call("NQDOffsetRgn", probe.slot(region), 5, -1)
+    call("NQDPtInRgn", 0, probe.slot(region))
+    p.expect(0, "NQD moves the region away from the original point")
+    call("NQDPtInRgn", 0xFFFF0005, probe.slot(region))
+    p.expect(1, "NQD tests a point inside an offset region")
+    call("NQDSetEmptyRgn", probe.slot(region))
+    call("NQDEmptyRgn", probe.slot(region))
+    p.expect(1, "NQD resets the region to a canonical empty record")
+    call("NQDDisposeRgn", probe.slot(region))
+    call("NQDEmptyRgn", 0)
+    p.expect(1, "NQD treats a missing region as empty")
+    call("NQDQDError")
+    p.expect(0xFFFFFD3F, "NQD reports the missing region through QDError")
+
+    pixmap = bytearray(50)
+    struct.pack_into(">H", pixmap, 4, 0xC123)
+    struct.pack_into(">H", pixmap, 14, 4)
+    pixels = probe.far_raw(pixmap)
+    pixels_handle = probe.far_raw(bytes(4))
+    pixel_data = probe.far_raw(bytes(4))
+    probe.arguments([pixel_data, pixels], 0)
+    p.emit(0x90640000)
+    probe.arguments([pixels, pixels_handle], 0)
+    p.emit(0x90640000)
+    call("NQDGetPixBaseAddr", pixels_handle)
+    p.emit(0x7C651B78)
+    probe.arguments([0, pixel_data], 0)
+    p.emit(0x7CA32B78)
+    p.equal("NQD returns the PixMap base address")
+    call("NQDGetPixRowBytes", pixels_handle)
+    p.expect(0x4123, "NQD masks bit 15 from the PixMap row width")
+    call("NQDPixMap32Bit", pixels_handle)
+    p.expect(1, "NQD recognizes the extended PixMap version flag")
+    call("NQDOffscreenVersion")
+    p.expect(0x150, "NQD reports the System 9 offscreen graphics version")
+
+    saved_pen = probe.far_raw(bytes(18))
+    position = probe.far_raw(bytes(4))
+    call("NQDGetPenState", saved_pen)
+    call("NQDMoveTo", 4, -3)
+    call("NQDMove", -1, 5)
+    call("NQDGetPen", position)
+    probe.arguments([probe.slot(position[1])], 0)
+    p.expect(0x00020003, "NQD preserves the signed coordinates of absolute and relative pen moves")
+    call("NQDSetPenState", saved_pen)
 
     font_record = bytearray(0x20)
     struct.pack_into(">IHHH", font_record, 0xC, 0x12345678, 2048, 1, 9)
@@ -21139,7 +21217,7 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
     if not (original_only or math_only or text_only):
         nqd_source = (ROOT / "carbonlib/src/nqd_entries.h").read_text()
         nqd_imports = tuple(
-            ("NQD", name, 2) for name in re.findall(r"^NQD_(?:TOOLBOX|OFFSCREEN|NATIVE)\((\w+),", nqd_source, re.M)
+            ("NQD", name, 2) for name in re.findall(r"^NQD_(?:COMPANION_)?(?:TOOLBOX|OFFSCREEN|NATIVE)\((\w+),", nqd_source, re.M)
         )
         if len(nqd_imports) != 220:
             raise ValueError("Incomplete NQD Toolbox export table")

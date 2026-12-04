@@ -125,7 +125,8 @@ class CoverageTests(unittest.TestCase):
         source = (
             "NQD_TOOLBOX(NQDNewRgn, 0x0d8, 0x30, uint32_t, 0x1234)\n"
             "NQD_NATIVE(NQDSetPt, carbon_SetPt, 0x5678)\n"
-            "NQD_OFFSCREEN(NQDLockPixels, 0x3d8, 0x40001, uint8_t, 0x9abc)"
+            "NQD_OFFSCREEN(NQDLockPixels, 0x3d8, 0x40001, uint8_t, 0x9abc)\n"
+            "NQD_COMPANION_TOOLBOX(NQDEmptyRgn, 0x0e2, 0xd0, uint8_t, 0x1957c)"
         )
         native = coverage.native_entries(source)
         reference = {"exports": []}
@@ -135,16 +136,21 @@ class CoverageTests(unittest.TestCase):
                     {"name": "NQDNewRgn", "symbol_class": 2, "code_offset": 0x1234},
                     {"name": "NQDSetPt", "symbol_class": 2, "code_offset": 0x5678},
                     {"name": "NQDLockPixels", "symbol_class": 2, "code_offset": 0x9ABC},
+                    {"name": "NQDEmptyRgn", "symbol_class": 2, "code_offset": 0x1957C},
                 ]
             }
         }
         report = coverage.audit(reference, native, companions=companions)
         self.assertEqual(report["native_archive_exports"], 0)
-        self.assertEqual(report["libraries"]["NQD"]["native_archive_exports"], 3)
+        self.assertEqual(report["libraries"]["NQD"]["native_archive_exports"], 4)
         with self.assertRaisesRegex(ValueError, "Unparsed NQD Toolbox binding"):
             coverage.native_entries(source.replace("0x1234", "offset"))
         with self.assertRaisesRegex(ValueError, "Unparsed NQD native binding"):
             coverage.native_entries(source.replace("0x5678", "offset"))
+        with self.assertRaisesRegex(ValueError, "Unparsed NQD Toolbox binding"):
+            coverage.native_entries(source.replace("0x1957c", "offset"))
+        with self.assertRaisesRegex(ValueError, "Duplicate native binding"):
+            coverage.native_entries(source.replace("NQDEmptyRgn", "NQDNewRgn"))
 
     def test_extension_satisfies_import_without_counting_as_reference_coverage(self):
         source = '{"Optional", fn, 4, 0xffffffff, NULL, ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_EXTENSION},'

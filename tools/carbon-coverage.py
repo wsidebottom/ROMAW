@@ -43,10 +43,11 @@ def native_entries(source):
             "ROMLIB_CARBON_COMPANION_ONLY",
             "ROMLIB_CARBON_EXTENSION",
             "ROMLIB_CARBON_PRELOAD_REFERENCE",
+            "ROMLIB_CARBON_REQUIRE_REFERENCE",
             "ROMLIB_CARBON_REFERENCE_RETURN",
         }:
             raise ValueError(f"Unrecognized native binding flags: {name}")
-        if "ROMLIB_CARBON_PRELOAD_REFERENCE" in flags and not library:
+        if {"ROMLIB_CARBON_PRELOAD_REFERENCE", "ROMLIB_CARBON_REQUIRE_REFERENCE"}.intersection(flags) and not library:
             raise ValueError(f"Reference preload needs a source library: {name}")
         companion_only = "ROMLIB_CARBON_COMPANION_ONLY" in flags
         scope = (library, name)
@@ -123,14 +124,14 @@ def native_entries(source):
             "data_offset": int(slot, 16),
         }
     nqd_rows = re.findall(
-        r"\bNQD_(?:TOOLBOX|OFFSCREEN)\(\s*(NQD\w+)\s*,\s*0x[0-9a-f]+\s*,"
+        r"\bNQD_(?:COMPANION_)?(?:TOOLBOX|OFFSCREEN)\(\s*(NQD\w+)\s*,\s*0x[0-9a-f]+\s*,"
         r"\s*0x[0-9a-f]+\s*,\s*\w+\s*,\s*(0x[0-9a-f]+)\s*\)",
         invocations,
     )
-    if len(nqd_rows) != len(re.findall(r"\bNQD_(?:TOOLBOX|OFFSCREEN)\(", invocations)):
+    if len(nqd_rows) != len(re.findall(r"\bNQD_(?:COMPANION_)?(?:TOOLBOX|OFFSCREEN)\(", invocations)):
         raise ValueError("Unparsed NQD Toolbox binding")
-    nqd_native_rows = re.findall(r"\bNQD_NATIVE\(\s*(\w+)\s*,\s*\w+\s*,\s*(0x[0-9a-f]+)\s*\)", invocations)
-    if len(nqd_native_rows) != len(re.findall(r"\bNQD_NATIVE\(", invocations)):
+    nqd_native_rows = re.findall(r"\bNQD_(?:COMPANION_)?NATIVE\(\s*(\w+)\s*,\s*\w+\s*,\s*(0x[0-9a-f]+)\s*\)", invocations)
+    if len(nqd_native_rows) != len(re.findall(r"\bNQD_(?:COMPANION_)?NATIVE\(", invocations)):
         raise ValueError("Unparsed NQD native binding")
     for name, offset in nqd_rows + nqd_native_rows:
         scope = ("NQD", name)

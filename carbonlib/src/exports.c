@@ -492,7 +492,14 @@ static int carbon_GetCompressionName(ROMlib_carbon_ppc_frame* call)
 #define NQD_TOOLBOX(name, trap, info, result_type, offset) NQD_TRAP(name, trap, info, 0, result_type)
 #define NQD_OFFSCREEN(name, info, selector, result_type, offset) NQD_TRAP(name, 0x31d, info, selector, result_type)
 #define NQD_NATIVE(name, handler, offset)
+#define NQD_COMPANION_TOOLBOX(name, trap, info, result_type, offset) NQD_TOOLBOX(name, trap, info, result_type, offset)
+#define NQD_COMPANION_OFFSCREEN(name, info, selector, result_type, offset) NQD_OFFSCREEN(name, info, selector, result_type, offset)
+#define NQD_COMPANION_NATIVE(name, handler, offset)
 #include "nqd_entries.h"
+#undef NQD_COMPANION_BINDING
+#undef NQD_COMPANION_TOOLBOX
+#undef NQD_COMPANION_OFFSCREEN
+#undef NQD_COMPANION_NATIVE
 #undef NQD_OFFSCREEN
 #undef NQD_TOOLBOX
 #undef NQD_NATIVE
@@ -7558,7 +7565,15 @@ static const ROMlib_carbon_export exports[] = {
     {#name,  handler, ROMLIB_CARBON_PPC_FRAME, \
      offset, "NQD",   ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_PRELOAD_REFERENCE},
 #define NQD_OFFSCREEN(name, info, selector, result_type, offset) NQD_NATIVE(name, carbon_##name, offset)
+#define NQD_COMPANION_BINDING(name, offset) NQD_NATIVE(name, carbon_nqd_##name, offset)
+#define NQD_COMPANION_TOOLBOX(name, trap, info, result_type, offset) NQD_COMPANION_BINDING(name, offset)
+#define NQD_COMPANION_OFFSCREEN(name, info, selector, result_type, offset) NQD_COMPANION_BINDING(name, offset)
+#define NQD_COMPANION_NATIVE(name, handler, offset) NQD_COMPANION_BINDING(name, offset)
 #include "nqd_entries.h"
+#undef NQD_COMPANION_BINDING
+#undef NQD_COMPANION_TOOLBOX
+#undef NQD_COMPANION_OFFSCREEN
+#undef NQD_COMPANION_NATIVE
 #undef NQD_OFFSCREEN
 #undef NQD_TOOLBOX
 #undef NQD_NATIVE
@@ -14691,42 +14706,6 @@ static const ROMlib_carbon_export exports[] = {
      ROMLIB_CARBON_PPC_ONLY},
     {"cconj", carbon_math_complex_cconj, ROMLIB_CARBON_PPC_FRAME, 0x14fa4, "MathLib",
      ROMLIB_CARBON_PPC_ONLY},
-    {"NQDGetDeviceList", carbon_nqd_NQDGetDeviceList, ROMLIB_CARBON_PPC_FRAME, 0xe2f0, "NQD",
-     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
-    {"NQDGetGDevice", carbon_nqd_NQDGetGDevice, ROMLIB_CARBON_PPC_FRAME, 0xe300, "NQD",
-     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
-    {"NQDGetMainDevice", carbon_nqd_NQDGetMainDevice, ROMLIB_CARBON_PPC_FRAME, 0xe310, "NQD",
-     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
-    {"NQDGetNextDevice", carbon_nqd_NQDGetNextDevice, ROMLIB_CARBON_PPC_FRAME, 0xe3d0, "NQD",
-     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
-    {"NQDTestDeviceAttribute", carbon_nqd_NQDTestDeviceAttribute, ROMLIB_CARBON_PPC_FRAME, 0xed2c, "NQD",
-     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
-    {"NQDAddPt", carbon_nqd_NQDAddPt, ROMLIB_CARBON_PPC_FRAME, 0xed80, "NQD",
-     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
-    {"NQDSubPt", carbon_nqd_NQDSubPt, ROMLIB_CARBON_PPC_FRAME, 0x1192c, "NQD",
-     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
-    {"NQDSetPt", carbon_nqd_NQDSetPt, ROMLIB_CARBON_PPC_FRAME, 0x117d8, "NQD",
-     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
-    {"NQDEqualPt", carbon_nqd_NQDEqualPt, ROMLIB_CARBON_PPC_FRAME, 0xee4c, "NQD",
-     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
-    {"NQDEmptyRect", carbon_nqd_NQDEmptyRect, ROMLIB_CARBON_PPC_FRAME, 0x18af0, "NQD",
-     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
-    {"NQDEqualRect", carbon_nqd_NQDEqualRect, ROMLIB_CARBON_PPC_FRAME, 0x18b48, "NQD",
-     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
-    {"NQDInsetRect", carbon_nqd_NQDInsetRect, ROMLIB_CARBON_PPC_FRAME, 0x18ba8, "NQD",
-     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
-    {"NQDOffsetRect", carbon_nqd_NQDOffsetRect, ROMLIB_CARBON_PPC_FRAME, 0x18c64, "NQD",
-     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
-    {"NQDPt2Rect", carbon_nqd_NQDPt2Rect, ROMLIB_CARBON_PPC_FRAME, 0x18cbc, "NQD",
-     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
-    {"NQDPtInRect", carbon_nqd_NQDPtInRect, ROMLIB_CARBON_PPC_FRAME, 0x18d24, "NQD",
-     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
-    {"NQDSectRect", carbon_nqd_NQDSectRect, ROMLIB_CARBON_PPC_FRAME, 0x18ec4, "NQD",
-     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
-    {"NQDSetRect", carbon_nqd_NQDSetRect, ROMLIB_CARBON_PPC_FRAME, 0x18f48, "NQD",
-     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
-    {"NQDUnionRect", carbon_nqd_NQDUnionRect, ROMLIB_CARBON_PPC_FRAME, 0x18f78, "NQD",
-     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
     {"PLstrlen", ROMlib_carbon_pl_length, PTR1(2), 0xbdf, "StdCLib"},
     {"PLstrcmp", ROMlib_carbon_pl_compare, PTR2(2), 0xbf7, "StdCLib"},
     {"PLstrncmp", ROMlib_carbon_pl_compare_n, 2 | (UINT64_C(2) << 3) | (UINT64_C(5) << 6) | (UINT64_C(5) << 9), 0xc06,
