@@ -1102,9 +1102,22 @@ static int push_frame(Syn68kMappedCPU* cpu, const Syn68kIntegerStep* record, uin
 {
     unsigned length = format <= 1 ? 8 : format == 7 ? 60 : 12;
     EM_A7 -= length;
-    const uint32 values[] = {sr, record->exception_pc, format << 12 | record->vector * 4, record->fault_address};
-    const unsigned sizes[] = {2, 4, 2, 4}, offsets[] = {0, 2, 6, 8};
-    for (unsigned i = 0; i < (length == 8 || format == 7 ? 3U : 4U); ++i) {
+    unsigned format_word = format << 12 | record->vector * 4;
+    uint32 values[] = {sr, record->exception_pc, format_word, record->fault_address};
+    unsigned sizes[] = {2, 4, 2, 4}, offsets[] = {0, 2, 6, 8};
+    unsigned fields = length == 8 || format == 7 ? 3 : 4;
+    if (cpu->memory->aligned_transfers && !(EM_A7 & 3)) {
+        /* An aligned 68040 stack combines SR/PC-high and PC-low/format
+           into two longword transfers. The PC is not a separate bus operand. */
+        values[0] = (uint32)sr << 16 | record->exception_pc >> 16;
+        values[1] = record->exception_pc << 16 | format_word;
+        values[2] = record->fault_address;
+        sizes[0] = sizes[2] = 4;
+        offsets[1] = 4;
+        offsets[2] = 8;
+        --fields;
+    }
+    for (unsigned i = 0; i < fields; ++i) {
         uint32 value = values[i];
         Syn68kMMU040Access access = exception_access(cpu, EM_A7 + offsets[i], sizes[i], 1, &value);
         if (access.translation.fault != MMU040_OK || access.bus_error)

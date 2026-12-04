@@ -1,3 +1,17 @@
+/*+===================================================================
+  File:      mapped-halt-test.c
+
+  Summary:   Exercises mapped exception entry, stack transfers, and persistent double-fault and lockup halts.
+
+  Classes:   None.
+
+  Functions: main (test entry point).
+
+  Origin:    Syn68k regression suite.
+
+  Copyright and Legal notices: MIT license identifier below.
+===================================================================+*/
+
 /* SPDX-License-Identifier: MIT */
 /* Descriptor lockup and double-fault halts survive IRQs until embedding reset. */
 #define main cached_cpu_probe_unused
@@ -219,6 +233,95 @@ static Syn68kMappedCPU odd_stack_setup(unsigned mode, unsigned saved_sr, unsigne
     return cpu;
 }
 
+static void aligned_exception_stacks(unsigned mode)
+{
+    static const unsigned formats[] = {0, 2, 3, 7};
+    static const unsigned vectors[] = {32, 3, 49, 2};
+    const unsigned saved_sr = 0x2513;
+    for (unsigned f = 0; f < sizeof formats / sizeof *formats; ++f)
+        for (unsigned crossing = 0; crossing < 2; ++crossing) {
+            const unsigned format = formats[f], vector = vectors[f];
+            const unsigned length = format == 7 ? 60 : format ? 12 : 8;
+            const unsigned stack = crossing ? 0x9ffc : 0x9f80;
+            for (unsigned failed = 0; failed <= length; failed += 4) {
+                Syn68kMappedCPU cpu = odd_stack_setup(mode, saved_sr, stack + length);
+                put(vector * 4, 4, 0x8100);
+                put(0x8100, 2, 0x4e73);
+                const unsigned sr = COMPUTE_SR_FROM_CPU_STATE();
+                memset(ram + stack, 0xa5, length);
+                fail_at = failed == length ? ~0u : stack + failed;
+                Syn68kIntegerStep record = {
+                    .vector = vector, .format = format, .exception_pc = cpu.pc, .fault_address = 0x12345678};
+                if (format == 7) {
+                    record.access =
+                        (Syn68kMMU040Access){.request = cpu.pc, .logical = cpu.pc, .size = 2, .fc = 6, .bus_error = 1};
+                }
+
+                uint32_t words[15] = {sr << 16 | cpu.pc >> 16, (cpu.pc & 0xffff) << 16 | format << 12 | vector * 4,
+                                      record.fault_address};
+                if (format == 7) {
+                    words[2] = 0;
+                    words[3] = 0x01460000;
+                    words[5] = cpu.pc;
+                }
+
+                callbacks = 0;
+                Syn68kMappedDelivery delivery;
+                assert(syn68k_mapped_exception_enter(&cpu, &record, 0, &delivery));
+                assert(EM_A7 == stack);
+                if (failed == length) {
+                    assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == 0x8100 && !cpu.halted);
+                    assert(callbacks == length / 4 + 1);
+                    Syn68kMappedRun run;
+                    assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+                    assert(run.reason == SYN68K_MAPPED_BUDGET && run.completed == 1 && cpu.pc == 0x8000);
+                    assert(EM_A7 == stack + length && COMPUTE_SR_FROM_CPU_STATE() == sr);
+                }
+                else {
+                    const int double_fault = vector <= 3;
+                    assert(delivery.reason ==
+                           (double_fault ? SYN68K_DELIVERY_DOUBLE_FAULT : SYN68K_DELIVERY_ACCESS_FAULT));
+                    assert(cpu.halted == (double_fault ? SYN68K_HALT_DOUBLE_FAULT : SYN68K_HALT_NONE));
+                    assert(cpu.pc == 0x8000 && delivery.stacking && delivery.access.bus_error);
+                    assert(delivery.access.request == fail_at && delivery.access.logical == fail_at &&
+                           delivery.access.size == 4 && !delivery.access.completed && delivery.access.fc == 5);
+                    assert(callbacks == failed / 4 + 1);
+                }
+                for (unsigned offset = 0; offset < length; offset += 4)
+                    assert(get(stack + offset, 4) == (offset < failed ? words[offset / 4] : 0xa5a5a5a5));
+                ++cases;
+            }
+        }
+}
+
+static void aligned_master_interrupt(unsigned mode)
+{
+    const unsigned master = 0xa000, interrupt = 0xa100, vector = 27, resume = 0x12348000;
+    Syn68kMappedCPU cpu = odd_stack_setup(mode, 0x3000, master + 8);
+    cpu_state.isp = interrupt + 8;
+    cpu_state.interrupt_pending[3] = 1;
+    put(vector * 4, 4, 0x8100);
+    put(0x8100, 2, 0x4e73);
+    unsigned sr = COMPUTE_SR_FROM_CPU_STATE();
+
+    Syn68kIntegerStep record = {.vector = vector, .exception_pc = resume};
+    Syn68kMappedDelivery delivery;
+    callbacks = 0;
+    assert(syn68k_mapped_exception_enter(&cpu, &record, 3, &delivery));
+    assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == 0x8100 && EM_A7 == interrupt);
+    assert(cpu_state.msp == master && !cpu_state.interrupt_pending[3] && callbacks == 5);
+    assert(get(master, 4) == (sr << 16 | resume >> 16));
+    assert(get(interrupt, 4) == get(master, 4));
+    assert(get(master + 4, 4) == (resume << 16 | vector * 4));
+    assert(get(interrupt + 4, 4) == (resume << 16 | 0x1000 | vector * 4));
+
+    Syn68kMappedRun run;
+    assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+    assert(run.reason == SYN68K_MAPPED_BUDGET && run.completed == 1 && cpu.pc == resume);
+    assert(EM_A7 == master + 8 && cpu_state.isp == interrupt + 8 && COMPUTE_SR_FROM_CPU_STATE() == sr);
+    ++cases;
+}
+
 static void odd_exception_stacks(unsigned mode)
 {
     static const unsigned lengths[] = {2, 4, 2, 4};
@@ -277,9 +380,9 @@ static void odd_exception_stacks(unsigned mode)
                 }
 }
 
-static void odd_exception_stack_translation(unsigned mode)
+static void exception_stack_translation(unsigned mode, int aligned)
 {
-    const unsigned boundary = 0xa000, stack = boundary - 3;
+    const unsigned boundary = 0xa000, prefix = aligned ? 4 : 3, stack = boundary - prefix;
     for (unsigned page8k = 0; page8k < 2; ++page8k)
         for (unsigned protect = 0; protect < 2; ++protect)
             for (unsigned bank = 0; bank < 3; ++bank) {
@@ -294,13 +397,13 @@ static void odd_exception_stack_translation(unsigned mode)
                 unsigned size = 1u << shift;
                 unsigned lower_pte = 0x3000 + 4 * (stack >> shift);
                 unsigned upper_pte = 0x3000 + 4 * (boundary >> shift);
-                unsigned first_byte = 0xc000 + size - 3;
+                unsigned first_byte = 0xc000 + size - prefix;
                 put(0x1000, 4, 0x2002);
                 put(0x2000, 4, 0x3002);
                 put(lower_pte, 4, 0xc001);
                 put(upper_pte, 4, protect ? 0x10005 : 0);
-                memset(ram + first_byte, 0xa5, 3);
-                memset(ram + 0x10000, 0xa5, 9);
+                memset(ram + first_byte, 0xa5, prefix);
+                memset(ram + 0x10000, 0xa5, 12 - prefix);
                 fail_at = ~0u;
 
                 Syn68kIntegerStep record = {.vector = 2, .format = 2, .exception_pc = 0x12345678};
@@ -310,11 +413,13 @@ static void odd_exception_stack_translation(unsigned mode)
                 assert(delivery.reason == SYN68K_DELIVERY_DOUBLE_FAULT && delivery.stacking);
                 assert(delivery.access.translation.fault == (protect ? MMU040_WRITE_PROTECTED : MMU040_INVALID));
                 assert(delivery.access.fc == 5 && delivery.access.writing && !delivery.access.bus_error);
-                assert(delivery.access.request == boundary - 1 && delivery.access.logical == boundary &&
-                       delivery.access.size == 4 && delivery.access.completed == 1);
+                assert(delivery.access.request == boundary - !aligned && delivery.access.logical == boundary &&
+                       delivery.access.size == 4 && delivery.access.completed == !aligned);
                 assert(get(first_byte, 2) == saved_sr && ram[first_byte + 2] == 0x12);
+                if (aligned)
+                    assert(ram[first_byte + 3] == 0x34);
                 assert(get(lower_pte, 4) == 0xc019 && get(upper_pte, 4) == (protect ? 0x1000d : 0));
-                for (unsigned i = 0; i < 9; ++i)
+                for (unsigned i = 0; i < 12 - prefix; ++i)
                     assert(ram[0x10000 + i] == 0xa5);
                 ++cases;
             }
@@ -537,8 +642,11 @@ int main(int argc, char** argv)
         instruction_lockups(mode);
         delivery_lockups(mode);
         double_faults(mode);
+        aligned_exception_stacks(mode);
+        aligned_master_interrupt(mode);
         odd_exception_stacks(mode);
-        odd_exception_stack_translation(mode);
+        exception_stack_translation(mode, 0);
+        exception_stack_translation(mode, 1);
         odd_access_restart(mode);
         error_handler_prefetch(mode);
         ordinary_handler_prefetch(mode);

@@ -122,6 +122,9 @@ typedef struct {
    An odd RTE target with restored user trace stacks the address error with
    the supervisor bit set. Live SR and stack-bank selection still follow the
    restored status and normal exception entry.
+   With aligned transfers enabled, a longword-aligned stack writes the
+   frame header as two longwords. The failing transfer reports its own
+   aligned request and size, including the combined SR/PC and PC/format.
    Access failures retain completed writes and report the failing transfer;
    descriptor lockup latches the CPU halt and reports HALTED. A double fault
    retains DOUBLE_FAULT and latches the halt as well. For an odd handler PC
