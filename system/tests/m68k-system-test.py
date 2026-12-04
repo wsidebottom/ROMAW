@@ -90,6 +90,34 @@ def string_board():
     return data, 0x8014 + failure * 2
 
 
+def fpu_board():
+    data = firmware()
+    values = (
+        (0x8000, 0, 0),  # Negative zero.
+        (0x8000, 0x8000000000000001, 0x8000000000000001),
+        (0x7FFF, 0, 0),  # Infinity with the integer bit clear.
+        (0xFFFF, 0x40123456789ABCDE, 0x40123456789ABCDE),
+        (0x7FFF, 0x80123456789ABCDE, 0xC0123456789ABCDE),  # Masked signaling NaN.
+    )
+    words = [0x41F9, 0, 0xA040, 0x43F9, 0, 0xA000]  # Source A0 and result A1.
+    fail_branches = []
+    for index, (exponent, source, result) in enumerate(values):
+        struct.pack_into(">HHQ", data, 0xB040 + 12 * index, exponent, 0, source)
+        # Raw FMOVEM loads FP0, then FMOVE copies it to FP1 and stores FP1.
+        words.extend((0xF218, 0xD080, 0xF200, 0x0080, 0xF211, 0x6880))
+        for offset, bits in ((0, exponent << 16), (4, result >> 32), (8, result & 0xFFFFFFFF)):
+            words.extend((0x0CB9, bits >> 16, bits & 0xFFFF, 0, 0xA000 + offset))
+            fail_branches.append(len(words))
+            words.extend((0x6600, 0))
+    words.extend((0x4E72, 0x2700))
+    failure = len(words)
+    words.extend((0x4E72, 0x2700))
+    for branch in fail_branches:
+        words[branch + 1] = 2 * (failure - branch - 1)
+    struct.pack_into(f">{len(words)}H", data, 0x9014, *words)
+    return data, 0x8014 + 2 * failure
+
+
 def windows_path(path):
     return subprocess.check_output(["wslpath", "-w", str(path)], text=True).strip()
 
@@ -157,6 +185,16 @@ def main():
         assert compiled
         compiled, hits = compared(launch("toolbox-warm-aot", "-m68k-toolbox", board=strings, aot=True))
         assert not compiled and hits
+        fpu = work / "fpu-board.img"
+        data, stop = fpu_board()
+        fpu.write_bytes(data)
+        assert compared(launch("fpu-checked", "-notnative", board=fpu)) == (0, 0)
+        compiled, hits = compared(launch("fpu-jit", board=fpu))
+        assert compiled and not hits
+        compiled, _ = compared(launch("fpu-cold-aot", board=fpu, aot=True))
+        assert compiled
+        compiled, hits = compared(launch("fpu-warm-aot", board=fpu, aot=True))
+        assert not compiled and hits
         assert "step budget exhausted at $00008006" in launch("budget", "-m68k-steps", "1", expected=1)
         assert "positive step budget" in launch("invalid-budget", "-m68k-steps", "0", expected=1)
         repeated_trap = work / "repeated-trap.img"
@@ -176,7 +214,7 @@ def main():
         bad_reset.write_bytes(bad_data)
         assert "68040 reset failed at $00008001" in launch("reset-fault", board=bad_reset, expected=1)
     print(
-        "ROMAW mapped 68040 boot, paging, guest RTE and mapped Toolbox strings passed in checked, JIT and cold/warm AOT modes."
+        "ROMAW mapped 68040 boot, FPU special values, paging, guest RTE and Toolbox strings passed in checked, JIT and cold/warm AOT modes."
     )
 
 
