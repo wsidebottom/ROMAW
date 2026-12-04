@@ -805,7 +805,8 @@ static void guest_exception_handlers(void)
             Syn68kMappedDelivery delivery;
             cpu_state.interrupt_pending[3] = 1;
             assert(syn68k_mapped_exception_enter(&cpu, &record, 3, &delivery));
-            assert(delivery.reason == SYN68K_DELIVERY_ACCESS_FAULT && delivery.stacking == !vector_fault);
+            assert(delivery.reason == SYN68K_DELIVERY_DOUBLE_FAULT && delivery.stacking == !vector_fault);
+            assert(cpu.halted == SYN68K_HALT_DOUBLE_FAULT);
             assert(delivery.access.translation.fault != MMU040_OK && !delivery.access.bus_error &&
                    delivery.access.fc == 5 && cpu_state.interrupt_pending[3]);
             assert(cpu.pc == 0x10000 && writes == vector_fault * 3);
