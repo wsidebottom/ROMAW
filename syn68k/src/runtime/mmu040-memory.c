@@ -376,6 +376,15 @@ static Syn68kMMU040Access transfer(Syn68kMMU040Memory* memory, uint32_t logical,
 Syn68kMMU040Access syn68k_mmu040_read(Syn68kMMU040Memory* memory, uint32_t logical, unsigned fc, unsigned size, int rmw,
                                       uint32_t* value)
 {
+    /* Byte immediates use the same instruction word and deferred error as a
+       decoder fetch. The raw operand API remains byte-sized without a pipe. */
+    if (size == 1 && (fc == 2 || fc == 6) && !rmw && memory && memory->instruction_word && value) {
+        uint32_t word = 0;
+        Syn68kMMU040Access access = syn68k_mmu040_read(memory, logical & ~1u, fc, 2, 0, &word);
+        if (!access.bus_error && access.translation.fault == MMU040_OK)
+            *value = (word >> (logical & 1 ? 0 : 8)) & 0xff;
+        return access;
+    }
 #if !defined(SYN68K_NATIVE040_TEMPLATE)
     if (memory && memory->native && memory->native->read)
         return memory->native->read(memory, logical, fc, size, rmw, value);
@@ -579,7 +588,7 @@ int syn68k_mmu040_operand_status(const Syn68kMMU040Access* access, uint16_t* ssw
         (access->fc != 1 && access->fc != 2 && access->fc != 5 && access->fc != 6) ||
         (access->writing && access->fc != 1 && access->fc != 5) ||
         (access->rmw && ((access->fc != 1 && access->fc != 5) ||
-                        (access->completed && (!access->writing || !access->cache.cycle.locked)))))
+                         (access->completed && (!access->writing || !access->cache.cycle.locked)))))
         return 0;
     *ssw = access->fc |
            (access->size == 1   ? 0x20

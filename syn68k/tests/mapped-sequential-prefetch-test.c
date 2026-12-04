@@ -110,6 +110,73 @@ static void partial_prefetch_restart(unsigned mode)
     assert(run.completed == 1 && cpu.pc == 0x8014 && EM_D0 == 1 && EM_D1 == 2);
 }
 
+static int byte_immediate_fault;
+static unsigned byte_immediate_cycles;
+
+static int byte_immediate_bus(void* opaque, uint32_t address, unsigned char* bytes, unsigned size, uint32_t attributes,
+                              unsigned fc)
+{
+    if (fc == 6 && address == 0x8014 && size == 4 && !byte_immediate_fault)
+        put(0x8012, 2, 0xa503); /* Replace the backing value after the pipe fetched it. */
+    if (fc == 6 && address >= 0x8012 && address < 0x8014) {
+        ++byte_immediate_cycles;
+        if (byte_immediate_fault && address == 0x8012 && size == 2)
+            return 0;
+    }
+    return physical_read(opaque, address, bytes, size, attributes, fc);
+}
+
+static void byte_immediate(unsigned mode, int fault)
+{
+    Syn68kMappedCPU cpu = setup(mode);
+    cpu.pc = fault ? 0x800e : 0x8000;
+    cpu_state.cacr = 0;
+    memory.cache = NULL;
+    memory.read = byte_immediate_bus;
+    if (mode == 2)
+        native.ram = (Syn68kNative040RAM){0};
+    byte_immediate_fault = fault;
+    byte_immediate_cycles = 0;
+
+    put(8, 4, 0x9000);
+    put(32 * 4, 4, 0x800e);
+    put(0x8000, 2, 0x4e40); /* TRAP #0 */
+    put(0x800e, 2, 0xf23c);
+    put(0x8010, 2, 0x5800); /* FMOVE.B #-2,FP0 */
+    put(0x8012, 2, 0xa5fe);
+    put(0x9000, 2, 0x4e73); /* RTE */
+
+    Syn68kMappedRun run;
+    Syn68kMappedDelivery delivery;
+    if (!fault) {
+        assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+        assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.step.vector == 32);
+        assert(syn68k_mapped_exception_enter(&cpu, &run.step, 0, &delivery));
+        assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == 0x800e);
+    }
+    assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+    if (fault) {
+        assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.completed == 0 && run.step.vector == 2);
+        assert(run.step.exception_pc == 0x800e && run.step.fault_address == 0x8012 && run.step.access.size == 2);
+        assert(byte_immediate_cycles == 1 && cpu_state.fpu.regs[0].exponent == 0);
+        assert(syn68k_mapped_exception_enter(&cpu, &run.step, 0, &delivery));
+        assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == 0x9000);
+        assert(EM_A7 == 0xa000 - 60 && get(EM_A7 + 2, 4) == 0x800e && get(EM_A7 + 20, 4) == 0x8012);
+        byte_immediate_fault = 0;
+        assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+        assert(run.completed == 1 && cpu.pc == 0x800e && EM_A7 == 0xa000);
+        assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+        assert(byte_immediate_cycles == 2);
+    }
+    else {
+        assert(byte_immediate_cycles == 0);
+        assert(get(0x8012, 2) == 0xa503);
+    }
+    assert(run.completed == 1 && cpu.pc == 0x8014);
+    assert(cpu_state.fpu.regs[0].exponent == 0xc000);
+    assert(cpu_state.fpu.regs[0].significand == UINT64_C(0x8000000000000000));
+}
+
 int main(int argc, char** argv)
 {
     assert(argc <= 2);
@@ -158,6 +225,9 @@ int main(int argc, char** argv)
         retained_opcode(mode);
     for (unsigned mode = 0; mode < 3; ++mode)
         partial_prefetch_restart(mode);
-    printf("10 guest FPU, retained opcode, split branch and partial prefetch cases passed; emitted=%llu hits=%llu\n",
+    for (unsigned mode = 0; mode < 3; ++mode)
+        for (int fault = 0; fault < 2; ++fault)
+            byte_immediate(mode, fault);
+    printf("16 guest FPU, retained opcode, split branch and partial prefetch cases passed; emitted=%llu hits=%llu\n",
            (unsigned long long)syn68k_native_compile_count(), (unsigned long long)syn68k_aot_hit_count());
 }

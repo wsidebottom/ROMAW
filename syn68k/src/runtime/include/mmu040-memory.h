@@ -65,6 +65,7 @@ typedef struct {
     unsigned aligned_transfers;
     const Syn68kMMU040Cache* cache;
     const Syn68kMMU040Prefetch* prefetch;
+    /* An attached instruction pipe requests word fetches for byte immediates, even when empty. */
     const Syn68kMMU040Access* instruction_word;
     unsigned instruction_word_count;
 } Syn68kMMU040Memory;
