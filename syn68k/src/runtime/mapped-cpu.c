@@ -435,13 +435,19 @@ static int instruction_traced(uint16 entry_sr, unsigned flow)
     return (entry_sr & 0x8000) || ((entry_sr & 0x4000) && flow);
 }
 
+/* UM 8.2.6: writing SR flushes the instruction pipe even if its control bits are unchanged. */
+static int writes_full_status_register(unsigned opcode)
+{
+    return (opcode & 0xffc0) == 0x46c0 || opcode == 0x007c || opcode == 0x027c || opcode == 0x0a7c;
+}
+
 static int serializing_trace_opcode(unsigned opcode)
 {
     return (opcode & 0xff00) == 0xf400 || (opcode & 0xfff0) == 0xf500 || opcode == 0xf510 || opcode == 0xf518 ||
            (opcode & 0xffd8) == 0xf548 || (opcode & 0xfffe) == 0x4e7a ||
            ((opcode & 0xff00) == 0x0e00 && (opcode & 0xc0) != 0xc0) || opcode == 0x4e71 || opcode == 0x4e72 ||
-           (opcode & 0xfff0) == 0x4e60 || (opcode & 0xffc0) == 0x46c0 || opcode == 0x007c || opcode == 0x027c ||
-           opcode == 0x0a7c || ((opcode & 0xf9c0) == 0x08c0 && (opcode & 0x0600));
+           (opcode & 0xfff0) == 0x4e60 || writes_full_status_register(opcode) ||
+           ((opcode & 0xf9c0) == 0x08c0 && (opcode & 0x0600));
 }
 
 static int unconditional_flow_opcode(unsigned opcode)
@@ -1063,7 +1069,7 @@ int syn68k_mapped_cpu_run(Syn68kMappedCPU* cpu, unsigned budget, Syn68kMappedRun
             }
         }
         else if (!result->step.stopped && !result->step.flow_changed && !unconditional_flow_opcode(opcode) &&
-                 before.sr == cpu_state.sr && !result->step.movem_state) {
+                 !writes_full_status_register(opcode) && before.sr == cpu_state.sr && !result->step.movem_state) {
             uint32_t next = result->step.next;
             unsigned index = prefetch_index(cpu, queued_words, next);
             if (index < queued_words)
