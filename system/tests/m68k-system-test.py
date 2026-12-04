@@ -221,6 +221,25 @@ def main():
         assert "step budget exhausted at $00008000" in launch(
             "exception-budget", "-m68k-steps", "4", board=repeated_trap, expected=1
         )
+        for fault in ("stack", "vector"):
+            board = work / f"exception-{fault}-fault.img"
+            data = firmware()
+            outside_ram = len(data) + 0x100
+            address_words = (outside_ram >> 16, outside_ram & 0xFFFF)
+            if fault == "stack":
+                words = (0x2E7C, *address_words, 0x4E40)  # MOVEA.L #address,A7; TRAP #0
+            else:
+                words = (0x203C, *address_words, 0x4E7B, 0x0801, 0x4E40)  # MOVE.L; MOVEC D0,VBR; TRAP #0
+            struct.pack_into(f">{len(words)}H", data, 0x8000, *words)
+            board.write_bytes(data)
+            resume = 0x8000 + 2 * len(words)
+            # SYN68K_DELIVERY_DOUBLE_FAULT is status 2.
+            diagnostic = f"68040 exception vector 32 could not be delivered at ${resume:08x} (status 2)."
+            assert diagnostic in launch(f"{fault}-fault-checked", "-notnative", board=board, expected=1)
+            assert diagnostic in launch(f"{fault}-fault-jit", board=board, expected=1)
+            assert diagnostic in launch(f"{fault}-fault-cold-aot", board=board, expected=1, aot=True)
+            assert diagnostic in launch(f"{fault}-fault-warm-aot", board=board, expected=1, aot=True)
+
         too_short = work / "short.img"
         too_short.write_bytes(b"\0" * 7)
         assert "Unable to load 68040 RAM image" in launch("short-image", board=too_short, expected=1)
