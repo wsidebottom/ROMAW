@@ -7425,7 +7425,7 @@ static void fpu_frame_writeback_guards(void)
 
 static void fpu_post_writeback_record_guards(void)
 {
-    for (unsigned invalid = 0; invalid < 16; ++invalid) {
+    for (unsigned invalid = 0; invalid < 18; ++invalid) {
         fixture(0, 1);
         syn68k_fpu_reset();
         cpu_state.fpu.pending_vector = 49;
@@ -7444,7 +7444,7 @@ static void fpu_post_writeback_record_guards(void)
                                                .size = 4,
                                                .writing = 1,
                                                .fc = 5}};
-        if (invalid >= 8) {
+        if (invalid >= 8 && invalid < 16) {
             record.fpu_vector = 0;
             record.store_tail_valid = 1;
             record.store_tail_fc = 5;
@@ -7498,6 +7498,12 @@ static void fpu_post_writeback_record_guards(void)
             break;
         case 15:
             record.store_tail_fc = 7;
+            break;
+        case 16:
+            cpu_state.fpu.pending_vector = 54;
+            break;
+        case 17:
+            cpu_state.fpu.frame_size = 0;
             break;
         }
         CPUState before = cpu_state;

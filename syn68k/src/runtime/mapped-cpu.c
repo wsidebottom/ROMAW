@@ -1411,7 +1411,9 @@ int syn68k_mapped_exception_enter(Syn68kMappedCPU* cpu, const Syn68kIntegerStep*
         result->reason = SYN68K_DELIVERY_UNSUPPORTED;
         return 1;
     }
-    if ((record->cache_restart && !cache_push_restart(record)) ||
+    /* RTE obtains CP's exception vector from the live FPU frame. */
+    if ((record->fpu_vector && (!cpu_state.fpu.frame_size || record->fpu_vector != cpu_state.fpu.pending_vector)) ||
+        (record->cache_restart && !cache_push_restart(record)) ||
         (record->move16.state && !move16_write_fault(record, 0) && !move16_read_fault(record, 0) &&
          !move16_push_fault(record, 0)) ||
         (record->movem_state && !movem_fault(record)) ||
