@@ -50,22 +50,6 @@ static int restore_supported_operand(floatx80 operand, int exponent)
     return operand.low >> 63;
 }
 
-static FPUdivision restore_compare(floatx80 target, floatx80 source, int te, int se)
-{
-    FPUdivision result = {0};
-    int both_zero = !((target.high | source.high) & 0x7fff) && !(target.low | source.low);
-    int equal = te == se && target.high == source.high && (target.low == source.low || te == 0x7fff);
-    if (!both_zero && !equal) {
-        int less = te < se || (te == se && target.low < source.low);
-        if ((target.high ^ source.high) & 0x8000)
-            less = !!(target.high & 0x8000);
-        else if (target.high & 0x8000)
-            less = !less;
-        result.result = (floatx80){less ? 0xbfff : 0x3fff, UINT64_C(0x8000000000000000)};
-    }
-    return result;
-}
-
 static int restore_arithmetic(const uint8* frame, unsigned size, unsigned operation, FPUdivision* result,
                               unsigned* status, unsigned* accrued)
 {
@@ -104,7 +88,7 @@ static int restore_arithmetic(const uint8* frame, unsigned size, unsigned operat
     if (base == 0x38 && (source_nan || target_nan))
         *result = (FPUdivision){.result = {0x7fff, UINT64_MAX}};
     else if (base == 0x38)
-        *result = restore_compare(target, source, te, se);
+        *result = (FPUdivision){.result = fpu_compare_ordered(target, source, te, se)};
     else if (base != 0x3a && (source_nan || target_nan)) {
         *result = (FPUdivision){.result = target_nan ? target : source};
         result->result.low |= UINT64_C(0x4000000000000000);
@@ -242,21 +226,8 @@ static void calculate(unsigned operation)
         if (operation == 0x38) {
             if (source_nan || target_nan)
                 result.result = (floatx80){0x7fff, UINT64_MAX};
-            else if ((target.high == source.high && (target.low == source.low || (target.high & 0x7fff) == 0x7fff)) ||
-                     (!(target.high & 0x7fff) && !(source.high & 0x7fff) && !target.low && !source.low))
-                result.result = (floatx80){0, 0};
-            else {
-                int less;
-                if ((target.high ^ source.high) & 0x8000)
-                    less = !!(target.high & 0x8000);
-                else {
-                    less = (target.high & 0x7fff) < (source.high & 0x7fff) ||
-                           ((target.high & 0x7fff) == (source.high & 0x7fff) && target.low < source.low);
-                    if (target.high & 0x8000)
-                        less = !less;
-                }
-                result.result = (floatx80){less ? 0xbfff : 0x3fff, UINT64_C(0x8000000000000000)};
-            }
+            else
+                result.result = fpu_compare_ordered(target, source, target.high & 0x7fff, source.high & 0x7fff);
         }
     }
     else {

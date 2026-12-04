@@ -74,6 +74,23 @@ static inline int operand_frame_exponent(floatx80 value, unsigned tag)
     return exponent;
 }
 
+/* FCMP compares non-NaN operands. For equal zeroes or infinities, its
+   condition-code table keeps the sign of the destination. */
+static inline floatx80 fpu_compare_ordered(floatx80 target, floatx80 source, int te, int se)
+{
+    int both_zero = !((target.high | source.high) & 0x7fff) && !(target.low | source.low);
+    int equal = te == se && target.high == source.high && (target.low == source.low || te == 0x7fff);
+    if (both_zero || equal)
+        return (floatx80){both_zero || te == 0x7fff ? target.high & 0x8000 : 0, 0};
+
+    int less = te < se || (te == se && target.low < source.low);
+    if ((target.high ^ source.high) & 0x8000)
+        less = !!(target.high & 0x8000);
+    else if (target.high & 0x8000)
+        less = !less;
+    return (floatx80){less ? 0xbfff : 0x3fff, UINT64_C(0x8000000000000000)};
+}
+
 static inline int fpu_restore_arithmetic(unsigned command)
 {
     unsigned operation = command & 127, simple = operation & ~4u;

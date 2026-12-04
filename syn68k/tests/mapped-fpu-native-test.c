@@ -252,6 +252,11 @@ static void special_comparisons(void)
                 special_source = values[a];
                 special_target = values[b];
                 compare_native(0, 0x00b8, mode, a != 7 && b != 7); // FCMP FP0,FP1.
+                if ((a <= 1 && b <= 1) || (a == b && (a == 3 || a == 4))) {
+                    /* The FCMP operation table sets N from the destination for equal zeroes or infinities. */
+                    unsigned expected = 0x04000000 | ((special_target.exponent & 0x8000) ? 0x08000000 : 0);
+                    assert((cpu_state.fpu.fpsr & 0xff000000) == expected);
+                }
                 compare_native(0, 0x003a, mode, a != 7);          // FTST FP0.
                 if (a == 7 || b == 7)
                     compare_native(0, 0x00b8, mode, 1);

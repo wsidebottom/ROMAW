@@ -718,23 +718,8 @@ static void arithmetic(FPUContext* context, unsigned extension)
             if (context->signaling)
                 float_exception_flags |= float_flag_invalid;
         }
-        else if ((target_exponent == source_exponent && target.high == source.high &&
-                  (target.low == source.low || target_exponent == 0x7fff)) ||
-                 (!(target.high & 0x7fff) && !(source.high & 0x7fff) && !target.low && !source.low))
-            result = int32_to_floatx80(0);
-        else {
-            int less;
-            if ((target.high ^ source.high) & 0x8000)
-                less = !!(target.high & 0x8000);
-            else {
-                int te = target_exponent;
-                int se = source_exponent;
-                less = te < se || (te == se && target.low < source.low);
-                if (target.high & 0x8000)
-                    less = !less;
-            }
-            result = int32_to_floatx80(less ? -1 : 1);
-        }
+        else
+            result = fpu_compare_ordered(target, source, target_exponent, source_exponent);
         break;
     case 0x3a:
         if (context->signaling)
