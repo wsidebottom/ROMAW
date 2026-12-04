@@ -668,17 +668,20 @@ static void reposted_numeric_guest_roundtrips(void)
         unsigned vector, command, fpcr, status, posted_size;
         uint32_t source_header, source_hi, source_lo, target_header;
         uint64_t rounded_significand;
+        unsigned writeback_exponent, writeback_exponent15;
     } faults[] = {
-        {50, 0x20, 0x0400, 0x0400, 52, 0x80000000, 0, 0, 0x40000000, 0},
-        {52, 0x04, 0x2000, 0x2000, 52, 0xbfff0000, 0x80000000, 0, 0x40000000, 0},
-        {54, 0x22, 0x4000, 0x4000, 52, 0x7fff0000, 0x80000000, 1, 0x40000000, 0},
-        {49, 0x20, 0x0200, 0x0200, 100, 0x40000000, 0xc0000000, 0, 0x40000000, UINT64_C(0xaaaaaaaaaaaaaaab)},
-        {49, 0x24, 0x0200, 0x0200, 100, 0x40000000, 0xc0000000, 0, 0x40000000, UINT64_C(0xaaaaab0000000000)},
-        {53, 0x20, 0x0040, 0x1000, 100, 0x3f800000, 0x80000000, 0, 0x40000000, 0},
-        {51, 0x20, 0x0040, 0x0800, 100, 0x40800000, 0x80000000, 0, 0x3fff0000, 0},
-        {51, 0x41, 0x0000, 0x0a00, 100, 0x3f000000, 0x80000000, 0, 0x3fff0000, 0},
-        {53, 0x40, 0x0000, 0x1000, 52, 0x40800000, 0x80000000, 0, 0x3fff0000, 0},
-        {51, 0x40, 0x0000, 0x0800, 52, 0x3f800000, 0x80000000, 0, 0x3fff0000, 0},
+        {50, 0x20, 0x0400, 0x0400, 52, 0x80000000, 0, 0, 0x40000000, 0, 0, 0},
+        {52, 0x04, 0x2000, 0x2000, 52, 0xbfff0000, 0x80000000, 0, 0x40000000, 0, 0, 0},
+        {54, 0x22, 0x4000, 0x4000, 52, 0x7fff0000, 0x80000000, 1, 0x40000000, 0, 0, 0},
+        {49, 0x20, 0x0200, 0x0200, 100, 0x40000000, 0xc0000000, 0, 0x40000000, UINT64_C(0xaaaaaaaaaaaaaaab), 0x3ffe, 0},
+        {49, 0x24, 0x0200, 0x0200, 100, 0x40000000, 0xc0000000, 0, 0x40000000, UINT64_C(0xaaaaab0000000000), 0x3ffe, 0},
+        {53, 0x20, 0x0040, 0x1000, 100, 0x3f800000, 0x80000000, 0, 0x40000000, 0, 0x407f, 0},
+        {51, 0x20, 0x0040, 0x0800, 100, 0x40800000, 0x80000000, 0, 0x3fff0000, 0, 0x3f7e, 0},
+        {51, 0x41, 0x0000, 0x0a00, 100, 0x3f000000, 0x80000000, 0, 0x3fff0000, 0, 0x3f7f, 0},
+        {53, 0x40, 0x0000, 0x1000, 52, 0x40800000, 0x80000000, 0, 0x3fff0000, 0, 0, 0},
+        {51, 0x40, 0x0000, 0x0800, 52, 0x3f800000, 0x80000000, 0, 0x3fff0000, 0, 0, 0},
+        {53, 0x20, 0x0000, 0x1000, 100, 0x00010000, 0x80000000, 0, 0x7ffe0000, 0, 0x3ffc, 1},
+        {51, 0x20, 0x0000, 0x0800, 100, 0x7ffe0000, 0x80000000, 0, 0x00010000, 0, 0x4002, 1},
     };
 
     const unsigned images[] = {3, 5, 6, 7};
@@ -738,6 +741,13 @@ static void reposted_numeric_guest_roundtrips(void)
                         assert(posted.frame[0] == 0x41 && posted.frame[1] == posted_size - 4);
                         assert(posted.frame[posted_size - 28] == (posted_size == 100 ? 2 : 4));
                         assert(posted.frame[posted_size - 35] == (0x80 | (vector == 52 ? 5u : faults[n].command)));
+                        if (posted_size == 100) {
+                            unsigned exponent = posted.frame[0x18] << 8 | posted.frame[0x19];
+                            assert(exponent == faults[n].writeback_exponent);
+                            assert((posted.frame[0x45] >> 4) == faults[n].writeback_exponent15);
+                        }
+                        if (vector == 49)
+                            assert((posted.frame[0x3c] & 3) == 2 && posted.frame[0x3d] == 0x80);
 
                         assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
                         assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.step.vector == vector &&

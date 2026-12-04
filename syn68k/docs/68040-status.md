@@ -731,19 +731,21 @@ These regressions do not establish full 68040 or paged Toolbox compatibility.
 
 ### Reposting numeric exceptions during FRESTORE
 
-Closed native replay can post a new short E1 frame for signaling NaN,
-operand error, or divide-by-zero. It commits any older E3 register
-writeback, preserves the faulting E1 destination, and records the
-captured operands, internal command, FPSR and FPIAR. Enabled inexact
-and newly generated range exceptions still use checked frame construction.
+Closed native replay constructs short E1 and busy E3 frames for newly
+computed arithmetic exceptions. It applies the same FPSR status,
+accrual and exception priority as checked execution. Overflow and
+underflow post even when their FPCR enables are clear. Enabled inexact
+commits the rounded destination before posting. The other vectors
+preserve that destination after any older E3 register writeback.
 
 The mapped round-trip fixture covers short and busy input frames, older
-E3 writebacks and the busy conversion marker. It verifies that the next
-floating instruction raises the pending vector with a format-0 stack
-frame. A guest FSAVE writes exactly 52 bytes, and RTE retries the deferred
-instruction after FSAVE clears the pending state. Coverage spans both
-page sizes, both FRESTORE address-update forms and checked and native
-CPU and memory combinations.
+E3 writebacks and the busy conversion marker. It compares native and
+checked FPU state, including the writeback exponent, guard, round and
+sticky bits. It verifies that the next floating instruction raises the
+pending vector with a format-0 stack frame. A guest FSAVE writes exactly
+52 or 100 bytes, and RTE retries the deferred instruction after FSAVE
+clears the pending state. Coverage spans both page sizes, both FRESTORE
+address-update forms and checked and native CPU and memory combinations.
 
 ## Partial cached-read diagnostics (2026-11-26)
 
