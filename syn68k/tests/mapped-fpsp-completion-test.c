@@ -137,6 +137,50 @@ static void completion_case(unsigned config, unsigned page, unsigned busy, unsig
     }
 }
 
+static void software_writeback_case(unsigned config, unsigned page, unsigned post, unsigned precision, unsigned valid)
+{
+    memory.native = NULL;
+    memory.cache = NULL;
+    fixture(page, 1);
+    const unsigned frame = 0x20040, base = physical(frame);
+    memset(ram + base, 0, 100);
+    put32(base, 0x41600000);
+    put32(base + 0x18, 0x3fff0000);
+    put32(base + 0x1c, 0xc0000000); /* Handler repaired WBTEMP to 1.5. */
+    put32(base + 0x28, 0x13572468);
+    put32(base + 0x34, (valid ? 0x01b2u : 0x01b1u) << 16);
+    put32(base + 0x40, 0x05a60000); /* FSCALE.X FP1,FP3 with a software-generated CMDREG3. */
+    ram[base + 0x48] = 3;           /* E3 and S */
+    ram[base + 0x49] = 0x80;        /* X */
+    cpu_state.fpu.fpcr = precision << 6;
+    cpu_state.fpu.fpsr = 0x08980088; /* The handler has acknowledged the arithmetic exception. */
+    cpu_state.fpu.fpiar = 0x12345678;
+    cpu_state.fpu.regs[3] = (Syn68kFP80){0x4001, UINT64_C(0x8000000000000000)};
+    Syn68kFPUState before = cpu_state.fpu;
+    EM_A0 = frame;
+    code_word(0x10000, post ? 0xf358 : 0xf350);
+    Syn68kMMU040Native native;
+    if (config & 2)
+        assert(syn68k_native040_memory(&memory, &native, (Syn68kNative040RAM){0}));
+    Syn68kMappedCPU cpu = {.pc = 0x10000, .memory = &memory, .native = config & 1};
+    Syn68kMappedRun run;
+    require_direct_restore = (config & 1) && valid;
+    assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+    require_direct_restore = 0;
+    if (valid) {
+        assert(run.reason == SYN68K_MAPPED_BUDGET && cpu.pc == 0x10002);
+        assert(EM_A0 == frame + 100 * post && !cpu_state.fpu.frame_size && !cpu_state.fpu.pending_vector);
+        before.regs[3] = (Syn68kFP80){0x3fff, UINT64_C(0xc000000000000000)};
+        assert(!memcmp(before.regs, cpu_state.fpu.regs, sizeof before.regs));
+        assert(cpu_state.fpu.fpsr == before.fpsr && cpu_state.fpu.fpcr == before.fpcr &&
+               cpu_state.fpu.fpiar == before.fpiar && !cpu_state.fpu.null_state);
+    }
+    else {
+        assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.step.vector == 14);
+        assert(cpu.pc == 0x10000 && EM_A0 == frame && !memcmp(&before, &cpu_state.fpu, sizeof before));
+    }
+}
+
 int main(int argc, char** argv)
 {
     assert(argc == 1 || argc == 3);
@@ -159,10 +203,18 @@ int main(int argc, char** argv)
                                                             command, flags, oldstate);
                                             ++count;
                                         }
+    for (unsigned config = 0; config < 4; ++config)
+        for (unsigned page = 0; page < 2; ++page)
+            for (unsigned post = 0; post < 2; ++post)
+                for (unsigned precision = 0; precision < 3; ++precision)
+                    for (unsigned valid = 0; valid < 2; ++valid) {
+                        software_writeback_case(config, page, post, precision, valid);
+                        ++count;
+                    }
     uint64_t emitted = syn68k_native_compile_count() - compiled, loaded = syn68k_aot_hit_count() - hits;
     if (argc == 3)
         assert(atoi(argv[2]) ? !emitted && loaded : emitted);
-    printf("%u FPSP-completed E1/mask/flags/idle/next-instruction/save cases passed; emitted=%llu hits=%llu\n",
-           count, (unsigned long long)emitted, (unsigned long long)loaded);
+    printf("%u FPSP-completed E1/mask/flags/idle/next-instruction/save cases passed; emitted=%llu hits=%llu\n", count,
+           (unsigned long long)emitted, (unsigned long long)loaded);
     return 0;
 }

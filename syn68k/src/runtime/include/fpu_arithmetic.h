@@ -102,6 +102,11 @@ static inline int fpu_restore_arithmetic(unsigned command)
             simple == 0x63 || simple == 0x68);
 }
 
+static inline unsigned fpu_encode_writeback_command(unsigned command)
+{
+    return (command & 0x03c3) | ((command & 0x0038) >> 1) | ((command & 4) << 3);
+}
+
 static inline unsigned fpu_writeback_operation(unsigned command)
 {
     return (command & 0x43) | ((command & 0x20) >> 3) | ((command & 0x1c) << 1);
@@ -113,6 +118,18 @@ static inline int fpu_writeback_supported(unsigned operation)
     return operation == 5 || operation == 0x20 || operation == 0x22 || operation == 0x23 || operation == 0x24 ||
            operation == 0x27 || operation == 0x28 || simple == 0x41 || simple == 0x60 || simple == 0x62 ||
            simple == 0x63 || simple == 0x68;
+}
+
+static inline int fpu_restore_writeback_operation(unsigned command, unsigned command3, int software_completed)
+{
+    unsigned operation = fpu_writeback_operation(command3);
+    if (fpu_writeback_supported(operation))
+        return operation;
+    /* FPSP gen_except constructs CMDREG3 from CMDREG1 and supplies WBTEMP.
+       A matching software command uses the entry FPCR for writeback. */
+    if (software_completed && command3 == fpu_encode_writeback_command(command))
+        return 0;
+    return -1;
 }
 
 static inline floatx80 fpu_frame_writeback(const uint8* frame, unsigned operation, unsigned entry_precision)

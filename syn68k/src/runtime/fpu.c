@@ -414,7 +414,7 @@ static void writeback_frame(FPUContext* context, unsigned command, floatx80 sour
     cpu_state.fpu.frame_size = 100;
     frame_value(0, 4, 0x41600000);
     frame_value(0x28, 4, context->start);
-    unsigned command3 = (command & 0x03c3) | ((command & 0x0038) >> 1) | ((command & 4) << 3);
+    unsigned command3 = fpu_encode_writeback_command(command);
     frame_value(0x34, 2, command3);
     frame_value(0x3c, 1, (context->source_tag ? context->source_tag : operand_tag(source)) | division.grs);
     frame_value(0x3d, 1, division.sticky << 7);
@@ -949,12 +949,12 @@ static void state_frame(FPUContext* context)
                  (size == 100 && stages == 2 && (pending == 0 || pending == 49 || pending == 51 || pending == 53))))
                 recognized = 1;
             int writeback = size == 100 && (stages & 2);
-            unsigned command3 = 0, writeback_operation = 0;
+            unsigned command3 = 0;
+            int writeback_operation = -1;
             if (writeback) {
                 command3 = restored[0x34] * 256 + restored[0x35];
-                writeback_operation = fpu_writeback_operation(command3);
-                recognized = fpu_writeback_supported(writeback_operation) &&
-                             (!(stages & 4) || recognized || valid_arithmetic || move_out);
+                writeback_operation = fpu_restore_writeback_operation(command, command3, software_completed);
+                recognized = writeback_operation >= 0 && (!(stages & 4) || recognized || valid_arithmetic || move_out);
                 /* The writeback pipeline is older than the conversion
                  pipeline; E3 wins even over an E1 signaling NaN. */
                 pending = fpu_exception_vector(cpu_state.fpu.fpsr & (cpu_state.fpu.fpcr | FP_OVFL | FP_UNFL) &
