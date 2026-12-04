@@ -369,11 +369,23 @@ static void writeback_frame(FPUContext* context, unsigned command, floatx80 sour
 static void destination_exception_frame(FPUContext* context)
 {
     FPUdivision empty = {0};
-    writeback_frame(context, context->store_command, context->store_source, context->store_intermediate, empty);
+    floatx80 source = context->store_source;
+    floatx80 intermediate = context->store_intermediate, rounded = context->store_rounded;
+    if (context->deferred_vector == 52) {
+        unsigned format = (context->store_command >> 10) & 7;
+        if (format == 0 || format == 4 || format == 6) {
+            unsigned width = format_size(format) * 8;
+            /* FPSP x_operr recognizes the 68040's spurious minimum-integer
+               OPERR from the sign-extended integer in FPTEMP. */
+            if (source.high == (0xbffe + width) && source.low == UINT64_C(0x8000000000000000))
+                intermediate = rounded = (floatx80){0xc000, UINT64_MAX << (width - 1)};
+        }
+    }
+    writeback_frame(context, context->store_command, source, intermediate, empty);
     frame_value(0x48, 1, 4);
     frame_value(0x49, 1, 0x10);
     if (context->deferred_vector == 52)
-        frame_extended(0x18, context->store_rounded);
+        frame_extended(0x18, rounded);
     cpu_state.fpu.pending_vector = context->deferred_vector;
 }
 
