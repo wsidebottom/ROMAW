@@ -943,6 +943,10 @@ static int carbon_ats_support___pool_preassign(ROMlib_carbon_ppc_frame* call)
            cfp_write(pool + 0x10, 0) && cfp_write(pool + 0x14, 0);
 }
 
+static int ats_support_pool_allocate(const ROMlib_carbon_reference* reference, uint32 pool, uint32 bytes,
+                                     uint32* result);
+static int ats_support_pool_release(const ROMlib_carbon_reference* reference, uint32 pool, uint32 pointer);
+
 static int carbon_ats_support___pool_preallocate(ROMlib_carbon_ppc_frame* call)
 {
     ROMlib_carbon_reference reference;
@@ -954,10 +958,8 @@ static int carbon_ats_support___pool_preallocate(ROMlib_carbon_ppc_frame* call)
     uint32 saved, block = 0;
     if (!cfp_get(pool + 0x14, &saved) || !cfp_write(pool + 0x14, 0))
         return 0;
-    const uint32 allocate[] = {pool, call->words[1]};
-    const bool allocated = cfp_private(&reference, 0x3e94, allocate, NELEM(allocate), &block);
-    const uint32 release[] = {pool, block};
-    const bool freed = !allocated || cfp_private(&reference, 0x4158, release, NELEM(release), NULL);
+    const bool allocated = ats_support_pool_allocate(&reference, pool, call->words[1], &block);
+    const bool freed = !allocated || ats_support_pool_release(&reference, pool, block);
     if (!cfp_write(pool + 0x14, saved) || !cfp_write(pool + 0x1c, 1) || !allocated || !freed)
         return 0;
     call->words[0] = block != 0;
@@ -972,9 +974,8 @@ static int carbon_ats_support___pool_alloc_clear(ROMlib_carbon_ppc_frame* call)
         return disposition == 2;
 
     const uint32 size = (call->words[1] + 7) & ~7U;
-    const uint32 arguments[] = {call->words[0], size};
     uint32 block;
-    if (!cfp_private(&reference, 0x3e94, arguments, NELEM(arguments), &block) ||
+    if (!ats_support_pool_allocate(&reference, call->words[0], size, &block) ||
         (block && size && !cfp_clear(block, size)))
         return 0;
     call->words[0] = block;
@@ -1050,6 +1051,258 @@ static int carbon_ats_support_ATSNewGlobalCacheAllocator(ROMlib_carbon_ppc_frame
             return 0;
     }
     call->words[0] = record;
+    return 1;
+}
+
+static int carbon_ats_support_ATSWalkFilesInDirectory(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_support_allocator_reference("ATSWalkFilesInDirectory", 0x110, false, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 directory = call->words[1], types = call->words[2], count = call->words[3];
+    const uint32 callback = call->words[4], context = call->words[5];
+    if (!types || !count || !callback)
+        return 1;
+    if (count > UINT32_MAX / 4 || !ROMlib_carbon_guest_memory(types, count * 4, 0))
+        return 0;
+
+    _Alignas(128) CInfoPBRec info = {0};
+    _Alignas(256) Byte name[256] = {0};
+    _Alignas(128) FSSpec spec = {0};
+    const uint32 block = US_TO_SYN68K(&info), filename = US_TO_SYN68K(name);
+    const uint32 sync = ats_support_extension_profile(&reference) ? 0x4920 : 0x4834;
+    if (!cfp_write(block + 0x12, filename))
+        return 0;
+    for (uint32 index = 1; index <= INT16_MAX; ++index) {
+        uint32 status, type;
+        uint16 io_result;
+        if (!toolbox_utils_write_half(block + 0x16, (uint16)call->words[0]) ||
+            !toolbox_utils_write_half(block + 0x1c, (uint16)index) || !cfp_write(block + 0x30, directory) ||
+            !cfp_import(&reference, sync, "InterfaceLib", "PBGetCatInfoSync", &block, 1, &status) ||
+            !toolbox_utils_read_half(block + 0x10, &io_result))
+            return 0;
+        if (status || io_result) {
+            call->words[0] = status ? status : (uint32)(int32)(int16)io_result;
+            return 1;
+        }
+        if (!cfp_get(block + 0x20, &type))
+            return 0;
+        bool matches = false;
+        for (uint32 format = 0; format < count && !matches; ++format) {
+            uint32 accepted;
+            if (!cfp_get(types + 4 * format, &accepted))
+                return 0;
+            matches = type == accepted;
+        }
+        if (!matches || name[0] >= sizeof(spec.name))
+            continue;
+
+        uint16 volume;
+        uint32 parent;
+        if (!toolbox_utils_read_half(block + 0x16, &volume) || !cfp_get(block + 0x64, &parent))
+            return 0;
+        spec.vRefNum = CW(volume);
+        spec.parID = CL(parent);
+        memcpy(spec.name, name, (uint32)name[0] + 1);
+        const uint32 visit[] = {US_TO_SYN68K(&spec), context};
+        if (!cfp_callback(callback, visit, NELEM(visit), &status))
+            return 0;
+        if (!status) {
+            call->words[0] = 0;
+            return 1;
+        }
+    }
+    return 1;
+}
+
+static int ats_support_pool_add_block(const ROMlib_carbon_reference* reference, uint32 pool, uint32 procedure,
+                                      uint32 size, uint32* block)
+{
+    if (size > UINT32_MAX - 0x10) {
+        *block = 0;
+        return 1;
+    }
+    const uint32 total = size + 0x10;
+    const uint32 allocate[] = {total, pool};
+    uint32 buffer;
+    if (!cfp_callback(procedure, allocate, NELEM(allocate), &buffer))
+        return 0;
+    const uint32 assign[] = {buffer, total, pool};
+    return cfp_private(reference, 0x3d54, assign, NELEM(assign), block);
+}
+
+static int ats_support_pool_take_free(uint32 pool, uint32 size, uint32* chosen)
+{
+    uint32 head;
+    if (!cfp_get(pool, &head) || !head)
+        return 0;
+    uint32 next = head;
+    *chosen = 0;
+    do {
+        uint32 header, following;
+        if (!cfp_get(next, &header) || !cfp_get(next + 8, &following) || !following)
+            return 0;
+        if ((header & ~3u) >= size) {
+            uint32 previous;
+            if (!cfp_get(next + 4, &previous) || !previous || !cfp_write(pool, following) ||
+                !cfp_write(following + 4, previous) || !cfp_write(previous + 8, following))
+                return 0;
+            *chosen = next;
+            return 1;
+        }
+        next = following;
+    } while (next != head);
+    return 1;
+}
+
+static int ats_support_pool_allocate(const ROMlib_carbon_reference* reference, uint32 pool, uint32 bytes,
+                                     uint32* result)
+{
+    *result = 0;
+    if (!bytes || bytes > UINT32_MAX - 11)
+        return 1;
+    uint32 slab_size, allocate, preallocation;
+    if (!cfp_get(pool + 0x18, &slab_size) || !cfp_get(pool + 0x10, &allocate) || !cfp_get(pool + 0x1c, &preallocation))
+        return 0;
+
+    uint32 block = 0, size = (bytes + 11) & ~7u, header;
+    if (size >= slab_size && allocate && !preallocation) {
+        if (!ats_support_pool_add_block(reference, pool, allocate, size, &block))
+            return 0;
+        if (!block)
+            return 1;
+        if (!cfp_get(block, &header))
+            return 0;
+        size = header & ~3u;
+    }
+    else {
+        size = MAX(size, 0x10);
+        if (!ats_support_pool_take_free(pool, size, &block) ||
+            (!block && allocate &&
+             !ats_support_pool_add_block(reference, pool, allocate, MAX(size, slab_size), &block)))
+            return 0;
+        if (!block)
+            return 1;
+        const uint32 split[] = {pool, block, size};
+        if (!cfp_private(reference, 0x3dac, split, NELEM(split), &size) || !cfp_get(block, &header))
+            return 0;
+    }
+    uint32 next_header;
+    if (size > UINT32_MAX - block || !cfp_get(block + size, &next_header) || !cfp_write(block, header | 1) ||
+        !cfp_write(block + size, next_header | 2))
+        return 0;
+    *result = block + 4;
+    return 1;
+}
+
+static int ats_support_pool_release(const ROMlib_carbon_reference* reference, uint32 pool, uint32 pointer)
+{
+    if (!pointer)
+        return 1;
+    const uint32 block = pointer - 4;
+    uint32 header, following;
+    if (pointer < 4 || !cfp_get(block, &header))
+        return 0;
+    const uint32 size = header & ~3u;
+    if (size < 0x10 || size > UINT32_MAX - block || !cfp_get(block + size, &following))
+        return 0;
+    if (!cfp_write(block, header & ~1u) || !cfp_write(block + size, following & ~2u) ||
+        !cfp_write(block + size - 4, size))
+        return 0;
+
+    const uint32 merge[] = {pool, block};
+    uint32 merged, release;
+    if (!cfp_private(reference, 0x407c, merge, NELEM(merge), &merged) || !merged || !cfp_get(pool + 0x14, &release))
+        return 0;
+    if (release) {
+        uint32 merged_header, before, after;
+        if (!cfp_get(merged, &merged_header) || !cfp_get(merged - 4, &before) ||
+            !cfp_get(merged + (merged_header & ~3u), &after))
+            return 0;
+        if (!(merged_header & 2) && (int32)before < 0 && (int32)after < 0) {
+            uint32 previous, next;
+            const uint32 slab = merged - 0xc;
+            if (!cfp_get(slab, &previous) || !cfp_get(slab + 4, &next) ||
+                !cfp_write(previous ? previous + 4 : pool + 0x20, next) || (next && !cfp_write(next, previous)))
+                return 0;
+            const uint32 dispose[] = {slab, pool};
+            return cfp_callback(release, dispose, NELEM(dispose), NULL);
+        }
+    }
+
+    uint32 tail;
+    return cfp_get(pool + 0xc, &tail) && cfp_write(merged + 4, pool + 4) && cfp_write(merged + 8, tail) &&
+           cfp_write(tail + 4, merged) && cfp_write(pool + 0xc, merged);
+}
+
+static int carbon_ats_support___pool_alloc(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_support_allocator_reference("__pool_alloc", 0x3e94, true, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return ats_support_pool_allocate(&reference, call->words[0], call->words[1], &call->words[0]);
+}
+
+static int carbon_ats_support___pool_free(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_support_allocator_reference("__pool_free", 0x4158, true, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return ats_support_pool_release(&reference, call->words[0], call->words[1]);
+}
+
+static int carbon_ats_support___pool_realloc(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_support_allocator_reference("__pool_realloc", 0x445c, true, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 pool = call->words[0], pointer = call->words[1], bytes = call->words[2];
+    call->words[0] = 0;
+    if (!pointer)
+        return ats_support_pool_allocate(&reference, pool, bytes, &call->words[0]);
+    if (!bytes)
+        return ats_support_pool_release(&reference, pool, pointer);
+    if (bytes > UINT32_MAX - 11)
+        return 1;
+
+    uint32 current;
+    const uint32 block = pointer - 4, size = MAX((bytes + 11) & ~7u, 0x10);
+    if (pointer < 4 || !cfp_get(block, &current))
+        return 0;
+    current &= ~3u;
+    if (size != current) {
+        const uint32 resize[] = {pool, block, size};
+        if (size < current) {
+            if (!cfp_private(&reference, 0x3dac, resize, NELEM(resize), NULL))
+                return 0;
+        }
+        else {
+            if (!cfp_private(&reference, 0x43bc, resize, NELEM(resize), &current))
+                return 0;
+            if (current < size) {
+                uint32 replacement;
+                if (!ats_support_pool_allocate(&reference, pool, size - 4, &replacement))
+                    return 0;
+                if (!replacement)
+                    return 1;
+                if (current < 4 || !cfp_move(replacement, pointer, (current & ~3u) - 4)) {
+                    ats_support_pool_release(&reference, pool, replacement);
+                    return 0;
+                }
+                if (!ats_support_pool_release(&reference, pool, pointer))
+                    return 0;
+                call->words[0] = replacement;
+                return 1;
+            }
+        }
+    }
+    call->words[0] = pointer;
     return 1;
 }
 

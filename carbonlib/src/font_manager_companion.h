@@ -1701,4 +1701,668 @@ static int carbon_font_manager_FontRenumberingAllowed(ROMlib_carbon_ppc_frame* c
     return restored && font_scaler_result(call, allowed);
 }
 
+static int font_manager_printer_scaler(const ROMlib_carbon_reference* reference, uint32 resource, uint32 scaler,
+                                       uint32* font, uint32* status)
+{
+    _Alignas(4) uint16 id = 0;
+    _Alignas(4) uint32 type = 0;
+    const uint32 inspect[] = {resource, US_TO_SYN68K(&id), US_TO_SYN68K(&type), 0};
+    if (!cfp_import(reference, 0x2b73c, "InterfaceLib", "GetResInfo", inspect, NELEM(inspect), NULL) ||
+        !cfp_import(reference, 0x2b85c, "InterfaceLib", "ResError", NULL, 0, status))
+        return 0;
+    if (*status || CL(type) != TICK("sfnt"))
+        return 1;
+
+    uint32 file, object, format;
+    if (!cfp_import(reference, 0x2b7e4, "InterfaceLib", "HomeResFile", &resource, 1, &file) ||
+        !cfp_import(reference, 0x2b85c, "InterfaceLib", "ResError", NULL, 0, status))
+        return 0;
+    if (*status)
+        return 1;
+
+    const uint32 resolve[] = {file, file | ((uint32)CW(id) << 16), TICK("sfnt")};
+    if (!cfp_import(reference, 0x2b874, "FontObjects", "FOFontObjectFromRsrcKey", resolve, NELEM(resolve), &object) ||
+        !cfp_import(reference, 0x2b88c, "FontObjects", "FOGetFormat", &object, 1, &format))
+        return 0;
+    const uint32 find[] = {format, scaler};
+    if (!cfp_import(reference, 0x2b8a4, "OFAServices", "OFAFindScalerForFormat", find, NELEM(find), status))
+        return 0;
+    return *status || cfp_import(reference, 0x2b8bc, "FontObjects", "FOGetFontID", &object, 1, font);
+}
+
+static int carbon_font_manager___FillPrinterWidths(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = font_manager_companion_reference("__FillPrinterWidths", 0x6c78, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 output = call->words[0], resource = call->words[1];
+    if (!output || !resource)
+        return font_scaler_result(call, paramErr);
+
+    _Alignas(4) uint32 scaler = 0, font_id = 0;
+    uint32 font = 0, status = 0;
+    const uint32 scaler_address = US_TO_SYN68K(&scaler);
+    if (!font_manager_printer_scaler(&reference, resource, scaler_address, &font, &status))
+        return 0;
+    if (status || !font)
+        return font_scaler_result(call, status);
+    font_id = CL(font);
+
+    _Alignas(128) Byte group[0x78] = {0};
+    _Alignas(64) Byte transform[0x3c] = {0};
+    _Alignas(512) Byte query[0x118] = {0};
+    _Alignas(2048) Byte metrics[0x624] = {0};
+    uint32 matrix;
+    const uint32 group_address = US_TO_SYN68K(group), transform_address = US_TO_SYN68K(transform);
+    const uint32 query_address = US_TO_SYN68K(query), metrics_address = US_TO_SYN68K(metrics);
+    const uint32 toc = US_TO_SYN68K(reference.toc);
+    if (!cfp_get(toc - 0x31c, &matrix) || !cfp_move(transform_address + 8, matrix, 0x24) ||
+        !cfp_write(transform_address, 5) || !cfp_write(transform_address + 4, 0x10000) ||
+        !cfp_write(transform_address + 0x2c, 0x480000) || !cfp_write(transform_address + 0x30, 0x480000) ||
+        !cfp_write(transform_address + 0x34, 0x10000) || !cfp_write(transform_address + 0x38, 0x10000))
+        return 0;
+
+    const uint32 prepare[] = {group_address, TICK("strk")};
+    const uint32 attrs[][4] = {{group_address, TICK("sclr"), 4, scaler_address},
+                               {group_address, TICK("font"), 4, US_TO_SYN68K(&font_id)},
+                               {group_address, TICK("tran"), sizeof(transform), transform_address}};
+    if (!cfp_import(&reference, 0x2b8d4, "AttributeGroup", "AGPrepare", prepare, NELEM(prepare), NULL))
+        return 0;
+    for (unsigned index = 0; index < NELEM(attrs); ++index)
+        if (!cfp_import(&reference, 0x2b8ec, "AttributeGroup", "AGAddAttribute", attrs[index], NELEM(attrs[index]),
+                        NULL))
+            return 0;
+    if (!cfp_import(&reference, 0x2b904, "AttributeGroup", "AGComputeChecksum", &group_address, 1, NULL) ||
+        !cfp_write(query_address + 4, 1) || !cfp_write(query_address + 8, UINT32_MAX) ||
+        !cfp_write(query_address + 0xc, UINT32_MAX) || !toolbox_utils_write_half(query_address + 0x112, 256))
+        return 0;
+    const uint32 measure[] = {group_address, query_address, sizeof(metrics), metrics_address};
+    return cfp_import(&reference, 0x2b91c, "OFAServices", "OFAGetQuickDrawMetrics", measure, NELEM(measure), &status) &&
+           (status || cfp_move(output, metrics_address + 0x20, 0x400)) && font_scaler_result(call, status);
+}
+
+static int font_manager_scaler_table(const ROMlib_carbon_reference* reference, uint32 key, uint32 type, uint32* data)
+{
+    const uint32 fetch[] = {key, 0, UINT32_MAX, 0, type};
+    return cfp_import(reference, 0x2b7fc, "FMSharedCaches", "GetFontTableFragmentPtr", fetch, NELEM(fetch), data);
+}
+
+static int font_manager_release_scaler_table(const ROMlib_carbon_reference* reference, uint32 key, uint32 table)
+{
+    const uint32 release[] = {key, table};
+    return cfp_import(reference, 0x2b814, "FMSharedCaches", "ReleaseSfntFragment", release, NELEM(release), NULL);
+}
+
+static int font_manager_select_scaler_cmap(const ROMlib_carbon_reference* reference, uint32 state, uint32 key,
+                                           uint16 platform, uint16 encoding, uint32* status)
+{
+    const uint32 toc = US_TO_SYN68K(reference->toc);
+    uint32 mapper;
+    if (!toolbox_utils_write_half(state + 0x11c, 1) || !cfp_get(toc - 0xd8, &mapper))
+        return 0;
+    if (platform == UINT16_MAX)
+        return cfp_write(state + 0x10, mapper);
+
+    uint32 cmap;
+    if (!font_manager_scaler_table(reference, key, TICK("cmap"), &cmap))
+        return 0;
+    if (!cmap) {
+        *status = 0x1409;
+        return 1;
+    }
+
+    uint16 version, count;
+    bool valid =
+        cmap <= UINT32_MAX - 4 && toolbox_utils_read_half(cmap, &version) && toolbox_utils_read_half(cmap + 2, &count);
+    *status = 0x1406;
+    if (valid && version == 0 && count <= 0x8000 && count <= (UINT32_MAX - cmap - 4) / 8) {
+        for (uint32 i = 0; i < count; ++i) {
+            const uint32 record = cmap + 4 + 8 * i;
+            uint16 record_platform, record_encoding;
+            valid = toolbox_utils_read_half(record, &record_platform) &&
+                    toolbox_utils_read_half(record + 2, &record_encoding);
+            if (!valid)
+                break;
+            if (record_platform != platform || record_encoding != encoding)
+                continue;
+            uint32 offset;
+            uint16 format;
+            valid = cfp_get(record + 4, &offset) && offset <= UINT32_MAX - 6 && offset < UINT32_MAX - cmap &&
+                    toolbox_utils_read_half(cmap + offset, &format) && cfp_write(state + 0x14, offset + 6);
+            if (!valid)
+                break;
+            *status = 0;
+            switch (format) {
+            case 0:
+                mapper = toc + 0x8a8;
+                break;
+            case 2:
+                valid = cfp_get(toc - 0xd0, &mapper);
+                break;
+            case 4:
+                mapper = toc + 0x8b8;
+                break;
+            case 6:
+                valid = cfp_get(toc - 0xc8, &mapper);
+                break;
+            default:
+                mapper = toc + 0x8a0;
+                *status = 0x140a;
+                break;
+            }
+            break;
+        }
+    }
+    return font_manager_release_scaler_table(reference, key, cmap) && valid && cfp_write(state + 0x10, mapper);
+}
+
+static int font_manager_extract_scaler_header(uint32 state, uint32 table, uint32* status)
+{
+    uint32 magic, version;
+    uint16 location_format;
+    if (!cfp_get(table + 0xc, &magic) || !cfp_get(table, &version) ||
+        !toolbox_utils_read_half(table + 0x34, &location_format))
+        return 0;
+    if (magic != 0x5f0f3cf5)
+        *status = 0x1405;
+    else if ((int32)version > 0x10000)
+        *status = 0x140b;
+    else if (location_format)
+        *status = 0x140c;
+    if (*status)
+        return 1;
+
+    const unsigned from[] = {0x12, 0x10, 0x32, 0x2a, 0x26};
+    const unsigned to[] = {0x11e, 0x19c, 0x120, 0x13c, 0x13e};
+    for (unsigned field = 0; field < NELEM(from); ++field) {
+        uint16 value;
+        if (!toolbox_utils_read_half(table + from[field], &value) ||
+            !toolbox_utils_write_half(state + to[field], value))
+            return 0;
+    }
+    return 1;
+}
+
+static int carbon_font_manager_fs_NewSfnt(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = font_manager_companion_reference("fs_NewSfnt", 0x703c, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 input = call->words[0], output = call->words[1];
+    uint32 state, key, resource;
+    if (!input || !output || !cfp_get(input + 4, &state) || !state || !cfp_get(input, &key) ||
+        !cfp_get(input + 0x30, &resource))
+        return 0;
+    const unsigned from[] = {0x24, 0x28, 0x2c};
+    const unsigned to[] = {0x1c, 8, 0xc};
+    if (!cfp_write(state + 0x20, input + 4) || !cfp_write(state + 4, resource))
+        return 0;
+    for (unsigned field = 0; field < NELEM(from); ++field)
+        if (!cfp_move(state + to[field], input + from[field], 4))
+            return 0;
+
+    if (!key) {
+        _Alignas(4) uint16 id = 0;
+        const uint32 inspect[] = {resource, US_TO_SYN68K(&id), 0, 0};
+        uint32 file;
+        if (!cfp_import(&reference, 0x2b73c, "InterfaceLib", "GetResInfo", inspect, NELEM(inspect), NULL) ||
+            !cfp_import(&reference, 0x2b7e4, "InterfaceLib", "HomeResFile", &resource, 1, &file))
+            return 0;
+        key = file | ((uint32)CW(id) << 16);
+    }
+    uint16 initialized;
+    if (!cfp_write(state, key) || !toolbox_utils_read_half(state + 0x1a2, &initialized))
+        return 0;
+    if (!(initialized & 1))
+        return font_scaler_result(call, 0x1005);
+
+    uint32 table, status = 0;
+    if (!font_manager_scaler_table(&reference, key, TICK("head"), &table))
+        return 0;
+    if (!table)
+        return font_scaler_result(call, 0);
+    const bool loaded = font_manager_extract_scaler_header(state, table, &status);
+    if (!font_manager_release_scaler_table(&reference, key, table) || !loaded)
+        return 0;
+    if (status)
+        return font_scaler_result(call, status);
+
+    if (!font_manager_scaler_table(&reference, key, TICK("hhea"), &table))
+        return 0;
+    if (!table)
+        return font_scaler_result(call, 0);
+    const bool copied = cfp_move(state + 0x122, table + 0x22, 2);
+    if (!font_manager_release_scaler_table(&reference, key, table) || !copied ||
+        !font_manager_scaler_table(&reference, key, TICK("maxp"), &table))
+        return 0;
+    if (table) {
+        const bool profile = cfp_move(state + 0x1d4, table, 0x20);
+        if (!font_manager_release_scaler_table(&reference, key, table) || !profile)
+            return 0;
+    }
+
+    uint32 first, second;
+    uint16 platform, encoding;
+    if (!cfp_private(&reference, 0x2b16c, &state, 1, &first) || !cfp_write(output + 0xc, first + 4) ||
+        !cfp_private(&reference, 0x2b154, &state, 1, &second) || !cfp_write(output + 0x10, second + 4) ||
+        !toolbox_utils_read_half(input + 0x34, &platform) || !toolbox_utils_read_half(input + 0x36, &encoding))
+        return 0;
+    if (!font_manager_select_scaler_cmap(&reference, state, key, platform, encoding, &status))
+        return 0;
+    if (!status) {
+        Byte* updated = ROMlib_carbon_guest_memory(state + 0x235, 1, 1);
+        if (!updated || !cfp_write(state + 0x1a4, 0) || !toolbox_utils_write_half(state + 0x1a2, 3))
+            return 0;
+        *updated = 1;
+    }
+    return font_scaler_result(call, status);
+}
+
+static int font_manager_normalize_swap_request(const ROMlib_carbon_reference* reference, uint32 input, uint32 original,
+                                               uint32 request)
+{
+    uint16 family, size, dpi;
+    if (!cfp_move(original, input, 16) || !cfp_move(request, input, 16) || !toolbox_utils_read_half(request, &family) ||
+        !toolbox_utils_read_half(request + 2, &size) || !toolbox_utils_read_half(0xa5a, &dpi) ||
+        !toolbox_utils_write_half(request + 0x12, dpi))
+        return 0;
+    if (family == 0 && !toolbox_utils_read_half(0xba6, &family))
+        return 0;
+    if (family == 1 && !toolbox_utils_read_half(0x984, &family))
+        return 0;
+    if (size == 0 && !toolbox_utils_read_half(0xba8, &size))
+        return 0;
+    if ((int16)size <= 0)
+        size = 12;
+    if (!toolbox_utils_write_half(request, family) || !toolbox_utils_write_half(request + 2, size))
+        return 0;
+    Byte* style = ROMlib_carbon_guest_memory(request + 4, 2, 1);
+    if (!style)
+        return 0;
+    style[1] = 0;
+    if (!toolbox_utils_write_half(request + 6, 0))
+        return 0;
+
+    uint32 numerator, denominator;
+    if (!cfp_get(request + 8, &numerator) || !cfp_get(request + 0xc, &denominator))
+        return 0;
+    if ((numerator != 0x10001 || denominator != numerator) && !cfp_private(reference, 0xe1d4, &original, 1, NULL))
+        return 0;
+
+    _Alignas(4) Byte script_data[4] = {0};
+    const uint32 script_address = US_TO_SYN68K(script_data);
+    const uint32 map[] = {(uint32)(int32)(int16)family, script_address + 2, script_address + 3};
+    uint32 script;
+    if (!cfp_private(reference, 0x2b10c, map, NELEM(map), &script) ||
+        !toolbox_utils_write_half(request + 0x14, (uint16)script) || !cfp_move(request + 0x16, script_address + 2, 2))
+        return 0;
+
+    Byte extended, scale_disabled, use_outline;
+    if (!toolbox_utils_read_byte(0x938, &extended) || !toolbox_utils_read_byte(0xbf4, &scale_disabled) ||
+        !toolbox_utils_read_byte(0xa63, &use_outline))
+        return 0;
+    const uint32 minimum_address = script_address;
+    uint32 outline_available;
+    if (!cfp_private(reference, 0x2ae54, &minimum_address, 1, &outline_available))
+        return 0;
+    uint16 minimum, flags = (extended & 0x20 ? 8 : 0) | (extended & 0x10 ? 4 : 0) | (scale_disabled ? 1 : 0) |
+                            (use_outline ? 2 : 0);
+    if (outline_available) {
+        if (!toolbox_utils_read_half(minimum_address, &minimum))
+            return 0;
+        if ((int16)size >= (int16)minimum)
+            flags |= 0x2010;
+    }
+    if (!toolbox_utils_write_half(request + 0x10, flags))
+        return 0;
+
+    if (script_data[3] && (style[0] & 4)) {
+        uint32 installed;
+        if (!cfp_private(reference, 0x2b3ac, NULL, 0, &installed))
+            return 0;
+        if (installed) {
+            const uint32 variable[] = {(uint32)(int32)(int16)script, 0x5a};
+            if (!cfp_import(reference, 0x2b6c4, "InterfaceLib", "GetScriptVariable", variable, NELEM(variable),
+                            &installed))
+                return 0;
+            if (!installed)
+                installed = 0x7f;
+        }
+        if (!(installed & 4))
+            style[0] &= (Byte)~4;
+    }
+    return 1;
+}
+
+static int font_manager_find_swap_cache(const ROMlib_carbon_reference* reference, uint32 original, uint32 request,
+                                        uint32* handle, uint32* record, bool* update)
+{
+    uint32 font;
+    *update = true;
+    *handle = 0;
+    if (!cfp_get(0xb4c, &font))
+        return 0;
+    if (font == UINT32_MAX) {
+        if (!cfp_private(reference, 0x2b43c, NULL, 0, NULL))
+            return 0;
+    }
+    else {
+        if (!cfp_get(0xb2a, handle))
+            return 0;
+        if (*handle) {
+            uint16 family, size;
+            if (!cfp_get(*handle, record) || !toolbox_utils_read_half(*record + 0x40c, &family) ||
+                !toolbox_utils_read_half(*record + 0x40e, &size))
+                return 0;
+            if (family == UINT16_MAX || size == UINT16_MAX) {
+                if (!toolbox_utils_write_half(*record + 0x648, UINT16_MAX) ||
+                    !toolbox_utils_write_half(*record + 0x41c, UINT16_MAX))
+                    return 0;
+            }
+            else {
+                const void* cached = ROMlib_carbon_guest_memory(*record + 0x648, 20, 0);
+                const void* requested = ROMlib_carbon_guest_memory(request, 20, 0);
+                if (!cached || !requested)
+                    return 0;
+                if (!memcmp(cached, requested, 20)) {
+                    *update = false;
+                    return 1;
+                }
+                if (!cfp_private(reference, 0x2b424, &original, 1, handle))
+                    return 0;
+                if (*handle)
+                    return cfp_get(*handle, record);
+            }
+        }
+        else if (!cfp_private(reference, 0x2b424, &original, 1, handle))
+            return 0;
+        else if (*handle)
+            return cfp_get(*handle, record);
+    }
+
+    if (!cfp_private(reference, 0x2b40c, NULL, 0, handle) || !*handle || !cfp_get(*handle, record) ||
+        !cfp_move(*record + 0x40c, request, 16) || !cfp_move(*record + 0x638, original, 16) ||
+        !cfp_move(*record + 0x648, request, 24) || !cfp_clear(*record + 0x660, 0x1a) || !cfp_write(*record + 0x404, 0))
+        return 0;
+    const uint32 resolve[] = {original, *handle};
+    uint32 status;
+    return cfp_private(reference, 0xe064, resolve, NELEM(resolve), &status) && cfp_get(*handle, record) &&
+           (!status || toolbox_utils_write_half(*record + 0x660, UINT16_MAX));
+}
+
+static int carbon_font_manager___FMSwapFont(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = font_manager_companion_reference("__FMSwapFont", 0xe374, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+
+    _Alignas(16) Byte original[16];
+    _Alignas(32) Byte requested[24] = {0};
+    const uint32 original_address = US_TO_SYN68K(original), request_address = US_TO_SYN68K(requested);
+    if (!font_manager_normalize_swap_request(&reference, call->words[0], original_address, request_address))
+        return 0;
+
+    uint32 handle, record;
+    bool update;
+    if (!font_manager_find_swap_cache(&reference, original_address, request_address, &handle, &record, &update))
+        return 0;
+
+    uint16 error;
+    if (!toolbox_utils_read_half(record + 0x660, &error))
+        return 0;
+    if (update && !error) {
+        if (!cfp_move(0x988, original_address, 16) || !cfp_move(0x998, record + 0x660, 26) ||
+            !cfp_move(0xbc2, record + 0x41e, 4) || !cfp_move(0xbc6, record + 0x41c, 2) ||
+            !cfp_move(0xb4c, record + 0x404, 4) || !cfp_write(0xb2a, handle) || !cfp_move(0xbf6, record + 0x6c2, 8) ||
+            !cfp_get(handle, &record))
+            return 0;
+    }
+
+    uint32 globals, port, previous, slop = 0;
+    if (!cfp_write(0xb10, record) ||
+        !cfp_import(&reference, 0x2b6dc, "PrivateInterfaceLib", "GetQDGlobals", NULL, 0, &globals) ||
+        !cfp_get(globals + 0xca, &port) || (port && !cfp_get(port + 0x4c, &slop)) ||
+        !cfp_get(record + 0x404, &previous) || !cfp_write(record + 0x404, slop))
+        return 0;
+    if (previous != slop) {
+        const uint32 adjust[] = {record + 0x638, record + 0x660, slop - previous};
+        uint32 delta, width;
+        if (!cfp_private(&reference, 0x2b2ec, adjust, NELEM(adjust), &delta) || !cfp_get(record + 0x80, &width) ||
+            !cfp_write(record + 0x80, width + delta))
+            return 0;
+    }
+
+    Byte replacement, active;
+    if (!toolbox_utils_read_byte(record + 0x6dc, &replacement) || !toolbox_utils_read_byte(record + 0x6e3, &active))
+        return 0;
+    if (replacement && active && (!cfp_move(record + 0x400, record + 0x6de, 4) || !cfp_move(0x99a, record + 0x6de, 4)))
+        return 0;
+    return font_scaler_result(call, 0x998);
+}
+
+static int font_manager_cmap_word(const Byte* data, uint32 size, uint32 offset, uint16* result)
+{
+    if (offset > size || size - offset < 2)
+        return 0;
+    *result = ((uint16)data[offset] << 8) | data[offset + 1];
+    return 1;
+}
+
+static int font_manager_cmap_glyph(const Byte* table, uint32 size, uint16 format, uint16 character, uint16* glyph,
+                                   uint16* consumed)
+{
+    *glyph = 0;
+    if (format == 0) {
+        if (character < 256 && size >= 6u + 256u)
+            *glyph = table[6 + character];
+        return size >= 6u + 256u;
+    }
+    if (format == 2) {
+        const uint16 high = character >> 8;
+        uint16 key, first, count, delta, range;
+        if (!font_manager_cmap_word(table, size, 6 + 2u * high, &key))
+            return 0;
+        *consumed = key ? 2 : 1;
+        const uint16 code = key ? (character & 0xff) : high;
+        const uint32 subheader = 6 + 512u + key;
+        if (!font_manager_cmap_word(table, size, subheader, &first) ||
+            !font_manager_cmap_word(table, size, subheader + 2, &count) ||
+            !font_manager_cmap_word(table, size, subheader + 4, &delta) ||
+            !font_manager_cmap_word(table, size, subheader + 6, &range))
+            return 0;
+        const uint16 index = code - first;
+        if (index >= count)
+            return 1;
+        if (!font_manager_cmap_word(table, size, subheader + 6 + range + 2u * index, glyph))
+            return 0;
+        if (*glyph)
+            *glyph += delta;
+        return 1;
+    }
+    if (format == 6) {
+        uint16 first, count;
+        if (!font_manager_cmap_word(table, size, 6, &first) || !font_manager_cmap_word(table, size, 8, &count))
+            return 0;
+        const uint16 index = character - first;
+        return index >= count || font_manager_cmap_word(table, size, 10 + 2u * index, glyph);
+    }
+    if (format != 4)
+        return 0;
+    uint16 width;
+    if (!font_manager_cmap_word(table, size, 6, &width) || !width || (width & 1) || 16u + 4u * width > size)
+        return 0;
+    for (uint32 i = 0; i < width; i += 2) {
+        uint16 end;
+        if (!font_manager_cmap_word(table, size, 14 + i, &end))
+            return 0;
+        if (end < character)
+            continue;
+        uint16 first, delta, offset;
+        const uint32 glyph_range = 16 + 3u * width + i;
+        if (!font_manager_cmap_word(table, size, 16 + width + i, &first) ||
+            !font_manager_cmap_word(table, size, 16 + 2u * width + i, &delta) ||
+            !font_manager_cmap_word(table, size, glyph_range, &offset))
+            return 0;
+        if (character < first)
+            return 1;
+        if (!offset)
+            *glyph = character + delta;
+        else {
+            if (!font_manager_cmap_word(table, size, glyph_range + offset + 2u * (character - first), glyph))
+                return 0;
+            if (*glyph)
+                *glyph += delta;
+        }
+        return 1;
+    }
+    return 1;
+}
+
+static int font_manager_resolve_scaler_glyph(const ROMlib_carbon_reference* reference, uint32 state, uint16 code,
+                                             uint16* glyph, uint32* status)
+{
+    const uint32 toc = US_TO_SYN68K(reference->toc);
+    uint32 mapper, empty;
+    if (!cfp_get(state + 0x10, &mapper) || !cfp_get(toc - 0xd8, &empty))
+        return 0;
+    if (mapper == empty || mapper == toc + 0x8a0) {
+        *glyph = 0;
+        return 1;
+    }
+    if (mapper != toc + 0x8a8 && mapper != toc + 0x8b8) {
+        uint32 format2, format6;
+        if (!cfp_get(toc - 0xd0, &format2) || !cfp_get(toc - 0xc8, &format6))
+            return 0;
+        if (mapper != format2 && mapper != format6)
+            return 2;
+    }
+    if (mapper == toc + 0x8a8 && code > 255) {
+        *glyph = 0;
+        return 1;
+    }
+
+    uint32 key, offset, cmap;
+    if (!cfp_get(state, &key) || !cfp_get(state + 0x14, &offset) || offset < 6 ||
+        !font_manager_scaler_table(reference, key, TICK("cmap"), &cmap))
+        return 0;
+    if (!cmap) {
+        *status = 0x1409;
+        return 1;
+    }
+    uint16 format = UINT16_MAX, size, consumed = 0;
+    bool mapped = false;
+    if (offset <= UINT32_MAX - cmap) {
+        const uint32 subtable = cmap + offset - 6;
+        if (toolbox_utils_read_half(subtable, &format) && toolbox_utils_read_half(subtable + 2, &size)) {
+            const Byte* table = ROMlib_carbon_guest_memory(subtable, size, 0);
+            mapped = table && font_manager_cmap_glyph(table, size, format, code, glyph, &consumed);
+        }
+    }
+    if (!font_manager_release_scaler_table(reference, key, cmap))
+        return 0;
+    if (!mapped)
+        *status = 0x1409;
+    return !mapped || format != 2 || toolbox_utils_write_half(state + 0x11c, consumed);
+}
+
+static int carbon_font_manager_fs_NewGlyph(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = font_manager_companion_reference("fs_NewGlyph", 0x74e4, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 input = call->words[0], output = call->words[1];
+    uint32 state, status = 0;
+    uint16 character, glyph = 0, consumed = 0, glyph_count;
+    if (!input || !output || !cfp_get(input + 4, &state) || !state ||
+        !toolbox_utils_read_half(input + 0x34, &character))
+        return 0;
+    if (character == UINT16_MAX) {
+        if (!toolbox_utils_read_half(input + 0x36, &glyph))
+            return 0;
+    }
+    else {
+        const int mapped = font_manager_resolve_scaler_glyph(&reference, state, character, &glyph, &status);
+        if (mapped == 2)
+            return ROMlib_carbon_invoke_frame(reference.function, call);
+        if (!mapped || !toolbox_utils_read_half(state + 0x11c, &consumed))
+            return 0;
+    }
+    if (!toolbox_utils_write_half(state + 0x1a2, 7))
+        return 0;
+    if (status)
+        return font_scaler_result(call, status);
+
+    if (!toolbox_utils_read_half(state + 0x1d8, &glyph_count) || !toolbox_utils_write_half(output + 0x20, glyph) ||
+        !toolbox_utils_write_half(output + 0x22, consumed) || !toolbox_utils_write_half(state + 0x18, glyph))
+        return 0;
+    return font_scaler_result(call, (int16)glyph > glyph_count ? 0x100a : 0);
+}
+
+static int font_manager_scaler_metric(const ROMlib_carbon_reference* reference, uint32 key, uint32 offset,
+                                      uint32 length, uint16* width, uint16* bearing, uint32* status)
+{
+    uint32 data;
+    const uint32 fetch[] = {key, offset, length, 0, TICK("hmtx")};
+    if (!cfp_import(reference, 0x2b7fc, "FMSharedCaches", "GetFontTableFragmentPtr", fetch, NELEM(fetch), &data))
+        return 0;
+    if (!data) {
+        *status = 0x1409;
+        return 1;
+    }
+    const bool read = width ? toolbox_utils_read_half(data, width) && toolbox_utils_read_half(data + 2, bearing)
+                            : toolbox_utils_read_half(data, bearing);
+    return font_manager_release_scaler_table(reference, key, data) && read;
+}
+
+static int carbon_font_manager_fs_GetAdvanceWidth(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = font_manager_companion_reference("fs_GetAdvanceWidth", 0x758c, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+
+    const uint32 input = call->words[0], output = call->words[1];
+    uint32 state, key;
+    uint16 phase, glyph, limit, units;
+    if (!input || !output || !cfp_get(input + 4, &state) || !state || !toolbox_utils_read_half(state + 0x1a2, &phase))
+        return 0;
+    if ((phase & 7) != 7)
+        return font_scaler_result(call, 0x1005);
+    if (!cfp_get(state, &key) || !toolbox_utils_read_half(state + 0x18, &glyph) ||
+        !toolbox_utils_read_half(state + 0x122, &limit) || !toolbox_utils_read_half(state + 0x11e, &units))
+        return 0;
+    if (!limit || !units)
+        return font_scaler_result(call, 0x1409);
+
+    uint32 status = 0;
+    uint16 advance, bearing;
+    if (!font_manager_scaler_metric(&reference, key, 4u * MIN(glyph, limit - 1), 4, &advance, &bearing, &status))
+        return 0;
+    if (!status && glyph >= limit &&
+        !font_manager_scaler_metric(&reference, key, 4u * limit + 2u * (glyph - limit), 2, NULL, &bearing, &status))
+        return 0;
+    if (status)
+        return font_scaler_result(call, status);
+
+    uint32 scale, width;
+    Byte simple;
+    if (!cfp_get(state + 0x148, &scale) || !toolbox_utils_read_byte(state + 0x196, &simple) ||
+        !toolbox_utils_write_half(state + 0x19e, advance) || !toolbox_utils_write_half(state + 0x1a0, bearing))
+        return 0;
+    const uint32 measure[] = {scale, advance, units};
+    if (!cfp_private(&reference, 0x2b04c, measure, NELEM(measure), &width) || !cfp_write(output + 0x24, width) ||
+        !cfp_write(output + 0x28, 0))
+        return 0;
+    const uint32 transform[] = {output + 0x24, output + 0x28, state + 0x14c};
+    return (simple || cfp_private(&reference, 0x2b19c, transform, NELEM(transform), NULL)) &&
+           font_scaler_result(call, 0);
+}
+
 #endif

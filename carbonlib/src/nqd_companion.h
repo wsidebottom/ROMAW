@@ -4452,4 +4452,333 @@ static int carbon_nqd_NQDStdComment(ROMlib_carbon_ppc_frame* call)
     return recorded;
 }
 
+static int nqd_initialize_device_map(const ROMlib_carbon_reference* reference, uint32 device, uint32 record,
+                                     uint32 pixmap, int16 driver, uint32 mode)
+{
+    uint16 attributes;
+    Byte cursor;
+    uint32 base_address;
+    if (!toolbox_utils_read_half(record + 0x14, &attributes) || !toolbox_utils_read_byte(0x8f3, &cursor) ||
+        !cfp_get(pixmap, &base_address))
+        return 0;
+    const bool hide_cursor = !cursor && (attributes & 0x2000);
+    if (hide_cursor && !cfp_import(reference, 0x3da64, "InterfaceLib", "HideCursor", NULL, 0, NULL))
+        return 0;
+
+    const uint32 configure[] = {record, (uint32)(int32)driver, mode};
+    bool ok = toolbox_utils_write_half(record, (uint16)driver) &&
+              (mode == UINT32_MAX || !driver || cfp_private(reference, 0xe400, configure, NELEM(configure), NULL)) &&
+              toolbox_utils_read_half(record + 0x14, &attributes);
+    if (ok) {
+        const uint32 device_bounds = record + 0x22, image_bounds = pixmap + 6;
+        ok = attributes & 0x400 ? cfp_move(image_bounds, device_bounds, 8) : cfp_move(device_bounds, image_bounds, 8);
+    }
+
+    uint32 clut, cursor_device;
+    ok = ok && cfp_get(0xd66, &cursor_device);
+    if (ok && cursor_device && cursor_device != UINT32_MAX) {
+        const uint32 update[] = {base_address, pixmap};
+        ok = (!(attributes & 0x800) || cfp_private(reference, 0xe738, update, NELEM(update), NULL)) &&
+             toolbox_utils_read_byte(0x8f3, &cursor);
+        if (ok && !cursor) {
+            ok = cfp_import(reference, 0x3da7c, "InterfaceLib", "AllocCursor", NULL, 0, NULL) &&
+                 cfp_import(reference, 0x3da94, "InterfaceLib", "ShowCursor", NULL, 0, NULL);
+        }
+    }
+    return ok && cfp_get(0xdc8, &clut) &&
+           (clut == UINT32_MAX ||
+            cfp_import(reference, 0x3daac, "InterfaceLib", "RestoreDeviceClut", &device, 1, NULL));
+}
+
+static int carbon_nqd_NQDInitGDevice(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = nqd_companion_reference("NQDInitGDevice", 0xe890, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    if (!reference.function)
+        return 0;
+
+    const uint32 device = call->words[2], mode = call->words[1];
+    const int16 driver = call->words[0];
+    uint32 record = 0;
+    if (device && !cfp_get(device, &record))
+        return 0;
+    if (!record) {
+        QDErr_H = CWC(paramErr);
+        return 1;
+    }
+    QDErr_H = CWC(noErr);
+
+    uint32 original_device;
+    if (!cfp_get(0xcc8, &original_device))
+        return 0;
+    Handle device_handle = SYN68K_TO_US_CHECK0(device);
+    const Byte state = HGetState(device_handle);
+    HLock(device_handle);
+    uint32 map;
+    bool initialized = cfp_get(device, &record) && cfp_get(record + 0x16, &map);
+    if (initialized && map) {
+        Handle map_handle = SYN68K_TO_US_CHECK0(map);
+        const Byte map_state = HGetState(map_handle);
+        HLock(map_handle);
+        uint32 pixmap;
+        initialized = cfp_get(map, &pixmap) &&
+                      (!pixmap || nqd_initialize_device_map(&reference, device, record, pixmap, driver, mode));
+        HSetState(map_handle, map_state);
+    }
+    HSetState(device_handle, state);
+    return cfp_write(0xcc8, original_device) && initialized;
+}
+
+static int nqd_misc_add_record(const ROMlib_carbon_reference* reference, uint32 parameters, uint32 head, bool callback,
+                               uint32* result, int16* error)
+{
+    const uint32 size = callback ? 0x1c : 0x14;
+    if (callback) {
+        if (!cfp_write(parameters, 0x100))
+            return 0;
+    }
+    else if (!cfp_clear(parameters + 0x10, 8))
+        return 0;
+
+    uint32 record, previous;
+    if (!cfp_import(reference, 0x3daf4, "InterfaceLib", "NewPtr", &size, 1, &record))
+        return 0;
+    if (!record) {
+        const int16 memory_error = (int16)CW(MemErr);
+        if (callback)
+            *result = (uint32)(int32)memory_error;
+        else {
+            *result = UINT32_MAX;
+            *error = memory_error;
+        }
+        return 1;
+    }
+    bool ok = cfp_get(head, &previous);
+    if (ok && callback)
+        ok = cfp_move(record + 4, parameters + 4, 16) && cfp_write(record + 0x18, previous);
+    else if (ok) {
+        ok = cfp_move(record + 4, parameters + 8, 8) && cfp_move(record, parameters, 4) &&
+             cfp_move(record + 0x10, parameters + 4, 4) && cfp_write(record + 0xc, previous) &&
+             cfp_write(parameters + 0x10, record + 4) && cfp_write(parameters + 0x14, record);
+    }
+    if (ok)
+        ok = cfp_write(head, record);
+    if (!ok) {
+        cfp_import(reference, 0x3dcbc, "InterfaceLib", "DisposePtr", &record, 1, NULL);
+        return 0;
+    }
+    return 1;
+}
+
+static int nqd_misc_remove_record(const ROMlib_carbon_reference* reference, uint32 parameters, uint32 head,
+                                  bool callback, uint32* result)
+{
+    uint32 record, wanted, identifier = 0, link = head;
+    const uint32 next_offset = callback ? 0x18 : 0xc;
+    if (!cfp_get(head, &record) || !cfp_get(parameters + (callback ? 4 : 0x14), &wanted) ||
+        (callback && !cfp_get(parameters + 8, &identifier)))
+        return 0;
+    while (record) {
+        uint32 value = record, tag = identifier, next;
+        if (!cfp_get(record + next_offset, &next) ||
+            (callback && (!cfp_get(record + 4, &value) || !cfp_get(record + 8, &tag))))
+            return 0;
+        if (value == wanted && tag == identifier) {
+            if (!cfp_write(link, next) ||
+                !cfp_import(reference, 0x3dcbc, "InterfaceLib", "DisposePtr", &record, 1, NULL))
+                return 0;
+            if (!callback)
+                return cfp_write(parameters + 0x10, 0);
+            *result = (uint32)(int32)(int16)CW(MemErr);
+            return 1;
+        }
+        link = record + next_offset;
+        if (next == record)
+            return 0;
+        record = next;
+    }
+    *result = UINT32_MAX;
+    return 1;
+}
+
+static int nqd_misc_swap_dispatch_slots(uint32 table, uint32 sizes)
+{
+    for (unsigned index = 0; index < 7; ++index) {
+        uint32 count;
+        if (!cfp_get(sizes + 4 * index, &count))
+            return 0;
+        if ((int32)count < 2)
+            continue;
+        uint32 first;
+        if (count > UINT32_MAX / 12 || !cfp_get(table + 4 * index, &first))
+            return 0;
+        const uint32 last = first + 12 * (count - 1);
+        _Alignas(16) Byte temporary[12];
+        const uint32 buffer = US_TO_SYN68K(temporary);
+        if (last < first || !cfp_move(buffer, first, sizeof(temporary)) || !cfp_move(first, last, sizeof(temporary)) ||
+            !cfp_move(last, buffer, sizeof(temporary)))
+            return 0;
+    }
+    return 1;
+}
+
+static int nqd_misc_override_implementation(const ROMlib_carbon_reference* reference, uint32 toc, uint32 data,
+                                            uint32* result)
+{
+    uint32 procedure, selector, functions;
+    if (!cfp_get(data + 4, &procedure) || !cfp_get(data + 8, &selector) || !cfp_get(toc - 0x524, &functions))
+        return 0;
+    _Alignas(16) uint32 args[] = {CL(functions), 0, CL(selector)};
+    const uint32 address = US_TO_SYN68K(args);
+    if (procedure != toc + 0x19c) {
+        const uint32 parameters[] = {address, procedure};
+        return cfp_private(reference, 0xfe70, parameters, NELEM(parameters), result);
+    }
+    if (selector > 6) {
+        *result = UINT32_MAX;
+        return 1;
+    }
+    uint32 complete;
+    do {
+        if (!cfp_private(reference, 0xfadc, &address, 1, &complete))
+            return 0;
+    } while (!complete);
+    return 1;
+}
+
+static int nqd_misc_dispatch(const ROMlib_carbon_reference* reference, uint32 selector, uint32 data, uint32 toc,
+                             uint32* result, int16* error)
+{
+    uint32 slot, state, sizes;
+    switch (selector) {
+    case 0:
+        return cfp_write(data, 0x100);
+    case 1:
+        return cfp_move(data + 4, toc - 0x520, 4);
+    case 2:
+    case 6:
+    case 7:
+    case 8:
+        if (!cfp_get(toc - 0x4fc, &slot) || !cfp_get(slot, &state))
+            return 0;
+        if ((state == 0) != (selector == 8)) {
+            *result = UINT32_MAX;
+            return 1;
+        }
+        if (selector == 8)
+            return cfp_get(toc - 0x504, &sizes) && nqd_misc_swap_dispatch_slots(toc + 0x2174, sizes) &&
+                   cfp_write(slot, 1);
+        if (selector == 2)
+            return nqd_misc_override_implementation(reference, toc, data, result);
+        if (selector == 6) {
+            const uint32 query[] = {data, 0};
+            return cfp_private(reference, 0xfe70, query, NELEM(query), result);
+        }
+        return cfp_private(reference, 0xfadc, &data, 1, result);
+    case 3:
+    case 4:
+    case 9:
+    case 10: {
+        const bool callback = selector >= 9;
+        if (!cfp_get(toc - (callback ? 0x500 : 0x870), &slot))
+            return 0;
+        return selector == 3 || selector == 9 ? nqd_misc_add_record(reference, data, slot, callback, result, error)
+                                              : nqd_misc_remove_record(reference, data, slot, callback, result);
+    }
+    case 5:
+        return cfp_get(data + 0x14, &slot) && cfp_move(slot + 4, data + 8, 8);
+    case 11:
+    case 12:
+        return cfp_private(reference, selector == 11 ? 0x106f8 : 0x107b4, &data, 1, result);
+    default:
+        *result = UINT32_MAX;
+        return 1;
+    }
+}
+
+static int carbon_nqd_NQDNQDMisc(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = nqd_companion_reference("NQDNQDMisc", 0x10868, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    if (!reference.function)
+        return 0;
+
+    const uint32 selector = call->words[0], data = call->words[1], toc = US_TO_SYN68K(reference.toc);
+    call->words[0] = 0;
+    QDErr_H = CWC(noErr);
+    if (!data) {
+        QDErr_H = CWC(paramErr);
+        return 1;
+    }
+
+    int16 error = noErr;
+    const bool handled = nqd_misc_dispatch(&reference, selector, data, toc, &call->words[0], &error);
+    QDErr_H = CW(error);
+    return handled;
+}
+
+static int carbon_nqd_QDNativeDeviceLoop(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = nqd_companion_reference("QDNativeDeviceLoop", 0x1c0c4, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    if (!reference.function)
+        return 0;
+
+    const uint32 region = call->words[0], callback = call->words[1], user_data = call->words[2];
+    QDErr_H = CWC(noErr);
+    if (!callback) {
+        QDErr_H = CWC(paramErr);
+        return 1;
+    }
+
+    uint32 device, main_device, record, next;
+    if (!cfp_get(0xcc8, &device) || !cfp_get(0x8a4, &main_device))
+        return 0;
+    const uint32 previous_device = device;
+    if (device == main_device && !cfp_get(0x8a8, &device))
+        return 0;
+    if (!device || !cfp_get(device, &record) || !cfp_get(record + 0x1e, &next))
+        return 0;
+    if (next)
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+
+    RgnHandle temporary = NULL;
+    if (!region) {
+        Rect bounds;
+        uint32 display;
+        if (!previous_device || !cfp_get(previous_device, &display))
+            return 0;
+        const void* destination_bounds = ROMlib_carbon_guest_memory(display + 0x22, sizeof(bounds), 0);
+        if (!destination_bounds)
+            return 0;
+        memcpy(&bounds, destination_bounds, sizeof(bounds));
+        temporary = NewRgn();
+        if (!temporary) {
+            QDErr_H = MemErr;
+            return 1;
+        }
+        RectRgn(temporary, &bounds);
+    }
+
+    uint32 map, pixels;
+    uint16 depth, flags;
+    const bool complete = cfp_get(record + 0x16, &map) && cfp_get(map, &pixels) &&
+                          toolbox_utils_read_half(pixels + 0x20, &depth) &&
+                          toolbox_utils_read_half(record + 0x14, &flags);
+    bool drawn = false;
+    if (complete) {
+        const uint32 draw[] = {(uint32)(int32)(int16)depth, (uint32)(int32)(int16)flags, device, user_data};
+        drawn = cfp_callback(callback, draw, NELEM(draw), NULL);
+    }
+    if (temporary)
+        DisposeRgn(temporary);
+    return drawn;
+}
+
 #endif
