@@ -363,6 +363,26 @@ class CoverageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             coverage.audit(reference, native, companions=companions)
 
+    def test_partial_companion_checks_present_symbols_and_records_missing_bindings(self):
+        native = coverage.native_entries(
+            '{"Resident", fn, 0, 0x10, "InterfaceLib", ROMLIB_CARBON_COMPANION_ONLY},'
+            '{"Overlay", fn, 0, 0x20, "InterfaceLib", ROMLIB_CARBON_COMPANION_ONLY},'
+        )
+        companions = {"InterfaceLib": {"exports": [{"name": "Overlay", "symbol_class": 2, "code_offset": 0x20}]}}
+        with self.assertRaisesRegex(ValueError, "Missing or mismatched companion reference"):
+            coverage.audit({"exports": []}, native, companions=companions)
+        report = coverage.audit(
+            {"exports": []}, native, companions=companions, partial_companions={"InterfaceLib"}
+        )
+        self.assertEqual(report["partial_companion_libraries"], ["InterfaceLib"])
+        self.assertEqual(report["libraries"]["InterfaceLib"]["native_archive_exports"], 1)
+        self.assertEqual(
+            report["unverified_partial_companion_bindings"], [{"library": "InterfaceLib", "name": "Resident"}]
+        )
+        companions["InterfaceLib"]["exports"][0]["symbol_class"] = 1
+        with self.assertRaisesRegex(ValueError, "InterfaceLib:Overlay"):
+            coverage.audit({"exports": []}, native, companions=companions, partial_companions={"InterfaceLib"})
+
     def test_companion_only_exports_keep_distinct_scope_and_require_metadata(self):
         source = (
             '{"Private", fn, 4, 0x461fc, "CoreFoundationLib", ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},'

@@ -167,7 +167,7 @@ def native_entries(source):
         entries[scope] = {"offset": int(offset, 16), "library": "PrivateInterfaceLib", "companion_only": True}
         companion_scopes.add(scope)
     companion_vector_rows = re.findall(
-        r"\bCARBON_COMPANION_VECTOR\(\s*(PrivateInterfaceLib|DisplayLib|PCCardLib)\s*,\s*(\w+)\s*,\s*(0x[0-9a-f]+)"
+        r"\bCARBON_COMPANION_VECTOR\(\s*(PrivateInterfaceLib|DisplayLib|PCCardLib|InterfaceLib|CursorDevicesLib|QuickdrawLib)\s*,\s*(\w+)\s*,\s*(0x[0-9a-f]+)"
         r"\s*,\s*0x[0-9a-f]+\s*,\s*0x[0-9a-f]+\s*,\s*0x[0-9a-f]+\s*,\s*u?int(?:8|16|32)_t\s*\)",
         invocations,
     )
@@ -181,7 +181,23 @@ def native_entries(source):
     )
     if len(sound_plugin_rows) != len(re.findall(r"\bCARBON_SOUND_PLUGIN\(", invocations)):
         raise ValueError("Unparsed Sound plug-in binding")
-    for library, name, offset in companion_vector_rows + sound_plugin_rows:
+    companion_os_rows = re.findall(
+        r"\bCARBON_COMPANION_OS_VECTOR\(\s*(PrivateInterfaceLib|InterfaceLib)\s*,\s*(\w+)\s*,\s*(0x[0-9a-f]+)"
+        r"\s*,\s*0x[0-9a-f]+\s*,\s*0x[0-9a-f]+\s*,\s*0x[0-9a-f]+\s*,\s*[01]\s*,\s*0x[0-9a-f]+"
+        r"\s*,\s*u?int(?:8|16|32)_t\s*\)",
+        invocations,
+    )
+    if len(companion_os_rows) != len(re.findall(r"\bCARBON_COMPANION_OS_VECTOR\(", invocations)):
+        raise ValueError("Unparsed companion OS trap binding")
+    interface_memory_rows = re.findall(
+        r"\bCARBON_INTERFACE_LOW_MEMORY\(\s*(LM(?:Get|Set)\w+)\s*,\s*(0x[0-9a-f]+)\s*,\s*0x[0-9a-f]+"
+        r"\s*,\s*interface_(?:(?:load|store)_(?:signed_)?(?:byte|word|long)|copy_long|cursor_(?:read|write))\s*\)",
+        invocations,
+    )
+    if len(interface_memory_rows) != len(re.findall(r"\bCARBON_INTERFACE_LOW_MEMORY\(", invocations)):
+        raise ValueError("Unparsed InterfaceLib low-memory binding")
+    overlay_rows = companion_os_rows + [("InterfaceLib", name, offset) for name, offset in interface_memory_rows]
+    for library, name, offset in companion_vector_rows + sound_plugin_rows + overlay_rows:
         scope = (library, name)
         if scope in companion_scopes:
             raise ValueError(f"Duplicate native binding: {name}")
@@ -302,7 +318,8 @@ class ReferenceBodies:
         return dict(entry, kind="executable")
 
 
-def audit(reference, native, imports=(), observed=(), companions=None, reference_bodies=None):
+def audit(reference, native, imports=(), observed=(), companions=None, reference_bodies=None,
+          partial_companions=()):
     if "CarbonLib" in (companions or {}):
         raise ValueError("CarbonLib metadata belongs in the main reference, not companion metadata")
     companions = {name: reference_exports(metadata) for name, metadata in (companions or {}).items()}
@@ -320,8 +337,10 @@ def audit(reference, native, imports=(), observed=(), companions=None, reference
             continue
         if location.get("companion_only"):
             library = location["library"]
-            item = companions.get(library, {}).get(name, {})
-            if item.get("symbol_class") not in (0, 2) or item.get("code_offset") != location["offset"]:
+            item = companions.get(library, {}).get(name)
+            if item is None and library in partial_companions:
+                continue
+            if not item or item.get("symbol_class") not in (0, 2) or item.get("code_offset") != location["offset"]:
                 raise ValueError(f"Missing or mismatched companion reference: {library}:{name}")
             continue
         if name not in exports:
@@ -388,6 +407,7 @@ def audit(reference, native, imports=(), observed=(), companions=None, reference
         }
     }
     unverified_companion_reexports = []
+    unverified_partial_companion_bindings = []
     for library, items in companions.items():
         bindings = {name: item for name, item in definitions if item["library"] == library}
         for name, binding in bindings.items():
@@ -397,6 +417,9 @@ def audit(reference, native, imports=(), observed=(), companions=None, reference
             # separately saved companion may be from another System release.
             if item is None and name in main_native and exports[name].get("section") == -3:
                 unverified_companion_reexports.append({"library": library, "name": name})
+                continue
+            if item is None and library in partial_companions:
+                unverified_partial_companion_bindings.append({"library": library, "name": name})
                 continue
             item = item or {}
             if item.get("symbol_class") not in classes:
@@ -426,6 +449,10 @@ def audit(reference, native, imports=(), observed=(), companions=None, reference
         "unverified_companion_reexports": sorted(
             unverified_companion_reexports, key=lambda item: (item["library"], item["name"])
         ),
+        "partial_companion_libraries": sorted(partial_companions),
+        "unverified_partial_companion_bindings": sorted(
+            unverified_partial_companion_bindings, key=lambda item: (item["library"], item["name"])
+        ),
         "pending_reference_exports": len(pending),
         "application_imports": len(rows),
         "application_native_imports": sum(row["native_archive"] for row in rows),
@@ -454,6 +481,13 @@ def main():
         metavar="LIBRARY=PATH",
         help="Companion PEF metadata; otherwise discover sibling data-LIBRARY/pef.json",
     )
+    parser.add_argument(
+        "--partial-companion-reference",
+        action="append",
+        default=[],
+        metavar="LIBRARY=PATH",
+        help="PEF overlay metadata for a subset of the library exports",
+    )
     parser.add_argument("--application", type=Path, help="Optional local PPC PEF application")
     parser.add_argument(
         "--trace", type=Path, help="Optional ROMAW stderr trace, measuring calls rather than API completeness"
@@ -463,15 +497,16 @@ def main():
     sources = [
         ROOT / "carbonlib/src" / name
         for name in ("exports.c", "cf_key_entries.h", "nqd_entries.h", "multimedia_upp_entries.h", "telephone_entries.h",
-                     "private_low_memory_entries.h", "companion_vector_entries.h", "sound_plugin_entries.h")
+                     "private_low_memory_entries.h", "companion_vector_entries.h", "sound_plugin_entries.h", "interface_overlay_entries.h")
     ]
     native = native_entries("\n".join(source.read_text() for source in sources))
     companion_paths = {}
-    for item in args.companion_reference:
+    for item in args.companion_reference + args.partial_companion_reference:
         name, separator, path = item.partition("=")
         if not separator or not name or not path or name == "CarbonLib" or name in companion_paths:
             parser.error("Companion references must use distinct non-CarbonLib LIBRARY=PATH names")
         companion_paths[name] = Path(path)
+    partial_companions = {item.partition("=")[0] for item in args.partial_companion_reference}
     for item in native.values():
         library = item["library"]
         if library and library not in companion_paths:
@@ -482,7 +517,8 @@ def main():
     imports = application_imports(args.application) if args.application else []
     observed = trace_symbols(args.trace.read_text(errors="replace")) if args.trace else ()
     bodies = ReferenceBodies({"CarbonLib": args.reference, **companion_paths})
-    report = audit(json.loads(args.reference.read_text()), native, imports, observed, companions, bodies)
+    report = audit(json.loads(args.reference.read_text()), native, imports, observed, companions, bodies,
+                   partial_companions=partial_companions)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2, ensure_ascii=True) + "\n", encoding="utf-8", newline="\n")
     print(json.dumps({key: value for key, value in report.items() if key not in {"pending", "application"}}, indent=2))

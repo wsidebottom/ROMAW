@@ -21720,6 +21720,15 @@ def private_low_memory_operations(probe):
     p.emit(0x809E1914)
     p.equal("Private InterfaceLib forwards the menu bar rectangle pointer")
 
+    find("GetZoneCompatibilityFlags", getter)
+    p.emit(0x81600690, 0x917E1820, 0x397E1800, 0x91600690)
+    dispatch(getter, 0x01234568)
+    p.emit(0x817E1820, 0x91600690)
+    p.expect(0xEF87, "Private InterfaceLib zero-extends the zone compatibility flags")
+    for index, value in enumerate((0x1F, 0xA0A4, 0x01234568)):
+        p.emit(0x807E0000 | (0x1910 + 4 * index))
+        p.expect(value, f"The zone compatibility wrapper forwards operand {index + 1}")
+
     find("LMGetOmegaSANE", getter)
     dispatch(getter, 0xABCDFFFF)
     p.emit(0xA8800B6A)
@@ -21856,6 +21865,62 @@ def companion_register_dispatch(probe):
         probe.arguments((request,), 0)
         p.emit(0x809E1914)
         p.equal(f"{name} forwards the Card Services request pointer")
+
+
+def interface_overlay_operations(probe):
+    p = probe.p
+    _, connection = probe.far_raw(bytes(8))
+    entry = connection + 4
+
+    def pascal(text):
+        encoded = text.encode("ascii")
+        return probe.far_raw(bytes((len(encoded),)) + encoded)
+
+    def lookup(library, name):
+        probe.call("GetSharedLibrary", [pascal(library), 0x70777063, 1, probe.ptr(connection), 0, 0])
+        p.expect(0, f"Open {library} through the classic runtime loader")
+        probe.call("FindSymbol", [probe.slot(connection), pascal(name), probe.ptr(entry), 0])
+        p.expect(0, f"Resolve {name} through the classic runtime loader")
+
+    def dispatch(args):
+        probe.arguments(args, 0)
+        # Resolve the transition vector through a volatile register above r5.
+        offset = entry
+        p.emit(0x3D9E0000 | ((offset + 0x8000) >> 16), 0x818C0000 | (offset & 0xFFFF),
+               0x800C0000, 0x804C0004, 0x7C0903A6, 0x4E800421, 0x7FC2F378)
+
+    calls = (
+        ("InterfaceLib", "UTFindDrive", 0xE90, (0xABCD8156, 0x12345678),
+         -4217, (0xF, -32426, 0x12345678)),
+        ("InterfaceLib", "FlushCodeCacheRange", 0x660, (0x12345678, 0x87654321),
+         -4217, (9, 0xA098, 0x12345678, 0x87654321)),
+        ("CursorDevicesLib", "CursorDeviceMove", 0x196C, (0x11223344, -19, 21),
+         -4217, (0, 0x11223344, -19, 21)),
+        ("QuickdrawLib", "GetAllDevicesRealMode", 0x1D80, (),
+         0xABCDEF87, (8,)),
+    )
+    for library, name, vector, args, result, incoming in calls:
+        lookup(library, name)
+        p.emit(0x81600000 | vector, 0x917E1820, 0x397E1800, 0x91600000 | vector)
+        dispatch(args)
+        p.emit(0x817E1820, 0x91600000 | vector)
+        p.expect(result, f"{name} returns the live vector result")
+        for index, value in enumerate(incoming):
+            p.emit(0x807E0000 | (0x1910 + 4 * index))
+            p.expect(value, f"{name} forwards vector operand {index + 1}")
+
+    saved = probe.far_raw(bytes(4))[1]
+    probe.arguments((probe.ptr(saved),), 0)
+    p.emit(0x89600290, 0x91630000)
+    lookup("InterfaceLib", "LMSetPortAInfo")
+    dispatch((0x12ABCD81,))
+    lookup("InterfaceLib", "LMGetPortAInfo")
+    dispatch(())
+    p.expect(0x81, "InterfaceLib port-A access preserves the original byte width")
+    p.emit(0x88600290)
+    p.expect(0x81, "InterfaceLib port-A setter writes the live low-memory byte")
+    probe.arguments((probe.slot(saved),), 0)
+    p.emit(0x98600290)
 
 
 def sound_plugin_operations(probe):
@@ -23593,6 +23658,7 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
             probe.section("Driver Services atomics", lambda: driver_services_atomics(probe))
             probe.section("Telephone, Power, Display and Card Services dispatch", lambda: companion_register_dispatch(probe))
             probe.section("Sound Hardware and Sound I/O plug-in dispatch", lambda: sound_plugin_operations(probe))
+            probe.section("InterfaceLib overlays and cursor trap dispatch", lambda: interface_overlay_operations(probe))
             probe.section("Private Toolbox low-memory accessors", lambda: private_low_memory_operations(probe))
             probe.section("QuickTime callbacks and Classic network records", lambda: classic_multimedia_and_network_records(probe))
             probe.section("Classic Textension object state", lambda: classic_textension_state_operations(probe))

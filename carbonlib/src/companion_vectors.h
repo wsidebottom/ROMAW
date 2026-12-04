@@ -18,6 +18,12 @@ enum {
     companion_vector_toc_DisplayLib = 4,
     companion_vector_size_PCCardLib = 0x7b0,
     companion_vector_toc_PCCardLib = 4,
+    companion_vector_size_InterfaceLib = 0xbd64,
+    companion_vector_toc_InterfaceLib = 0x1ac,
+    companion_vector_size_CursorDevicesLib = 0x414,
+    companion_vector_toc_CursorDevicesLib = 4,
+    companion_vector_size_QuickdrawLib = 0x294,
+    companion_vector_toc_QuickdrawLib = 4,
 };
 
 static bool companion_vector_is_installed(uint32_t vector)

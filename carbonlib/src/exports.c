@@ -955,6 +955,7 @@ static int carbon_TransliterateText(ROMlib_carbon_ppc_frame* call)
 #include "telephone_companion.h"
 #include "private_low_memory.h"
 #include "companion_vectors.h"
+#include "interface_overlays.h"
 #include "sound_plugins.h"
 #include "code_fragments.h"
 #include "navigation.h"
@@ -5538,6 +5539,15 @@ static const ROMlib_carbon_export exports[] = {
      ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
 #include "companion_vector_entries.h"
 #undef CARBON_COMPANION_VECTOR
+#define CARBON_COMPANION_OS_VECTOR(library, name, offset, vector, info, trap, position, selector, result_type) \
+    {#name, carbon_os_companion_##name, ROMLIB_CARBON_PPC_FRAME, offset, #library,                              \
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+#define CARBON_INTERFACE_LOW_MEMORY(name, offset, address, transfer) \
+    {#name, carbon_interface_memory_##name, ROMLIB_CARBON_PPC_FRAME, offset, "InterfaceLib", \
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+#include "interface_overlay_entries.h"
+#undef CARBON_INTERFACE_LOW_MEMORY
+#undef CARBON_COMPANION_OS_VECTOR
 #define CARBON_SOUND_PLUGIN(library, name, offset, slot, shift, byte, missing, result_type) \
     {#name, carbon_sound_plugin_##name, ROMLIB_CARBON_PPC_FRAME, offset, #library, \
      ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
