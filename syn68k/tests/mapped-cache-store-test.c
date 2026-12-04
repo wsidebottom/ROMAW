@@ -411,8 +411,9 @@ static void compound(unsigned mode)
                     }
 }
 
-static void numeric_pending(unsigned mode)
+static void numeric_pending(unsigned mode, unsigned snan)
 {
+    unsigned vector = snan ? 54 : 49, output = snan ? 0x8123 : 2;
     for (unsigned copyback = 0; copyback < 2; ++copyback)
         for (unsigned trace = 0; trace < 3; ++trace)
             for (unsigned offset = 0; offset < 2; ++offset)
@@ -425,13 +426,13 @@ static void numeric_pending(unsigned mode)
                     EM_A0 = target;
                     mmu.dtt[0] = copyback ? 0xc020 : 0xc040;
                     cpu_state.fpu.null_state = 0;
-                    cpu_state.fpu.fpcr = 0x0200; /* Enabled INEX2: conversion of 1.5 to word. */
+                    cpu_state.fpu.fpcr = snan ? 0 : 0x0200; /* Masked SNAN or enabled INEX2. */
                     cpu_state.fpu.fpiar = 0x8000;
-                    cpu_state.fpu.regs[0].exponent = 0x3fff;
-                    cpu_state.fpu.regs[0].significand = UINT64_C(0xc000000000000000);
+                    cpu_state.fpu.regs[0].exponent = snan ? 0x7fff : 0x3fff;
+                    cpu_state.fpu.regs[0].significand = snan ? UINT64_C(0x8123456789abcdef) : UINT64_C(0xc000000000000000);
                     put(0x8000, 2, 0xf218);
                     put(0x8002, 2, 0x7000);
-                    put(49 * 4, 4, 0x8300);
+                    put(vector * 4, 4, 0x8300);
                     for (unsigned way = 0; way < (copyback ? 4u : 1u); ++way)
                         seed((copyback ? 0xa040 : 0x9040) + way * 0x400, 15, way);
                     any_victim = 1;
@@ -439,8 +440,8 @@ static void numeric_pending(unsigned mode)
                     Syn68kMappedRun run;
                     assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
                     assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.step.vector == 2 && run.step.store_state == 2 &&
-                           run.step.fpu_vector == 49 && cpu.pc == 0x8004 && EM_A0 == target + 2 &&
-                           cpu_state.fpu.pending_vector == 49);
+                           run.step.fpu_vector == vector && cpu.pc == 0x8004 && EM_A0 == target + 2 &&
+                           cpu_state.fpu.pending_vector == vector);
                     unsigned pending = !copyback || offset;
                     assert(run.step.access.completed == (copyback ? offset ? 1u : 2u : 0u));
                     unsigned frame_size = cpu_state.fpu.frame_size;
@@ -455,12 +456,12 @@ static void numeric_pending(unsigned mode)
                     assert(visible(sp + 12, 2) == 0x8060 && !visible(sp + 14, 2) &&
                            visible(sp + 16, 2) == (pending ? 0xc5 : 0) && !visible(sp + 18, 2));
                     assert(visible(sp + 20, 4) == failed_push && visible(sp + 40, 4) == failed_push);
-                    assert(visible(sp + 32, 4) == (pending ? target : 0) && visible(sp + 36, 4) == (pending ? 2 : 0));
+                    assert(visible(sp + 32, 4) == (pending ? target : 0) && visible(sp + 36, 4) == (pending ? output : 0));
                     assert(syn68k_mapped_cpu_run(&cpu, steps, &run));
-                    assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.step.vector == 49 && run.step.format == 3 &&
+                    assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.step.vector == vector && run.step.format == 3 &&
                            run.step.fault_address == target && cpu.pc == 0x8004);
-                    assert(visible(target, 2) == 2 && EM_A0 == target + 2 && cpu_state.fpu.frame_size == frame_size &&
-                           cpu_state.fpu.pending_vector == 49 && !memcmp(frame, cpu_state.fpu.frame, sizeof frame));
+                    assert(visible(target, 2) == output && EM_A0 == target + 2 && cpu_state.fpu.frame_size == frame_size &&
+                           cpu_state.fpu.pending_vector == vector && !memcmp(frame, cpu_state.fpu.frame, sizeof frame));
                     assert(syn68k_mapped_exception_enter(&cpu, &run.step, 0, &delivery));
                     assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == 0x8300);
                     ++cases;
@@ -653,7 +654,8 @@ int main(int argc, char** argv)
     for (unsigned mode = 0; mode < 3; ++mode) {
         scalar(mode);
         compound(mode);
-        numeric_pending(mode);
+        numeric_pending(mode, 0);
+        numeric_pending(mode, 1);
         descriptor_store(mode);
         invalid_metadata(mode);
     }
