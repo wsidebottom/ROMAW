@@ -1211,6 +1211,20 @@ PUBLIC int ROMlib_carbon_format_text(const ROMlib_carbon_ppc_frame* call, unsign
                                   format_word + 1, text, length);
 }
 
+PUBLIC int ROMlib_carbon_format_stdclib_stream(const ROMlib_carbon_ppc_frame* call, unsigned format_word, int uses_va_list,
+                                         char** text, size_t* length)
+{
+    if (!ppc_active_context || !call || format_word >= NELEM(call->words) - 1)
+        return 0;
+    ROMlib_ppc_registers regs = {0};
+    regs.gpr[1] = call->stack;
+    memcpy(regs.gpr + 3, call->words, sizeof call->words);
+    if (uses_va_list)
+        regs.gpr[5] = call->words[format_word + 1];
+    return ROMlib_ppc_format_stdclib_stream(&regs, ppc_memory, ppc_active_context, call->words[format_word],
+                                            format_word + 1, uses_va_list, text, length);
+}
+
 PUBLIC uint32_t ROMlib_carbon_pm_log_storage(void)
 {
     return ppc_active_context ? ppc_carbon_pm_log_storage(ppc_active_context) : 0;

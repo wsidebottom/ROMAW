@@ -3240,13 +3240,173 @@ static int carbon_std__wrtchk(ROMlib_carbon_ppc_frame* call)
     return stdlib_companion_stream_write_ready(&reference, stream, &call->words[0]);
 }
 
+static int stdlib_companion_refill(const ROMlib_carbon_reference* ref, uint32 stream, uint32* result)
+{
+    uint16 flags;
+    if (!stream || stream > UINT32_MAX - 0x17 || !toolbox_utils_read_half(stream + 0x12, &flags))
+        return 0;
+    *result = UINT32_MAX;
+    if (!(flags & 0x81))
+        return 1;
+    if (!toolbox_utils_write_half(stream + 0x12, flags | 1))
+        return 0;
+    if (flags & 0x10)
+        return 1;
+
+    uint32 base;
+    if (!cfp_get(stream + 8, &base))
+        return 0;
+    if (!base && !cfp_private(ref, 0x14bd4, &stream, 1, NULL))
+        return 0;
+    if (!cfp_get(stream + 8, &base) || !toolbox_utils_read_half(stream + 0x12, &flags))
+        return 0;
+    if (flags & 0x100) {
+        const uint32 streams = cfp_toc(ref, (uint32)-0x1e0), end_slot = cfp_toc(ref, (uint32)-0x70);
+        uint32 limit;
+        if (!streams || !end_slot || !cfp_get(end_slot, &limit))
+            return 0;
+        for (uint32 file = streams; file < limit; file += 0x18) {
+            uint16 other_flags;
+            if (file > UINT32_MAX - 0x18 || !toolbox_utils_read_half(file + 0x12, &other_flags))
+                return 0;
+            if ((other_flags & 0x102) == 0x102) {
+                uint32 status;
+                if (!cfp_private(ref, 0x1470c, &file, 1, &status))
+                    return 0;
+                if (status == UINT32_MAX)
+                    return 1;
+                if (!cfp_get(end_slot, &limit))
+                    return 0;
+            }
+        }
+    }
+    uint16 size = 1, descriptor;
+    if (!(flags & 4) && !toolbox_utils_read_half(stream + 0x10, &size))
+        return 0;
+    if (!base || !toolbox_utils_read_half(stream + 0x14, &descriptor) || !cfp_write(stream + 4, base))
+        return 0;
+    const uint32 read[] = {descriptor, base, size};
+    uint32 actual;
+    if (!cfp_private(ref, 0x148d4, read, NELEM(read), &actual))
+        return 0;
+    if ((int32)actual > 0) {
+        Byte value;
+        if (!toolbox_utils_read_byte(base, &value) || !cfp_write(stream, actual - 1) ||
+            !cfp_write(stream + 4, base + 1))
+            return 0;
+        *result = value;
+        return 1;
+    }
+    if (!toolbox_utils_read_half(stream + 0x12, &flags))
+        return 0;
+    if (!actual) {
+        flags |= 0x10;
+        if (flags & 0x80)
+            flags &= ~1;
+    }
+    else
+        flags |= 0x20;
+    return toolbox_utils_write_half(stream + 0x12, flags) && cfp_write(stream, 0);
+}
+
+static int carbon_std__filbuf(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = stdlib_companion_reference("_filbuf", 0x11334, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    return stdlib_companion_refill(&ref, call->words[0], &call->words[0]);
+}
+
+static int stdlib_companion_insert_byte(uint32 stream, uint32 cursor, Byte value)
+{
+    Byte* byte = cursor ? ROMlib_carbon_try_guest_memory(cursor, 1, 1) : NULL;
+    if (!byte || cursor == UINT32_MAX || !cfp_write(stream + 4, cursor + 1))
+        return 0;
+    *byte = value;
+    return 1;
+}
+
+static int stdlib_companion_overflow(const ROMlib_carbon_reference* ref, uint32 stream, Byte value, uint32* result)
+{
+    *result = UINT32_MAX;
+    /* After one normal flush, a line-buffered or unbuffered stream can take the direct path. */
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        uint16 flags;
+        uint32 base, cursor, limit, count, status;
+        if (!stream || stream > UINT32_MAX - 0x17 || !toolbox_utils_read_half(stream + 0x12, &flags) ||
+            !cfp_get(stream + 4, &cursor))
+            return 0;
+        if ((flags & 0x52) == 0x42) {
+            if (!cfp_get(stream + 0xc, &limit))
+                return 0;
+            if (cursor < limit) {
+                if (!stdlib_companion_insert_byte(stream, cursor, value) ||
+                    (value == '\r' && !stdlib_companion_flush_buffer(ref, stream, &status)))
+                    return 0;
+                if (value != '\r' || status != UINT32_MAX)
+                    *result = value;
+                return 1;
+            }
+        }
+        if ((flags & 0x16) == 6) {
+            uint16 descriptor;
+            if (!toolbox_utils_read_half(stream + 0x14, &descriptor))
+                return 0;
+            const uint32 write[] = {descriptor, US_TO_SYN68K(&value), 1};
+            if (!cfp_private(ref, 0x14a0c, write, NELEM(write), &status))
+                return 0;
+            if (status == 1) {
+                *result = value;
+                return 1;
+            }
+            return toolbox_utils_read_half(stream + 0x12, &flags) &&
+                   toolbox_utils_write_half(stream + 0x12, flags | 0x20);
+        }
+        if (!cfp_get(stream + 8, &base) || !cfp_get(stream, &count))
+            return 0;
+        if ((flags & 0x12) != 2 || !base || (cursor == base && !count && !(flags & 0x44))) {
+            if (!stdlib_companion_stream_write_ready(ref, stream, &status))
+                return 0;
+            if (status)
+                return 1;
+        }
+        if (!stdlib_companion_flush_buffer(ref, stream, &status))
+            return 0;
+        if (status == UINT32_MAX)
+            break;
+        if (!cfp_get(stream, &count) || !cfp_write(stream, count - 1))
+            return 0;
+        if ((int32)(count - 1) >= 0) {
+            if (!cfp_get(stream + 4, &cursor) || !stdlib_companion_insert_byte(stream, cursor, value))
+                return 0;
+            break;
+        }
+    }
+    uint16 flags;
+    if (!toolbox_utils_read_half(stream + 0x12, &flags))
+        return 0;
+    if (!(flags & 0x20))
+        *result = value;
+    return 1;
+}
+
+static int carbon_std__flsbuf(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = stdlib_companion_reference("_flsbuf", 0x11bbc, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    return stdlib_companion_overflow(&ref, call->words[1], call->words[0], &call->words[0]);
+}
+
 static int stdlib_companion_stream_read_byte(const ROMlib_carbon_reference* reference, uint32 stream, uint32* byte)
 {
     uint32 count, cursor;
     if (!cfp_get(stream, &count))
         return 0;
     if ((int32)count <= 0)
-        return cfp_private(reference, 0x14544, &stream, 1, byte);
+        return stdlib_companion_refill(reference, stream, byte);
 
     Byte value;
     if (!cfp_get(stream + 4, &cursor) || !toolbox_utils_read_byte(cursor, &value) || !cfp_write(stream, count - 1) ||
@@ -3458,6 +3618,61 @@ static int carbon_std_fwrite(ROMlib_carbon_ppc_frame* call)
     if (disposition != 1)
         return disposition == 2;
     return stdlib_companion_transfer_stream(&reference, call, true);
+}
+
+static int stdlib_companion_format_stream(ROMlib_carbon_ppc_frame* call, const char* name, uint32 entry,
+                                          bool standard_output, bool uses_va_list)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = stdlib_companion_reference(name, entry, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    uint32 stream = call->words[0];
+    if (standard_output) {
+        uint32 streams;
+        if (!cfp_get(US_TO_SYN68K(reference.toc) - 0x1e0, &streams) || streams > UINT32_MAX - 0x18)
+            return 0;
+        stream = streams + 0x18;
+    }
+    if (!stream || stream > UINT32_MAX - 0x14)
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+
+    char* text;
+    size_t length;
+    if (!ROMlib_carbon_format_stdclib_stream(call, standard_output ? 0 : 1, uses_va_list, &text, &length))
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+    Ptr bytes = length ? NewPtr(length) : NULL;
+    if (length && !bytes) {
+        free(text);
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+    }
+    if (bytes)
+        memcpy(bytes, text, length);
+    free(text);
+    ROMlib_carbon_ppc_frame write = {.words = {US_TO_SYN68K_CHECK0(bytes), 1, length, stream}};
+    const bool handled = stdlib_companion_transfer_stream(&reference, &write, true);
+    if (bytes)
+        DisposPtr(bytes);
+    uint16 flags;
+    if (!handled || !toolbox_utils_read_half(stream + 0x12, &flags))
+        return 0;
+    call->words[0] = (flags & 0x20) || write.words[0] != length ? UINT32_MAX : write.words[0];
+    return 1;
+}
+
+static int carbon_std_fprintf(ROMlib_carbon_ppc_frame* call)
+{
+    return stdlib_companion_format_stream(call, "fprintf", 0x7334, false, false);
+}
+
+static int carbon_std_vfprintf(ROMlib_carbon_ppc_frame* call)
+{
+    return stdlib_companion_format_stream(call, "vfprintf", 0x73a8, false, true);
+}
+
+static int carbon_std_vprintf(ROMlib_carbon_ppc_frame* call)
+{
+    return stdlib_companion_format_stream(call, "vprintf", 0x72e4, true, true);
 }
 
 static int carbon_std_perror(ROMlib_carbon_ppc_frame* call)
@@ -4342,6 +4557,774 @@ static int carbon_std__coRead(ROMlib_carbon_ppc_frame* call)
         return 1;
     return cfp_move(source + 0xc, port + 0xc, 8) &&
            stdlib_companion_fd_callback(&reference, source, 0xc, 0xf1, 0, 0, &call->words[0]);
+}
+
+
+static int carbon_std__coFAccess(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = stdlib_companion_reference("_coFAccess", 0x10608, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 toc = US_TO_SYN68K(ref.toc), command = call->words[1], output = call->words[2];
+    const uint32 match[] = {call->words[0], toc + 0x1388};
+    uint32 compatible;
+    if (!cfp_private(&ref, 0x14c1c, match, NELEM(match), &compatible))
+        return 0;
+    if (!compatible) {
+        call->words[0] = UINT32_MAX;
+        return 1;
+    }
+    if (command != 0x6400) {
+        call->words[0] = 0x40000016;
+        return 1;
+    }
+    uint16 mode;
+    return toolbox_utils_read_half(toc + 0x135c, &mode) &&
+           cfp_private(&ref, mode > 2 ? 0x14bbc : 0x14ba4, &output, 1, &call->words[0]);
+}
+
+static int carbon_std__coWrite(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = stdlib_companion_reference("_coWrite", 0x10884, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 port = call->words[0];
+    uint32 handle, record;
+    Byte console;
+    if (!stdlib_companion_lock_console(&ref, port, &handle, &record, &console))
+        return 0;
+    if (console) {
+        if (!cfp_private(&ref, 0x14b8c, &port, 1, &call->words[0]))
+            return 0;
+        return call->words[0] || stdlib_companion_fd_callback(&ref, port, 0x10, 0xf1, 0, 0, &call->words[0]);
+    }
+    uint32 fd, target;
+    if (!cfp_get(record + 4, &fd))
+        return 0;
+    call->words[0] = 9;
+    if (fd == (uint32)-0x7ff8)
+        return 1;
+    uint32 buffer, count;
+    if (!stdlib_companion_get_io_port(&ref, record + 4, &target) || !cfp_get(port + 0xc, &buffer) ||
+        !cfp_get(port + 0x10, &count))
+        return 0;
+    if (!target)
+        return cfp_write(port + 0xc, 0) && cfp_write(port + 0x10, buffer + count);
+    return cfp_move(target + 0xc, port + 0xc, 8) &&
+           stdlib_companion_fd_callback(&ref, target, 0x10, 0xf1, 0, 0, &call->words[0]) &&
+           cfp_move(port + 0xc, target + 0xc, 8);
+}
+
+static int carbon_std__coIoctl(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = stdlib_companion_reference("_coIoctl", 0x109bc, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 port = call->words[0], command = call->words[1], argument = call->words[2];
+    uint32 handle, record;
+    Byte console;
+    if (!stdlib_companion_lock_console(&ref, port, &handle, &record, &console))
+        return 0;
+    if (console) {
+        if (!cfp_private(&ref, 0x14b8c, &port, 1, &call->words[0]))
+            return 0;
+        return call->words[0] ||
+               stdlib_companion_fd_callback(&ref, port, 0x14, 0xff1, command, argument, &call->words[0]);
+    }
+    call->words[0] = command == 0x6602 ? 0 : 22;
+    if (command != 0x6601)
+        return 1;
+    call->words[0] = 9;
+    for (unsigned i = 0; i < 2; ++i) {
+        uint32 fd, target;
+        if (!cfp_get(handle, &record) || !cfp_get(record + 4 * i, &fd))
+            return 0;
+        if (fd == (uint32)-0x7ff8)
+            continue;
+        if (!stdlib_companion_get_io_port(&ref, record + 4 * i, &target))
+            return 0;
+        if (!target) {
+            call->words[0] = 9;
+            return 1;
+        }
+        if (!stdlib_companion_fd_callback(&ref, target, 0x14, 0xff1, command, argument, &call->words[0]))
+            return 0;
+        if (call->words[0])
+            return 1;
+    }
+    return 1;
+}
+
+static int carbon_std__GetAliasInfo(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = stdlib_companion_reference("_GetAliasInfo", 0xde74, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    const FSSpec* spec = desktop_items_spec(call->words[0]);
+    Byte* is_folder = call->words[2] ? ROMlib_carbon_try_guest_memory(call->words[2], 1, 1) : NULL;
+    Byte* is_alias = call->words[3] ? ROMlib_carbon_try_guest_memory(call->words[3], 1, 1) : NULL;
+    if (!spec || !is_folder || !is_alias)
+        return 0;
+    CInfoPBRec info;
+    OSErr status = desktop_items_lookup(spec, &info);
+    const bool directory = info.hFileInfo.ioFlAttrib & desktop_item_directory;
+    const bool alias = !directory && (CW(info.hFileInfo.ioFlFndrInfo.fdFlags) & desktop_item_alias);
+    *is_folder = directory;
+    *is_alias = alias;
+    if ((Byte)call->words[1] && alias) {
+        static const uint32 folder_alias_types[] = {
+            TICK("drop"), TICK("faam"), TICK("fact"), TICK("fadr"), TICK("faet"),
+            TICK("faex"), TICK("famn"), TICK("fapf"), TICK("fapn"), TICK("fash"),
+            TICK("fast"), TICK("fasy"), TICK("fdrp"), TICK("fldr"), TICK("flpy"),
+            TICK("hdsk"), TICK("srvr"), TICK("trsh"),
+        };
+        const uint32 type = CL(info.hFileInfo.ioFlFndrInfo.fdType);
+        for (unsigned i = 0; i < NELEM(folder_alias_types); ++i)
+            if (type == folder_alias_types[i]) {
+                *is_folder = 1;
+                break;
+            }
+    }
+    call->words[0] = (int32)status;
+    return 1;
+}
+
+static int stdlib_resolve_alias_spec(const ROMlib_carbon_reference* ref, uint32 spec_address, uint32 folder,
+                                    uint32 alias, bool allow_mount, uint32* result)
+{
+    const FSSpec* spec = desktop_items_spec(spec_address);
+    if (!spec)
+        return 0;
+    const FSSpec initial = *spec;
+    const uint32 args[] = {spec_address, 1, folder, alias};
+    if (!cfp_private(ref, allow_mount ? 0x14d3c : 0x1437c, args, NELEM(args), result))
+        return 0;
+    Byte was_alias;
+    if (!allow_mount || (int16)*result != fnfErr)
+        return 1;
+    if (!toolbox_utils_read_byte(alias, &was_alias))
+        return 0;
+    const FSSpec* updated = desktop_items_spec(spec_address);
+    if (!was_alias || !updated || initial.vRefNum != updated->vRefNum || initial.parID != updated->parID)
+        return 1;
+
+    const uint32 compare[] = {US_TO_SYN68K(initial.name), spec_address + offsetof(FSSpec, name)};
+    uint32 order;
+    if (!cfp_private(ref, 0x142d4, compare, NELEM(compare), &order))
+        return 0;
+    if (!order)
+        *result = (uint32)(int32)-9;
+    return 1;
+}
+
+static int stdlib_resolve_file_alias(const ROMlib_carbon_reference* ref, uint32 volume, uint32 directory,
+                                      uint32 path, Byte follow_mount, Byte follow, uint32 spec, uint32 folder,
+                                      uint32 traversed, uint32 alias_address, uint32* result)
+{
+    Byte* resolved = folder ? ROMlib_carbon_try_guest_memory(folder, 1, 1) : NULL;
+    Byte* any_alias = traversed ? ROMlib_carbon_try_guest_memory(traversed, 1, 1) : NULL;
+    if (!spec || !ROMlib_carbon_try_guest_memory(spec, sizeof(FSSpec), 1) || !resolved || !any_alias || !alias_address)
+        return 0;
+    const uint32 make[] = {volume, directory, path, spec};
+    uint32 status;
+    if (!cfp_private(ref, 0x14d24, make, NELEM(make), &status))
+        return 0;
+    if (!(int16)status || (int16)status == fnfErr) {
+        const bool without_mount = !follow_mount && follow;
+        if (!stdlib_resolve_alias_spec(ref, spec, folder, alias_address, !without_mount, &status))
+            return 0;
+        if ((int16)status == fnfErr && !follow)
+            status = (uint32)(int32)dirNFErr;
+        if (!(int16)status || (int16)status == fnfErr) {
+            Byte alias;
+            if (!toolbox_utils_read_byte(alias_address, &alias))
+                return 0;
+            if (without_mount && alias)
+                *resolved = 0;
+            *any_alias = *any_alias || alias;
+        }
+    }
+    *result = status;
+    return 1;
+}
+
+static int carbon_std__ResolveFileAlias(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = stdlib_companion_reference("_ResolveFileAlias", 0xe068, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    uint32 alias;
+    if (!ROMlib_carbon_frame_word(call, 8, &alias))
+        return 0;
+    return stdlib_resolve_file_alias(&ref, (int32)(int16)call->words[0], call->words[1], call->words[2], call->words[3],
+                                     call->words[4], call->words[5], call->words[6], call->words[7], alias,
+                                     &call->words[0]);
+}
+
+static int stdlib_resolve_short_folders(const ROMlib_carbon_reference* ref, uint32 volume, uint32 directory,
+                                        uint32 path, Byte mount, uint32 spec, uint32 folder, uint32 traversed,
+                                        uint32 alias, uint32* result)
+{
+    FSSpec* destination = spec ? ROMlib_carbon_try_guest_memory(spec, sizeof(FSSpec), 1) : NULL;
+    Byte* is_folder = folder ? ROMlib_carbon_try_guest_memory(folder, 1, 1) : NULL;
+    Byte* used_alias = traversed ? ROMlib_carbon_try_guest_memory(traversed, 1, 1) : NULL;
+    Byte* is_alias = alias ? ROMlib_carbon_try_guest_memory(alias, 1, 1) : NULL;
+    Byte length = 0;
+    if (!destination || !is_folder || !used_alias || !is_alias || (path && !toolbox_utils_read_byte(path, &length)))
+        return 0;
+    if (!length) {
+        *is_folder = *used_alias = *is_alias = 0;
+        const uint32 make[] = {volume, directory, path, spec};
+        if (!cfp_private(ref, 0x14d24, make, NELEM(make), result))
+            return 0;
+        const uint32 classify[] = {spec, 0, folder, alias};
+        return (int16)*result || cfp_private(ref, 0x1437c, classify, NELEM(classify), result);
+    }
+
+    const Byte* input = ROMlib_carbon_try_guest_memory(path, (uint32)length + 1, 0);
+    if (!input)
+        return 0;
+    Str255 saved, component;
+    memcpy(saved, input, (uint32)length + 1);
+    *used_alias = 0;
+    unsigned cursor = 1;
+    bool first = true;
+    do {
+        unsigned end = cursor;
+        const unsigned size_before_skip = end;
+        while (end < length && saved[end] == ':')
+            ++end;
+        if (end == length && end != size_before_skip && saved[end] == ':')
+            ++end;
+        while (end <= length && saved[end] != ':')
+            ++end;
+        const bool separated = end <= length && end > cursor;
+        if (first && separated && end == length) {
+            const uint32 make[] = {volume, directory, path, spec};
+            if (!cfp_private(ref, 0x14d24, make, NELEM(make), result))
+                return 0;
+            *is_folder = (int16)*result == noErr;
+            *is_alias = 0;
+            return 1;
+        }
+
+        unsigned count = 0;
+        if (!first) {
+            const unsigned name_size = destination->name[0];
+            if (name_size > 63 || name_size + 2 + end - cursor > 255)
+                return 0;
+            component[++count] = ':';
+            memcpy(component + count + 1, destination->name + 1, name_size);
+            count += name_size;
+            component[++count] = ':';
+            volume = (int32)(int16)CW(destination->vRefNum);
+            directory = CL(destination->parID);
+        }
+        const unsigned body_end = first && saved[cursor] != ':' && separated ? end + 1 : end;
+        memcpy(component + count + 1, saved + cursor, body_end - cursor);
+        component[0] = count + body_end - cursor;
+        if (!stdlib_resolve_file_alias(ref, volume, directory, US_TO_SYN68K(component), mount, !separated, spec, folder,
+                                       traversed, alias, result))
+            return 0;
+        if (!separated || ((int16)*result && (int16)*result != fnfErr))
+            return 1;
+        cursor = end + 1;
+        first = false;
+    } while (cursor <= length);
+    return 1;
+}
+
+static int carbon_std_ResolveFolderAliases(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = stdlib_companion_reference("ResolveFolderAliases", 0xe254, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    return stdlib_resolve_short_folders(&ref, (int32)(int16)call->words[0], call->words[1], call->words[2], call->words[3],
+                                        call->words[4], call->words[5], call->words[6], call->words[7], &call->words[0]);
+}
+
+static int carbon_std_MakeResolvedFSSpec(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = stdlib_companion_reference("MakeResolvedFSSpec", 0xe588, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 spec = call->words[3], folder = call->words[4], traversed = call->words[5], alias = call->words[6];
+    Byte* is_folder = folder ? ROMlib_carbon_try_guest_memory(folder, 1, 1) : NULL;
+    Byte* used_alias = traversed ? ROMlib_carbon_try_guest_memory(traversed, 1, 1) : NULL;
+    Byte* is_alias = alias ? ROMlib_carbon_try_guest_memory(alias, 1, 1) : NULL;
+    if (!spec || !ROMlib_carbon_try_guest_memory(spec, sizeof(FSSpec), 1) || !is_folder || !used_alias || !is_alias)
+        return 0;
+    uint32 status;
+    const uint32 make[] = {(uint32)(int32)(int16)call->words[0], call->words[1], call->words[2], spec};
+    if (!cfp_private(&ref, 0x14d24, make, NELEM(make), &status))
+        return 0;
+    if (!(int16)status) {
+        if (!stdlib_resolve_alias_spec(&ref, spec, folder, alias, true, &status))
+            return 0;
+        *used_alias = *is_alias;
+    }
+    else if ((int16)status == fnfErr) {
+        *used_alias = 0;
+        *is_alias = 0;
+        *is_folder = 0;
+    }
+    else {
+        if (!stdlib_resolve_short_folders(&ref, make[0], make[1], make[2], 1, spec, folder, traversed, alias, &status))
+            return 0;
+    }
+    call->words[0] = status;
+    return 1;
+}
+
+/* A long path is resumed at the colon before the last resolved directory name. */
+static unsigned stdlib_long_path_split(const Byte* tail, unsigned start)
+{
+    while (start > 0 && tail[start] != ':')
+        --start;
+    return start;
+}
+
+/* Make successive Pascal path prefixes fit in StdCLib's shared 256-byte scratch record. */
+static int stdlib_make_long_spec(uint32 input, uint32 scratch, int16 volume, uint32 directory, uint32 spec,
+                                 uint32* result)
+{
+    const Byte* path;
+    uint32 length;
+    if (!input || !scratch || !spec || !stdlib_companion_bytes(input, 32768, &path, &length) || length == 32768 ||
+        !ROMlib_carbon_try_guest_memory(spec, sizeof(FSSpec), 1))
+        return 0;
+    Byte* output = ROMlib_carbon_try_guest_memory(scratch, 256, 1);
+    if (!output)
+        return 0;
+    /* The caller may use the input buffer as Pascal scratch space. */
+    Byte* copy = malloc(length + 1);
+    if (!copy)
+        return 0;
+    memcpy(copy, path, length + 1);
+    const Byte* tail = copy;
+    OSErr status = noErr;
+    while (length > 255) {
+        const unsigned split = stdlib_long_path_split(tail, 254);
+        if (!split) {
+            status = bdNamErr;
+            break;
+        }
+        output[0] = split + 1;
+        memcpy(output + 1, tail, split + 1);
+        FSSpec prefix;
+        status = C_FSMakeFSSpec(volume, directory, output, &prefix);
+        if (status)
+            break;
+        const unsigned previous = stdlib_long_path_split(tail, split - 1);
+        if (!previous) {
+            status = bdNamErr;
+            break;
+        }
+        volume = CW(prefix.vRefNum);
+        directory = CL(prefix.parID);
+        tail += previous;
+        length -= previous;
+    }
+    if (!status) {
+        output[0] = length;
+        memcpy(output + 1, tail, length);
+        FSSpec* destination = ROMlib_carbon_try_guest_memory(spec, sizeof(FSSpec), 1);
+        if (!destination) {
+            free(copy);
+            return 0;
+        }
+        status = C_FSMakeFSSpec(volume, directory, output, destination);
+    }
+    free(copy);
+    *result = (int32)status;
+    return 1;
+}
+
+static int carbon_std_FSMakeFSSpec_Long(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = stdlib_companion_reference("FSMakeFSSpec_Long", 0xec78, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    return stdlib_make_long_spec(call->words[0], call->words[1], (int16)call->words[2], call->words[3], call->words[4],
+                                 &call->words[0]);
+}
+
+static int stdlib_resolve_long_folders(const ROMlib_carbon_reference* ref, uint32 volume, uint32 directory,
+                                       uint32 input, uint32 scratch, Byte mount, uint32 spec, uint32 folder,
+                                       uint32 traversed, uint32 alias, uint32* result)
+{
+    const Byte* path;
+    uint32 length;
+    if (!input || !scratch || !spec || !folder || !traversed || !alias ||
+        !stdlib_companion_bytes(input, 32768, &path, &length) || length == 32768)
+        return 0;
+    Byte* output = ROMlib_carbon_try_guest_memory(scratch, 256, 1);
+    if (!output || !ROMlib_carbon_try_guest_memory(traversed, 1, 1))
+        return 0;
+    Byte* copy = malloc(length + 1);
+    if (!copy)
+        return 0;
+    memcpy(copy, path, length + 1);
+    const Byte* tail = copy;
+    uint32 status = 0;
+    bool ok = true;
+    Byte any_alias = 0;
+    while (length > 255) {
+        const unsigned split = stdlib_long_path_split(tail, 254);
+        const unsigned previous = split ? stdlib_long_path_split(tail, split - 1) : 0;
+        if (!previous) {
+            status = (int32)bdNamErr;
+            break;
+        }
+        output[0] = split + 1;
+        memcpy(output + 1, tail, split + 1);
+        FSSpec prefix = {0};
+        Byte is_folder = 0, used_alias = 0, is_alias = 0;
+        ok = stdlib_resolve_short_folders(ref, volume, directory, scratch, mount, US_TO_SYN68K(&prefix),
+                                          US_TO_SYN68K(&is_folder), US_TO_SYN68K(&used_alias), US_TO_SYN68K(&is_alias),
+                                          &status);
+        if (!ok || (int16)status)
+            break;
+        any_alias |= used_alias;
+        volume = (int32)(int16)CW(prefix.vRefNum);
+        directory = CL(prefix.parID);
+        tail += previous;
+        length -= previous;
+    }
+    if (ok && !(int16)status) {
+        output[0] = length;
+        memcpy(output + 1, tail, length);
+        ok = stdlib_resolve_short_folders(ref, volume, directory, scratch, mount, spec, folder, traversed, alias,
+                                          &status);
+        if (ok && any_alias) {
+            Byte* used = ROMlib_carbon_try_guest_memory(traversed, 1, 1);
+            ok = used != NULL;
+            if (used)
+                *used |= any_alias;
+        }
+    }
+    free(copy);
+    *result = (int32)(int16)status;
+    return ok;
+}
+
+static int carbon_std_ResolveFolderAliases_Long(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = stdlib_companion_reference("ResolveFolderAliases_Long", 0xef20, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    uint32 alias;
+    if (!ROMlib_carbon_frame_word(call, 8, &alias))
+        return 0;
+    return stdlib_resolve_long_folders(&ref, (int32)(int16)call->words[0], call->words[1], call->words[2], call->words[3],
+                                       call->words[4], call->words[5], call->words[6], call->words[7], alias,
+                                       &call->words[0]);
+}
+
+static int carbon_std_MakeResolvedFSSpec_Long(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = stdlib_companion_reference("MakeResolvedFSSpec_Long", 0xf0dc, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 spec = call->words[4], folder = call->words[5], traversed = call->words[6], alias = call->words[7];
+    Byte* is_folder = folder ? ROMlib_carbon_try_guest_memory(folder, 1, 1) : NULL;
+    Byte* used_alias = traversed ? ROMlib_carbon_try_guest_memory(traversed, 1, 1) : NULL;
+    Byte* is_alias = alias ? ROMlib_carbon_try_guest_memory(alias, 1, 1) : NULL;
+    if (!is_folder || !used_alias || !is_alias)
+        return 0;
+    const int16 volume = (int16)call->words[0];
+    uint32 status;
+    if (!stdlib_make_long_spec(call->words[2], call->words[3], volume, call->words[1], spec, &status))
+        return 0;
+    if (!(int16)status) {
+        if (!stdlib_resolve_alias_spec(&ref, spec, folder, alias, true, &status))
+            return 0;
+        *used_alias = *is_alias;
+    }
+    else if ((int16)status == fnfErr) {
+        *is_folder = *used_alias = *is_alias = 0;
+    }
+    else {
+        if (!stdlib_resolve_long_folders(&ref, (int32)volume, call->words[1], call->words[2], call->words[3], 1,
+                                         spec, folder, traversed, alias, &status))
+            return 0;
+    }
+    call->words[0] = status;
+    return 1;
+}
+
+/* These two exports receive FSSpec by value in eighteen argument words. */
+static bool stdlib_path_spec_words(const ROMlib_carbon_ppc_frame* call, FSSpec* spec)
+{
+    uint32 words[(sizeof(FSSpec) + 3) / 4];
+    for (unsigned i = 0; i < NELEM(words); ++i) {
+        uint32 word;
+        if (!ROMlib_carbon_frame_word(call, i, &word))
+            return false;
+        words[i] = CL(word);
+    }
+    memcpy(spec, words, sizeof *spec);
+    return spec->name[0] <= 63;
+}
+
+static int stdlib_write_spec_path(FSSpec spec, uint32 address, uint32 capacity, bool c_string, uint32* result)
+{
+    uint32 used = spec.name[0];
+    if (!address || used > 63)
+        return 0;
+    if (capacity <= used) {
+        *result = (int32)bdNamErr;
+        return 1;
+    }
+    Byte* output = ROMlib_carbon_try_guest_memory(address, used + 1, 1);
+    if (!output)
+        return 0;
+    if (c_string) {
+        memcpy(output, spec.name + 1, used);
+        output[used] = 0;
+    }
+    else
+        memcpy(output, spec.name, used + 1);
+
+    OSErr status = dirNFErr;
+    uint32 directory = CL(spec.parID);
+    for (unsigned depth = 0; depth < 255; ++depth) {
+        Str255 folder = {0};
+        CInfoPBRec info = {0};
+        PP_ASSIGN(info.dirInfo.ioNamePtr, (Ptr)folder);
+        info.dirInfo.ioVRefNum = spec.vRefNum;
+        info.dirInfo.ioFDirIndex = CW(-1);
+        info.dirInfo.ioDrDirID = CL(directory);
+        status = PBGetCatInfo(&info, FALSE);
+        if (status)
+            break;
+        const unsigned length = folder[0], total = length + used + 1;
+        if (total >= capacity) {
+            status = bdNamErr;
+            break;
+        }
+        output = ROMlib_carbon_try_guest_memory(address, total + 1, 1);
+        if (!output)
+            return 0;
+        if (c_string) {
+            memmove(output + length + 1, output, used + 1);
+            memcpy(output, folder + 1, length);
+            output[length] = ':';
+        }
+        else {
+            memmove(output + length + 2, output + 1, used);
+            memcpy(output + 1, folder + 1, length);
+            output[length + 1] = ':';
+            output[0] = total;
+        }
+        used = total;
+        const uint32 parent = CL(info.dirInfo.ioDrParID);
+        if (parent == 1)
+            break;
+        if (parent == directory || depth == 254) {
+            status = dirNFErr;
+            break;
+        }
+        directory = parent;
+    }
+    *result = (int32)status;
+    return 1;
+}
+
+static int stdlib_fsspec_to_path(ROMlib_carbon_ppc_frame* call, const char* name, uint32 entry, bool c_string)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = stdlib_companion_reference(name, entry, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    FSSpec spec;
+    uint32 address, capacity = 256;
+    const unsigned path_word = (sizeof spec + 3) / 4;
+    if (!stdlib_path_spec_words(call, &spec) || !ROMlib_carbon_frame_word(call, path_word, &address) ||
+        (c_string && !ROMlib_carbon_frame_word(call, path_word + 1, &capacity)))
+        return 0;
+    if (!address || capacity <= spec.name[0])
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+    return stdlib_write_spec_path(spec, address, capacity, c_string, &call->words[0]);
+}
+
+static int carbon_std_FSSpec2Path(ROMlib_carbon_ppc_frame* call)
+{
+    return stdlib_fsspec_to_path(call, "_FSSpec2Path", 0xe6c4, false);
+}
+
+static int carbon_std_FSSpec2Path_Long(ROMlib_carbon_ppc_frame* call)
+{
+    return stdlib_fsspec_to_path(call, "FSSpec2Path_Long", 0xede4, true);
+}
+
+static int stdlib_resolve_path_spec(const ROMlib_carbon_reference* ref, uint32 volume, uint32 directory, uint32 path,
+                                     bool long_path, Byte mount, FSSpec* spec, Byte* folder, Byte* used_alias,
+                                     Byte* alias, uint32* result)
+{
+    Str255 scratch;
+    const uint32 out = US_TO_SYN68K(spec);
+    const uint32 scratch_address = US_TO_SYN68K(scratch);
+    uint32 status;
+    if (long_path) {
+        if (!stdlib_make_long_spec(path, scratch_address, (int16)volume, directory, out, &status))
+            return 0;
+    }
+    else {
+        const uint32 make[] = {volume, directory, path, out};
+        if (!cfp_private(ref, 0x14d24, make, NELEM(make), &status))
+            return 0;
+    }
+    if (!(int16)status) {
+        if (!stdlib_resolve_alias_spec(ref, out, US_TO_SYN68K(folder), US_TO_SYN68K(alias), mount != 0, &status))
+            return 0;
+        *used_alias = *alias;
+    }
+    else if ((int16)status == fnfErr)
+        *folder = *used_alias = *alias = 0;
+    else {
+        const uint32 folder_addr = US_TO_SYN68K(folder), alias_addr = US_TO_SYN68K(alias);
+        const uint32 used_addr = US_TO_SYN68K(used_alias);
+        const int handled = long_path
+            ? stdlib_resolve_long_folders(ref, volume, directory, path, scratch_address, mount, out, folder_addr,
+                                          used_addr, alias_addr, &status)
+            : stdlib_resolve_short_folders(ref, volume, directory, path, mount, out, folder_addr, used_addr,
+                                           alias_addr, &status);
+        if (!handled)
+            return 0;
+    }
+    *result = (int32)(int16)status;
+    return 1;
+}
+
+static int stdlib_make_resolved_path(ROMlib_carbon_ppc_frame* call, const char* name, uint32 entry, bool long_path)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = stdlib_companion_reference(name, entry, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 path = call->words[2], output = call->words[4];
+    const uint32 folder = call->words[5], traversed = call->words[6], alias = call->words[7];
+    uint32 capacity = 256;
+    if (long_path && !ROMlib_carbon_frame_word(call, 8, &capacity))
+        return 0;
+    Byte* is_folder = folder ? ROMlib_carbon_try_guest_memory(folder, 1, 1) : NULL;
+    Byte* used_alias = traversed ? ROMlib_carbon_try_guest_memory(traversed, 1, 1) : NULL;
+    Byte* is_alias = alias ? ROMlib_carbon_try_guest_memory(alias, 1, 1) : NULL;
+    if (!path || !output || !is_folder || !used_alias || !is_alias)
+        return 0;
+    const uint32 volume = (int32)(int16)call->words[0], directory = call->words[1];
+    const Byte mount = call->words[3];
+    FSSpec spec;
+    uint32 status;
+    if (!stdlib_resolve_path_spec(&ref, volume, directory, path, long_path, mount, &spec, is_folder, used_alias,
+                                  is_alias, &status))
+        return 0;
+    if (*used_alias && (!(int16)status || (int16)status == fnfErr)) {
+        uint32 path_status;
+        if (!stdlib_write_spec_path(spec, output, capacity, long_path, &path_status))
+            return 0;
+        if ((int16)path_status)
+            status = path_status;
+    }
+    else if (long_path) {
+        const Byte* text;
+        uint32 length;
+        if (!stdlib_companion_bytes(path, 32768, &text, &length) || length == 32768)
+            return 0;
+        if (length > capacity)
+            status = (int32)bdNamErr;
+        else if (!cfp_move(output, path, length + 1))
+            return 0;
+    }
+    else {
+        Byte length;
+        if (!toolbox_utils_read_byte(path, &length) || !cfp_move(output, path, (uint32)length + 1))
+            return 0;
+    }
+    call->words[0] = (int32)(int16)status;
+    return 1;
+}
+
+static int carbon_std_MakeResolvedPath(ROMlib_carbon_ppc_frame* call)
+{
+    return stdlib_make_resolved_path(call, "MakeResolvedPath", 0xe80c, false);
+}
+
+static int carbon_std_MakeResolvedPath_Long(ROMlib_carbon_ppc_frame* call)
+{
+    return stdlib_make_resolved_path(call, "MakeResolvedPath_Long", 0xf22c, true);
+}
+
+static int stdlib_resolve_path(ROMlib_carbon_ppc_frame* call, const char* name, uint32 entry, bool long_path)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = stdlib_companion_reference(name, entry, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 input = call->words[0], output = call->words[1], flag = call->words[3];
+    const uint32 capacity = long_path ? call->words[4] : 256;
+    Byte* traversed = flag ? ROMlib_carbon_try_guest_memory(flag, 1, 1) : NULL;
+    const Byte* text;
+    uint32 length;
+    if (!input || !output || !traversed || !stdlib_companion_bytes(input, long_path ? 32768 : 256, &text, &length))
+        return 0;
+    if (length == (long_path ? 32768U : 256U))
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+    Str255 short_path;
+    uint32 path = input;
+    if (!long_path) {
+        short_path[0] = length;
+        memcpy(short_path + 1, text, length);
+        path = US_TO_SYN68K(short_path);
+    }
+
+    uint16 volume = 0;
+    uint32 directory = 0, status;
+    const uint32 current[] = {0, US_TO_SYN68K(&volume), US_TO_SYN68K(&directory)};
+    if (!cfp_private(&ref, 0x14d0c, current, NELEM(current), NULL))
+        return 0;
+    FSSpec spec = {0};
+    Byte folder = 0, used = 0, alias = 0;
+    if (!stdlib_resolve_path_spec(&ref, (int32)(int16)CW(volume), CL(directory), path, long_path,
+                                  call->words[2], &spec, &folder, &used, &alias, &status))
+        return 0;
+    *traversed = used;
+    if (!(int16)status || (int16)status == fnfErr) {
+        if (used) {
+            uint32 path_status;
+            if (!stdlib_write_spec_path(spec, output, capacity, true, &path_status))
+                return 0;
+            if ((int16)path_status)
+                status = path_status;
+        }
+        else if (length > capacity)
+            status = (int32)bdNamErr;
+        else if (!cfp_move(output, input, length + 1))
+            return 0;
+    }
+    call->words[0] = (int32)(int16)status;
+    return 1;
+}
+
+static int carbon_std_ResolvePath(ROMlib_carbon_ppc_frame* call)
+{
+    return stdlib_resolve_path(call, "ResolvePath", 0xeb2c, false);
+}
+
+static int carbon_std_ResolvePath_Long(ROMlib_carbon_ppc_frame* call)
+{
+    return stdlib_resolve_path(call, "ResolvePath_Long", 0xf470, true);
 }
 
 #endif

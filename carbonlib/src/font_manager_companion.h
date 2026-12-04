@@ -1594,4 +1594,111 @@ static int carbon_font_manager_RenderGlyphRecordArray(ROMlib_carbon_ppc_frame* c
     return cfp_private(&ref, 0x26c18, draw, NELEM(draw), &call->words[0]);
 }
 
+
+static int carbon_font_manager_FetchFontInfo(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = font_manager_companion_reference("FetchFontInfo", 0x67ac, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    enum { font_error = 0x998 };
+    const uint32 output = call->words[3];
+    uint32 scale_slot, scale;
+    if (!output || !ROMlib_carbon_try_guest_memory(output, 8, 1) ||
+        !cfp_get(US_TO_SYN68K(ref.toc) - 0x32c, &scale_slot) || !scale_slot || !cfp_get(scale_slot, &scale))
+        return 0;
+    uint16 request[8] = {CW(call->words[0]), CW(call->words[1]), CW((uint8)call->words[2] << 8), 0,
+                         CW(scale >> 16), CW(scale), CW(scale >> 16), CW(scale)};
+    const uint32 swap = US_TO_SYN68K(request);
+    uint16 error;
+    if (!cfp_private(&ref, 0x2b7b4, &swap, 1, NULL) || !toolbox_utils_read_half(font_error, &error))
+        return 0;
+    if (error)
+        return cfp_clear(output, 8) && font_scaler_result(call, (int16)error);
+
+    uint32 handle, globals;
+    if (!cfp_get(0xb2a, &handle) || !handle || !cfp_get(handle, &globals) || !globals ||
+        globals > UINT32_MAX - 0x638)
+        return 0;
+    _Alignas(8) Byte temporary[16] = {0};
+    const uint32 measure[] = {globals + 0x638, font_error, output, US_TO_SYN68K(temporary)};
+    const uint32 finish[] = {US_TO_SYN68K(temporary), output};
+    return cfp_private(&ref, 0x66d0, measure, NELEM(measure), NULL) &&
+           cfp_private(&ref, 0x2b124, finish, NELEM(finish), NULL) &&
+           toolbox_utils_read_half(font_error, &error) && font_scaler_result(call, (int16)error);
+}
+
+static bool font_manager_fond_allows_renumbering(uint32 handle)
+{
+    uint32 size;
+    const Byte* data = cfp_handle_data(handle, &size, 0);
+    if (!data || size < 0x32)
+        return false;
+    uint32 offset;
+    memcpy(&offset, data + 0x2e, sizeof offset);
+    offset = CL(offset);
+    if (!offset || offset > size - 6)
+        return false;
+    uint16 count;
+    memcpy(&count, data + offset + 4, sizeof count);
+    count = CW(count);
+    for (unsigned i = 0; i < count && i * 16 + 16 <= size - offset; ++i) {
+        uint32 tag;
+        memcpy(&tag, data + offset + i * 16 + 12, sizeof tag);
+        if (CL(tag) == TICK("fdnm"))
+            return true;
+    }
+    return false;
+}
+
+static int carbon_font_manager_FontRenumberingAllowed(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = font_manager_companion_reference("FontRenumberingAllowed", 0x6428, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    const int16 previous = CurResFile(), file = call->words[0];
+    UseResFile(file);
+    uint32 map_handle, map = 0, following = 0;
+    bool found = false;
+    if (cfp_get(0xa50, &map_handle)) {
+        for (unsigned i = 0; map_handle && i < 4096; ++i) {
+            uint16 number;
+            if (!cfp_get(map_handle, &map) || !map || map > UINT32_MAX - 0x15 ||
+                !toolbox_utils_read_half(map + 0x14, &number) || !cfp_get(map + 0x10, &following))
+                break;
+            if ((int16)number == file || !following) {
+                found = true;
+                break;
+            }
+            map_handle = following;
+        }
+    }
+    if (!found || !cfp_write(map + 0x10, 0)) {
+        UseResFile(previous);
+        return font_scaler_result(call, 0);
+    }
+    const BOOLEAN old_load = ResLoad;
+    SetResLoad(TRUE);
+    bool allowed = true;
+    for (int index = 1; index <= INT16_MAX; ++index) {
+        Handle family = Get1IndResource(TICK("FOND"), index);
+        if (!family || ResError())
+            break;
+        uint16 id = 0;
+        GetResInfo(family, (INTEGER*)&id, NULL, NULL);
+        Byte requires_name = 0;
+        const uint32 classify[] = {(uint32)(int32)(int16)CW(id), 0, US_TO_SYN68K(&requires_name)};
+        if (!cfp_private(&ref, 0x2b10c, classify, NELEM(classify), NULL) ||
+            (requires_name && !font_manager_fond_allows_renumbering(US_TO_SYN68K(family)))) {
+            allowed = false;
+            break;
+        }
+    }
+    const bool restored = cfp_get(map_handle, &map) && map && cfp_write(map + 0x10, following);
+    UseResFile(previous);
+    SetResLoad(old_load);
+    return restored && font_scaler_result(call, allowed);
+}
+
 #endif

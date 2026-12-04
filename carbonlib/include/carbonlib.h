@@ -142,6 +142,8 @@ typedef struct ROMlib_carbon_ppc_frame {
 
 /* The caller frees the formatted bytes with free(). */
 int ROMlib_carbon_format_text(const ROMlib_carbon_ppc_frame* call, unsigned format_word, char** text, size_t* length);
+int ROMlib_carbon_format_stdclib_stream(const ROMlib_carbon_ppc_frame* call, unsigned format_word, int uses_va_list,
+                                       char** text, size_t* length);
 
 int ROMlib_carbon_cf_preference_keys(ROMlib_carbon_ppc_frame* call);
 int ROMlib_carbon_cf_url_keys(ROMlib_carbon_ppc_frame* call);

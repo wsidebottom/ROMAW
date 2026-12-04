@@ -2765,4 +2765,291 @@ static int carbon_nqd_QDRestoreRegionBits(ROMlib_carbon_ppc_frame* call)
            cfp_private(&ref, 0x3d3a4, &restore[2], 1, &call->words[0]);
 }
 
+
+static int nqd_unpack_row_bytes(uint32 pixmap, uint16 encoded, uint32* row_bytes)
+{
+    *row_bytes = encoded & 0x7fff;
+    if (*row_bytes != 0x3f3f)
+        return 1;
+    uint32 handle, extension, size, marker;
+    if (!cfp_get(pixmap + 0x2e, &handle))
+        return 0;
+    if (!handle || (handle & 3) || !cfp_get(handle, &extension) || !extension || (extension & 1))
+        return 1;
+    if (!cfp_get(extension, &size) || size < 0x28 || !cfp_get(extension + 0x20, &marker) || marker != TICK("pmEx"))
+        return 1;
+    return cfp_get(extension + 0x1c, row_bytes);
+}
+
+static int carbon_nqd_BitsToPix(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = nqd_private_picture_reference("BitsToPix", 0xc58, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    uint32 bitmap = call->words[0], output = call->words[1], device = call->words[2];
+    if (!bitmap || bitmap > UINT32_MAX - 0x31 || !output || output > UINT32_MAX - 0x33)
+        return 0;
+    uint32 base;
+    uint16 raw_rows;
+    if (!cfp_get(bitmap, &base) || !toolbox_utils_read_half(bitmap + 4, &raw_rows))
+        return 0;
+    if ((raw_rows & 0xc000) == 0xc000) {
+        if (!base || !cfp_get(base, &bitmap) || !bitmap || bitmap > UINT32_MAX - 0x31 ||
+            !cfp_get(bitmap, &base) || !toolbox_utils_read_half(bitmap + 4, &raw_rows))
+            return 0;
+    }
+    Rect bounds;
+    const void* source_bounds = ROMlib_carbon_try_guest_memory(bitmap + 6, sizeof bounds, 0);
+    if (!source_bounds)
+        return 0;
+    memcpy(&bounds, source_bounds, sizeof bounds);
+    Rect effective = bounds;
+    uint32 bitmap_base;
+    if (!cfp_get(0x824, &bitmap_base))
+        return 0;
+    uint32 pixmap = bitmap;
+    const bool screen = base == bitmap_base;
+    const bool source_pixmap = (raw_rows & 0x8000) != 0;
+    const bool color = screen || source_pixmap;
+    if (screen) {
+        uint32 gdevice, handle;
+        if ((!device && !cfp_get(0xcc8, &device)) || !device || !cfp_get(device, &gdevice) || !gdevice ||
+            !cfp_get(gdevice + 0x16, &handle) || !handle || !cfp_get(handle, &pixmap) || !pixmap ||
+            !cfp_get(pixmap, &base) || !toolbox_utils_read_half(pixmap + 4, &raw_rows))
+            return 0;
+        if (RECT_HEIGHT(&bounds) > 0 && RECT_WIDTH(&bounds) > 0) {
+            const void* device_bounds = ROMlib_carbon_try_guest_memory(pixmap + 6, sizeof effective, 0);
+            if (!device_bounds)
+                return 0;
+            memcpy(&effective, device_bounds, sizeof effective);
+            OffsetRect(&effective, CW(bounds.left), CW(bounds.top));
+        }
+    }
+    else if (color) {
+        uint16 version;
+        if (!toolbox_utils_read_half(bitmap + 0x0e, &version) || ((version & 2) && !cfp_get(base, &base)))
+            return 0;
+    }
+
+    uint32 row_bytes = raw_rows & 0x7fff;
+    if (color && !nqd_unpack_row_bytes(pixmap, raw_rows, &row_bytes))
+        return 0;
+    uint32 format[5] = {0, 0, 1, 1, 1}, table = 0;
+    if (color) {
+        static const uint32 fields[] = {0x0e, 0x1e, 0x20, 0x22, 0x24};
+        for (unsigned i = 0; i < NELEM(fields); ++i) {
+            uint16 value;
+            if (!toolbox_utils_read_half(pixmap + fields[i], &value))
+                return 0;
+            format[i] = (int32)(int16)value;
+        }
+        if (!cfp_get(pixmap + 0x2a, &table))
+            return 0;
+    }
+    if (!table && format[2] == 1) {
+        uint32 slot;
+        if (!cfp_get(US_TO_SYN68K(ref.toc) - 0x254, &slot) || !slot || !cfp_get(slot, &table))
+            return 0;
+    }
+    Byte shift;
+    if (format[2] > 32 || !toolbox_utils_read_byte(US_TO_SYN68K(ref.toc) + 0x1344 + format[2], &shift))
+        return 0;
+    Byte* dest = ROMlib_carbon_try_guest_memory(output, 0x34, 1);
+    if (!dest)
+        return 0;
+    if (!cfp_write(output, base) || !cfp_write(output + 4, row_bytes) ||
+        !cfp_write(output + 0x28, (int32)(int8)shift) ||
+        ((!color || screen || table || format[2] >= 9) && !cfp_write(output + 0x24, table)))
+        return 0;
+    for (unsigned i = 0; i < NELEM(format); ++i)
+        if (!cfp_write(output + 0x10 + 4 * i, format[i]))
+            return 0;
+    memcpy(dest + 8, &effective, sizeof effective);
+    dest[0x2c] = source_pixmap;
+    dest[0x2d] = screen;
+    memcpy(dest + 0x30, &bounds, 4);
+    return 1;
+}
+
+static bool nqd_read_region_word(const Byte* region, uint32 size, uint32* at, int16* value)
+{
+    if (*at + 2 > size)
+        return false;
+    uint16 bytes;
+    memcpy(&bytes, region + *at, sizeof bytes);
+    *at += 2;
+    *value = (int16)CW(bytes);
+    return true;
+}
+
+static int carbon_nqd_TrimRect(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = nqd_private_picture_reference("TrimRect", 0x4a24, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 region_handle = call->words[0];
+    const bool clip = (uint8)call->words[2] != 0;
+    uint32 size;
+    const Byte* region = region_handle ? cfp_handle_data(region_handle, &size, 0) : NULL;
+    Rect* rect = call->words[1] ? ROMlib_carbon_try_guest_memory(call->words[1], sizeof *rect, clip) : NULL;
+    if (!region || size < 10 || !rect)
+        return 0;
+    uint32 cursor = 0;
+    int16 used;
+    if (!nqd_read_region_word(region, size, &cursor, &used) || (uint16)used > size || (uint16)used < 10)
+        return 0;
+    if (used == 10) {
+        Rect bounds;
+        memcpy(&bounds, region + 2, sizeof bounds);
+        bool visible = clip ? SectRect(rect, &bounds, rect) : RECT_WIDTH(&bounds) > 0 && RECT_HEIGHT(&bounds) > 0;
+        call->words[0] = visible ? 0 : UINT32_MAX;
+        return 1;
+    }
+
+    const int16 left = CW(rect->left), right = CW(rect->right), top = CW(rect->top), bottom = CW(rect->bottom);
+    if (left >= right || top >= bottom) {
+        call->words[0] = UINT32_MAX;
+        return 1;
+    }
+    Byte* edges = calloc((unsigned)(right - left), 1);
+    if (!edges) {
+        call->words[0] = UINT32_MAX;
+        return 1;
+    }
+    bool inside = false, changed = false, valid = true;
+    cursor = 10;
+    for (;;) {
+        int16 y;
+        if (!(valid = nqd_read_region_word(region, (uint16)used, &cursor, &y)) || y == 0x7fff || y >= bottom)
+            break;
+        if (y > top && !clip)
+            break;
+        for (;;) {
+            int16 x0, x1;
+            if (!(valid = nqd_read_region_word(region, (uint16)used, &cursor, &x0)) || x0 == 0x7fff)
+                break;
+            if (!(valid = nqd_read_region_word(region, (uint16)used, &cursor, &x1)) || x1 <= x0 || x1 == 0x7fff) {
+                valid = false;
+                break;
+            }
+            if (y > top) {
+                changed |= x0 < right && x1 > left;
+            }
+            else {
+                if (x0 <= left)
+                    inside = !inside;
+                else if (x0 < right)
+                    edges[x0 - left] ^= 1;
+                if (x1 <= left)
+                    inside = !inside;
+                else if (x1 < right)
+                    edges[x1 - left] ^= 1;
+            }
+        }
+        if (!valid || changed)
+            break;
+    }
+    unsigned count = 0;
+    int16 first = 0, second = 0;
+    for (int x = left + 1; x < right && count < 3; ++x) {
+        if (!edges[x - left])
+            continue;
+        if (count++ == 0)
+            first = x;
+        else
+            second = x;
+    }
+    free(edges);
+    if (!valid)
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+    if (count > 2 || (inside && count == 2) || (!clip && count) || changed)
+        call->words[0] = 1;
+    else if (!count)
+        call->words[0] = inside ? 0 : UINT32_MAX;
+    else {
+        if (inside)
+            rect->right = CW(first);
+        else {
+            rect->left = CW(first);
+            if (count == 2)
+                rect->right = CW(second);
+        }
+        call->words[0] = RECT_WIDTH(rect) > 0 ? 0 : UINT32_MAX;
+    }
+    return 1;
+}
+
+static int carbon_nqd_MakeScaleTable(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference ref;
+    const int disposition = nqd_private_picture_reference("MakeScaleTable", 0x277b8, call, &ref);
+    if (disposition != 1)
+        return disposition == 2;
+    uint32 pix = call->words[0], depth, handle, palette = 0;
+    uint16 flags = 0;
+    if (!pix || pix > UINT32_MAX - 0x2b || !cfp_get(pix + 0x18, &depth) || !cfp_get(pix + 0x24, &handle))
+        return 0;
+    if (depth > 8)
+        return ROMlib_carbon_invoke_frame(ref.function, call);
+    if (handle && (!cfp_get(handle, &palette) || !palette || !toolbox_utils_read_half(palette + 4, &flags)))
+        return 0;
+
+    const uint32 allocate[] = {pix, 16};
+    uint32 table;
+    if (!cfp_private(&ref, 0x27630, allocate, NELEM(allocate), &table))
+        return 0;
+    if (!table) {
+        call->words[0] = 0;
+        return 1;
+    }
+    bool monochrome_palette = false;
+    if (!call->words[4]) {
+        uint32 handle, device, type;
+        if (!cfp_get(0xcc8, &handle) || !handle || !cfp_get(handle, &device) || !device ||
+            !cfp_get(device + 0x0c, &type))
+            return 0;
+        monochrome_palette = type == 0;
+    }
+    const RGBColor *a = NULL, *b = NULL;
+    if (!(flags & 0x4000) && call->words[1]) {
+        a = ROMlib_carbon_try_guest_memory(call->words[2], sizeof *a, 0);
+        b = ROMlib_carbon_try_guest_memory(call->words[3], sizeof *b, 0);
+        if (!a || !b)
+            return 0;
+    }
+    for (unsigned i = 0; i < (1U << depth); ++i) {
+        const uint32 entry = table + i * 8;
+        uint32 pixel;
+        uint16 index;
+        if (flags & 0x4000) {
+            if (!toolbox_utils_read_half(entry, &index) || !cfp_private(&ref, 0x3d5b4, (uint32[]){index & 255}, 1, &pixel))
+                return 0;
+            if (!toolbox_utils_read_half(0xd6e, &index))
+                return 0;
+            if (index && !cfp_private(&ref, 0x3d5cc, (uint32[]){entry + 2}, 1, &pixel))
+                return 0;
+        }
+        else {
+            RGBColor* rgb = ROMlib_carbon_try_guest_memory(entry + 2, sizeof *rgb, 1);
+            if (!rgb)
+                return 0;
+            if (a) {
+                rgb->red = (rgb->red & b->red) | (~rgb->red & a->red);
+                rgb->green = (rgb->green & b->green) | (~rgb->green & a->green);
+                rgb->blue = (rgb->blue & b->blue) | (~rgb->blue & a->blue);
+            }
+            if (monochrome_palette)
+                pixel = 1 - ((CW(rgb->red) * 5U + CW(rgb->green) * 9U + CW(rgb->blue) * 2U) >> 19);
+            else if (!cfp_private(&ref, 0x3d5cc, (uint32[]){entry + 2}, 1, &pixel))
+                return 0;
+        }
+        if (!cfp_write(table + 4 * i, pixel))
+            return 0;
+    }
+    call->words[0] = table;
+    return 1;
+}
+
 #endif

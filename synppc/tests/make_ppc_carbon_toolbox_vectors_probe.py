@@ -20873,6 +20873,8 @@ ADDITIONAL_COMPANION_IMPORTS = {
         "LNGAddRegion",
         "LNGRemoveRegion",
     ),
+    "ATSUnicodeLib.CL": ("ATSUVersionInformation",),
+    "StdCLib": ("_filbuf",),
     "ATSUnicodeLib": (
         "ATSUCreateMemorySetting",
         "ATSUDisposeMemorySetting",
@@ -21133,6 +21135,18 @@ def companion_arithmetic_operations(probe):
     p.expect(-50, "classic ATS rejects a fallback matching method outside the enumeration")
     dispatch("ATSUnicodeLib", "ATSUGetFontFallbacks", 0, 0, 0, atsu_setting)
     p.expect(0, "classic ATS reports the number of configured fallback fonts")
+
+    ats_cl_version, ats_cl_version_offset = raw(bytes(4))
+    ats_cl_data, ats_cl_data_offset = raw(bytes(4))
+    dispatch("ATSUnicodeLib.CL", "ATSUVersionInformation", ats_cl_version, ats_cl_data)
+    p.expect(0, "Carbon ATS reports its version")
+    expect_words(ats_cl_version_offset, (0x00040000,), "Carbon ATS reports its engine version")
+    expect_words(ats_cl_data_offset, (7,), "Carbon ATS reports its data version")
+
+    eof_stream, eof_stream_offset = raw(struct.pack(">IIIIHHHH", 0, 0, 0, 0, 0, 0x0090, 0, 0))
+    dispatch("StdCLib", "_filbuf", eof_stream)
+    p.expect(-1, "StdCLib refill returns EOF without reading an exhausted update stream")
+    expect_words(eof_stream_offset + 16, (0x00000091,), "StdCLib refill enters read mode on an update stream")
 
     dispatch("Languages", "LNGGetProcessRegion", 0)
     p.expect(-50, "Languages requires an output for the current process region")

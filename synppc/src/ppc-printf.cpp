@@ -6,7 +6,7 @@
   Classes:   Declared: formatter; Used: ROMlib_ppc_registers, formatter, std::exception, std::runtime_error,
              std::string, std::vector
 
-  Functions: ROMlib_ppc_format
+  Functions: ROMlib_ppc_format, ROMlib_ppc_format_stdclib_stream, ROMlib_ppc_format_text, ROMlib_ppc_vformat
 
   Origin:    Existing repository source in synppc/src; original attribution and provenance comments are preserved below.
 
@@ -121,7 +121,7 @@ struct formatter {
 
 static int ppc_format(ROMlib_ppc_registers* regs, ROMlib_ppc_memory_fn memory, void* opaque, bool bounded,
                       bool indirect, char* error, size_t error_size, char** output = nullptr,
-                      unsigned first_argument = 0, uint32_t format_address = 0)
+                      unsigned first_argument = 0, uint32_t format_address = 0, bool allow_count_conversion = true)
 {
     if (!regs || !memory || !error || !error_size)
         return 0;
@@ -205,6 +205,8 @@ static int ppc_format(ROMlib_ppc_registers* regs, ROMlib_ppc_memory_fn memory, v
             else if (kind == 'p' && length.empty())
                 f.append(out, spec + 'p', (void*)(uintptr_t)f.word());
             else if (kind == 'n') {
+                if (!allow_count_conversion)
+                    throw std::runtime_error("printf count conversion requires the StdCLib stream formatter");
                 unsigned size = length == "hh" ? 1 : length == "h" ? 2 : (length == "ll" || length == "j") ? 8 : 4;
                 f.store(f.word(), out.size(), size);
             }
@@ -282,6 +284,22 @@ extern "C" int ROMlib_ppc_format_text(ROMlib_ppc_registers* regs, ROMlib_ppc_mem
     *text = nullptr;
     *length = 0;
     if (!ppc_format(regs, memory, opaque, false, false, error, sizeof error, text, first_argument, format_address))
+        return 0;
+    *length = regs->gpr[3];
+    return 1;
+}
+
+extern "C" int ROMlib_ppc_format_stdclib_stream(ROMlib_ppc_registers* regs, ROMlib_ppc_memory_fn memory,
+                                               void* context, uint32_t format_address, unsigned first_argument,
+                                               int uses_va_list, char** text, size_t* length)
+{
+    char error[128];
+    if (!text || !length)
+        return 0;
+    *text = nullptr;
+    *length = 0;
+    if (!ppc_format(regs, memory, context, false, uses_va_list != 0, error, sizeof error, text, first_argument,
+                    format_address, false))
         return 0;
     *length = regs->gpr[3];
     return 1;

@@ -1879,4 +1879,103 @@ static int carbon_IsIconRefMaskEmpty(ROMlib_carbon_ppc_frame* call)
     return icon_status(call, TRUE);
 }
 
+
+static int icon_classic_new_suite(ROMlib_carbon_ppc_frame* call, IconReference* icon, uint32 selector, void* output)
+{
+    IconFamilyView view;
+    OSErr status = icon_family_view(icon, &view);
+    if (status)
+        return icon_status(call, status);
+    Handle suite;
+    status = icon_suite_from_family(view.bytes, view.size, selector, &suite);
+    if (!status)
+        icon_write_word(output, US_TO_SYN68K(suite));
+    return icon_status(call, status);
+}
+
+static int carbon_icon_classic_NewIconSuiteFromIconRef(ROMlib_carbon_ppc_frame* call)
+{
+    void* output = call->words[1] ? ROMlib_carbon_try_guest_memory(call->words[1], 4, 1) : NULL;
+    if (!output)
+        return icon_status(call, paramErr);
+    IconReference* icon = icon_find(call->words[3]);
+    if (!icon)
+        return icon_fallback(call, "NewIconSuiteFromIconRef", invalid_icon_ref);
+    icon_write_word(output, 0);
+    return icon_classic_new_suite(call, icon, call->words[0], output);
+}
+
+static int carbon_icon_classic_NewIconSuiteByName(ROMlib_carbon_ppc_frame* call)
+{
+    void* output = call->words[4] ? ROMlib_carbon_try_guest_memory(call->words[4], 4, 1) : NULL;
+    if (!output)
+        return icon_status(call, paramErr);
+    const uint32 creator = call->words[0], type = call->words[1];
+    IconReference* icon = icon_find_key(creator, type);
+    if (!icon && creator == TICK("macs"))
+        icon = icon_get_system(type);
+    if (!icon)
+        return icon_fallback(call, "NewIconSuiteByName", no_such_icon);
+    icon_write_word(output, 0);
+    return icon_classic_new_suite(call, icon, call->words[2], output);
+}
+
+static int carbon_icon_classic_NewIconSuiteFromFile(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference saved;
+    if (icon_saved_reference("NewIconSuiteFromFile", &saved))
+        return ROMlib_carbon_invoke_frame(saved.function, call);
+    void* output = call->words[2] ? ROMlib_carbon_try_guest_memory(call->words[2], 4, 1) : NULL;
+    const FSSpec* file = icon_file_spec(call->words[0]);
+    if (!output)
+        return icon_status(call, paramErr);
+    icon_write_word(output, 0);
+    if (!file || (int16)CW(file->vRefNum) > 0)
+        return icon_status(call, paramErr);
+
+    uint32 encoded = 0;
+    uint16 label = 0;
+    ROMlib_carbon_ppc_frame lookup = {
+        .words = {call->words[0], US_TO_SYN68K(&encoded), US_TO_SYN68K(&label)}};
+    if (!carbon_GetIconRefFromFile(&lookup))
+        return 0;
+    if (lookup.words[0])
+        return icon_status(call, lookup.words[0]);
+    const uint32 address = CL(encoded);
+    IconReference* icon = icon_find(address);
+    const int result = icon ? icon_classic_new_suite(call, icon, call->words[1], output)
+                            : icon_status(call, invalid_icon_ref);
+    ROMlib_carbon_ppc_frame release = {.words = {address}};
+    return carbon_ReleaseIconRef(&release) && result;
+}
+
+static int carbon_icon_classic_NewIconFamilyFromIconRef(ROMlib_carbon_ppc_frame* call)
+{
+    const uint32 delivered = call->words[1], output = call->words[2];
+    if (!output || !ROMlib_carbon_try_guest_memory(output, 4, 1) ||
+        (delivered && !ROMlib_carbon_try_guest_memory(delivered, 4, 1)))
+        return icon_status(call, paramErr);
+    IconReference* icon = icon_find(call->words[4]);
+    if (!icon)
+        return icon_fallback(call, "NewIconFamilyFromIconRef", invalid_icon_ref);
+    if (!cfp_write(output, 0) || (delivered && !cfp_write(delivered, 0)))
+        return 0;
+    IconFamilyView view;
+    OSErr status = icon_family_view(icon, &view);
+    if (status)
+        return icon_status(call, status);
+    uint32 selected = 0;
+    const uint32 mask = call->words[0];
+    for (uint32 at = icon_family_header_size; at < view.size; at += icon_read_word(view.bytes + at + 4))
+        selected |= mask & icon_family_selector(icon_read_word(view.bytes + at));
+    if (!selected)
+        return icon_status(call, -2582); /* noSuchIconElementErr */
+    ROMlib_carbon_ppc_frame create = {.words = {call->words[4], selected, output}};
+    if (!carbon_IconRefToIconFamily(&create))
+        return 0;
+    if (delivered && !cfp_write(delivered, selected))
+        return 0;
+    return icon_status(call, create.words[0]);
+}
+
 #endif
