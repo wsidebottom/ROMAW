@@ -747,6 +747,19 @@ pending vector with a format-0 stack frame. A guest FSAVE writes exactly
 clears the pending state. Coverage spans both page sizes, both FRESTORE
 address-update forms and checked and native CPU and memory combinations.
 
+### Restoring the E3 mantissa overflow bit
+
+E3 writeback normalizes WBTM66 into the integer bit before rounding.
+The normalization increments the exponent, carries the shifted low bits
+into rounding and preserves the sticky bit. The operand sign is decoded
+independently of the mantissa carry. Tests use exact, halfway, directed
+and carry-out results at all three supported precisions.
+
+A guest handler can save the pending busy frame with the raw overflow
+bit intact, acknowledge inexact through FPSR, and restore the saved frame.
+The writeback commits the normalized result before any younger E1
+arithmetic resumes. Guest RTE then retries the intervening instruction.
+
 ## Partial cached-read diagnostics (2026-11-26)
 
 Cached reads now retain the successful operand prefix on a later physical,
