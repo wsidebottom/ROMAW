@@ -955,6 +955,7 @@ static int carbon_TransliterateText(ROMlib_carbon_ppc_frame* call)
 #include "telephone_companion.h"
 #include "private_low_memory.h"
 #include "companion_vectors.h"
+#include "sound_plugins.h"
 #include "code_fragments.h"
 #include "navigation.h"
 #include "navigation_preview.h"
@@ -5537,6 +5538,11 @@ static const ROMlib_carbon_export exports[] = {
      ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
 #include "companion_vector_entries.h"
 #undef CARBON_COMPANION_VECTOR
+#define CARBON_SOUND_PLUGIN(library, name, offset, slot, shift, byte, missing, result_type) \
+    {#name, carbon_sound_plugin_##name, ROMLIB_CARBON_PPC_FRAME, offset, #library, \
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+#include "sound_plugin_entries.h"
+#undef CARBON_SOUND_PLUGIN
     {"AddAtomic", carbon_driver_AddAtomic, ROMLIB_CARBON_PPC_FRAME, 0x43fc, "DriverServicesLib",
      ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
     {"IncrementAtomic", carbon_driver_IncrementAtomic, ROMLIB_CARBON_PPC_FRAME, 0x4424, "DriverServicesLib",

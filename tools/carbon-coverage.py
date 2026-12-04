@@ -173,7 +173,15 @@ def native_entries(source):
     )
     if len(companion_vector_rows) != len(re.findall(r"\bCARBON_COMPANION_VECTOR\(", invocations)):
         raise ValueError("Unparsed companion Toolbox vector binding")
-    for library, name, offset in companion_vector_rows:
+    sound_plugin_rows = re.findall(
+        r"\bCARBON_SOUND_PLUGIN\(\s*(SndHWPluginMgrLib|SndIOLib)\s*,\s*(\w+)\s*,\s*(0x[0-9a-f]+)"
+        r"\s*,\s*0x[0-9a-f]+\s*,\s*[0-4]\s*,\s*[0-4]\s*,\s*(?:-?\d+|sound_plugin_void)"
+        r"\s*,\s*(?:uint32_t|int16_t)\s*\)",
+        invocations,
+    )
+    if len(sound_plugin_rows) != len(re.findall(r"\bCARBON_SOUND_PLUGIN\(", invocations)):
+        raise ValueError("Unparsed Sound plug-in binding")
+    for library, name, offset in companion_vector_rows + sound_plugin_rows:
         scope = (library, name)
         if scope in companion_scopes:
             raise ValueError(f"Duplicate native binding: {name}")
@@ -455,7 +463,7 @@ def main():
     sources = [
         ROOT / "carbonlib/src" / name
         for name in ("exports.c", "cf_key_entries.h", "nqd_entries.h", "multimedia_upp_entries.h", "telephone_entries.h",
-                     "private_low_memory_entries.h", "companion_vector_entries.h")
+                     "private_low_memory_entries.h", "companion_vector_entries.h", "sound_plugin_entries.h")
     ]
     native = native_entries("\n".join(source.read_text() for source in sources))
     companion_paths = {}

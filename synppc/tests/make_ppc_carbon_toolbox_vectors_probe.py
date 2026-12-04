@@ -20810,6 +20810,8 @@ ADDITIONAL_COMPANION_IMPORTS = {
         "DMUseScreenPrefs", "DMGetBestDepthModeInfo",
     ),
     "PCCardLib": ("CSVendorSpecific", "CSGetStatus", "CSReplaceSocketServices"),
+    "SndHWPluginMgrLib": ("SndHWGetInputChannelDepth", "SndHWGetInSenseBits"),
+    "SndIOLib": ("SndIOGetInfo", "SndIOGetSampleCount", "SndIONewDMAInterrupt"),
     "Apple;Carbon;Multimedia": ("NewStdPixUPP", "InvokeStdPixUPP", "DisposeStdPixUPP"),
     "DriverServicesLib": (
         "AddAtomic16",
@@ -21854,6 +21856,62 @@ def companion_register_dispatch(probe):
         probe.arguments((request,), 0)
         p.emit(0x809E1914)
         p.equal(f"{name} forwards the Card Services request pointer")
+
+
+def sound_plugin_operations(probe):
+    p = probe.p
+    plugin = probe.far_raw(bytes(0x140))
+    callback = probe.ptr(0x1800)
+
+    def install(slot):
+        probe.arguments((probe.ptr(plugin[1] + slot), callback), 0)
+        p.emit(0x90830000)
+
+    def call(library, name, *args):
+        probe.arguments(args, 0)
+        p.call(name, library=library)
+
+    hardware = "SndHWPluginMgrLib"
+    call(hardware, "SndHWGetInputChannelDepth", 0)
+    p.expect(2, "Sound Hardware preserves the default input channel depth for a null plug-in")
+    call(hardware, "SndHWGetInputChannelDepth", plugin)
+    p.expect(2, "Sound Hardware preserves the default input channel depth for an empty slot")
+    install(0x58)
+    call(hardware, "SndHWGetInputChannelDepth", plugin, 0x12345678)
+    p.expect(0xABCDEF87, "Sound Hardware returns the result of the installed channel-depth procedure")
+    p.emit(0x807E1910)
+    p.expect(0x12345678, "Sound Hardware forwards the device argument from r4 to r3")
+
+    install(0x6c)
+    call(hardware, "SndHWGetInSenseBits", plugin)
+    p.expect(0xABCDEF87, "Sound Hardware delegates the sense query")
+    probe.arguments((plugin,), 0)
+    p.emit(0x809E1910)
+    p.equal("Sound Hardware keeps the plug-in pointer in r3 for the sense query")
+    probe.arguments((callback,), 0)
+    p.emit(0x809E1928)
+    p.equal("Sound Hardware passes the sense callback descriptor in r9")
+
+    sound_io = "SndIOLib"
+    call(sound_io, "SndIOGetInfo", plugin, 0, 0)
+    p.expect(-2802, "Sound I/O reports the reference error when its get-info slot is empty")
+    install(0x2C)
+    call(sound_io, "SndIOGetInfo", plugin, 0x11223344, 0x88776655)
+    p.expect(0xABCDEF87, "Sound I/O returns the get-info callback result")
+    for index, value in enumerate((0x11223344, 0x88776655)):
+        p.emit(0x807E0000 | (0x1910 + 4 * index))
+        p.expect(value, f"Sound I/O forwards get-info argument {index + 1}")
+
+    install(0x40)
+    call(sound_io, "SndIOGetSampleCount", plugin, 0, 0)
+    p.expect(-4217, "Sound I/O sign-extends the sample-count result")
+
+    install(0x68)
+    call(sound_io, "SndIONewDMAInterrupt", plugin, 0x12345678, 0x23456789, 0x3456789A, 0xABCDEF89)
+    p.expect(0xABCDEF87, "Sound I/O returns the DMA interrupt callback result")
+    for index, value in enumerate((0x12345678, 0x23456789, 0x3456789A, 0x89)):
+        p.emit(0x807E0000 | (0x1910 + 4 * index))
+        p.expect(value, f"Sound I/O preserves the DMA interrupt argument {index + 1}")
 
 
 def companion_heap_scaler_operations(probe):
@@ -23534,6 +23592,7 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
             probe.section("Driver Services interrupt sets", lambda: driver_services_interrupt_records(probe))
             probe.section("Driver Services atomics", lambda: driver_services_atomics(probe))
             probe.section("Telephone, Power, Display and Card Services dispatch", lambda: companion_register_dispatch(probe))
+            probe.section("Sound Hardware and Sound I/O plug-in dispatch", lambda: sound_plugin_operations(probe))
             probe.section("Private Toolbox low-memory accessors", lambda: private_low_memory_operations(probe))
             probe.section("QuickTime callbacks and Classic network records", lambda: classic_multimedia_and_network_records(probe))
             probe.section("Classic Textension object state", lambda: classic_textension_state_operations(probe))
