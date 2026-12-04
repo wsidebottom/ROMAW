@@ -342,4 +342,11 @@ static int carbon_GetLastActivity(ROMlib_carbon_ppc_frame* call)
     return power_dispatch(0x28, 0x2671822, call->words[0], &call->words[0]);
 }
 
+
+static int carbon_PMScaledBattery(ROMlib_carbon_ppc_frame* call)
+{
+    const ROMlib_carbon_ppc_frame arguments = {.words = {((uint32_t)(uint16_t)call->words[0] << 16) | 9}};
+    return ROMlib_carbon_call_register_vector(0x067c, 0x71832, 0xa09f, 1, &arguments, &call->words[0]);
+}
+
 #endif

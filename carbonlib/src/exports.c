@@ -952,6 +952,7 @@ static int carbon_TransliterateText(ROMlib_carbon_ppc_frame* call)
 }
 
 #include "power_manager.h"
+#include "telephone_companion.h"
 #include "code_fragments.h"
 #include "navigation.h"
 #include "navigation_preview.h"
@@ -5503,6 +5504,11 @@ static const ROMlib_carbon_export exports[] = {
      ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
     {"CheckpointIO", carbon_driver_CheckpointIO, ROMLIB_CARBON_PPC_FRAME, 0x2a90, "DriverServicesLib",
      ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+#define CARBON_TEL(name, offset, selector, result, ...) \
+    {#name, carbon_telephone_##name, ROMLIB_CARBON_PPC_FRAME, offset, "TelephoneLib", \
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+#include "telephone_entries.h"
+#undef CARBON_TEL
     {"AddAtomic", carbon_driver_AddAtomic, ROMLIB_CARBON_PPC_FRAME, 0x43fc, "DriverServicesLib",
      ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
     {"IncrementAtomic", carbon_driver_IncrementAtomic, ROMLIB_CARBON_PPC_FRAME, 0x4424, "DriverServicesLib",
@@ -6285,6 +6291,8 @@ static const ROMlib_carbon_export exports[] = {
      ROMLIB_CARBON_PPC_ONLY},
     {"SetSoundMixerState", carbon_SetSoundMixerState, ROMLIB_CARBON_PPC_FRAME, 0x8f9, "PowerMgrLib",
      ROMLIB_CARBON_PPC_ONLY},
+    {"PMScaledBattery", carbon_PMScaledBattery, ROMLIB_CARBON_PPC_FRAME, 0xbe0, "PowerMgrLib",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
     {"PMFeatures", carbon_PMFeatures, ROMLIB_CARBON_PPC_FRAME, 0x914, "PowerMgrLib", ROMLIB_CARBON_PPC_ONLY},
     {"GetSleepTimeout", carbon_GetSleepTimeout, ROMLIB_CARBON_PPC_FRAME, 0x8ff, "PowerMgrLib", ROMLIB_CARBON_PPC_ONLY},
     {"SetSleepTimeout", carbon_SetSleepTimeout, ROMLIB_CARBON_PPC_FRAME, 0x91d, "PowerMgrLib", ROMLIB_CARBON_PPC_ONLY},
@@ -11189,6 +11197,22 @@ static const ROMlib_carbon_export exports[] = {
      ROMLIB_CARBON_PPC_ONLY},
     {"DMUnblockMirroring", carbon_vector_DMUnblockMirroring, ROMLIB_CARBON_PPC_FRAME, 0xaa580, NULL,
      ROMLIB_CARBON_PPC_ONLY},
+    {"DMKeepWindowOnscreen", carbon_vector_DMKeepWindowOnscreen, ROMLIB_CARBON_PPC_FRAME, 0x68, "DisplayLib",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"DMMoveCursor", carbon_vector_DMMoveCursor, ROMLIB_CARBON_PPC_FRAME, 0x254, "DisplayLib",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"DMSetDisplayID", carbon_vector_DMSetDisplayID, ROMLIB_CARBON_PPC_FRAME, 0x294, "DisplayLib",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"DMTestAuxGDeviceFlag", carbon_vector_DMTestAuxGDeviceFlag, ROMLIB_CARBON_PPC_FRAME, 0x4a0, "DisplayLib",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"DMSetAuxGDeviceFlag", carbon_vector_DMSetAuxGDeviceFlag, ROMLIB_CARBON_PPC_FRAME, 0x4e4, "DisplayLib",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"DMGetInitializationFlags", carbon_vector_DMGetInitializationFlags, ROMLIB_CARBON_PPC_FRAME, 0x574, "DisplayLib",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"DMNewDisplayList", carbon_vector_DMNewDisplayList, ROMLIB_CARBON_PPC_FRAME, 0x8cc, "DisplayLib",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"DMGetIndexedDisplayFromList", carbon_vector_DMGetIndexedDisplayFromList, ROMLIB_CARBON_PPC_FRAME, 0x91c, "DisplayLib",
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
     {"DMGetDisplayIDByGDevice", carbon_vector_DMGetDisplayIDByGDevice, ROMLIB_CARBON_PPC_FRAME, 0xaa5b4, NULL,
      ROMLIB_CARBON_PPC_ONLY},
     {"DMGetGDeviceByDisplayID", carbon_vector_DMGetGDeviceByDisplayID, ROMLIB_CARBON_PPC_FRAME, 0xaa5f8, NULL,

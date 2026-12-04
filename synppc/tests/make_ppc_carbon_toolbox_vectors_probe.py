@@ -20802,6 +20802,12 @@ def appearance_state_operations(probe):
 
 
 ADDITIONAL_COMPANION_IMPORTS = {
+    "TelephoneLib": ("InitTEL", "TELValidate", "TELGetVersion", "TELSetVolume", "TELActivate", "TELSetupCall"),
+    "PowerMgrLib": ("PMScaledBattery",),
+    "DisplayLib": (
+        "DMKeepWindowOnscreen", "DMMoveCursor", "DMSetDisplayID", "DMTestAuxGDeviceFlag",
+        "DMSetAuxGDeviceFlag", "DMGetInitializationFlags", "DMNewDisplayList", "DMGetIndexedDisplayFromList",
+    ),
     "Apple;Carbon;Multimedia": ("NewStdPixUPP", "InvokeStdPixUPP", "DisposeStdPixUPP"),
     "DriverServicesLib": (
         "AddAtomic16",
@@ -21648,6 +21654,81 @@ def driver_services_atomics(probe):
     call("DelayForHardware", 0, 50)
     p.expect(0, "Driver Services completes a short emulated time-base delay")
 
+
+
+def companion_register_dispatch(probe):
+    p = probe.p
+    # Capture D1 and the 30-byte A0 parameter block, then return a sentinel in D0.
+    instructions = [0x4E71, 0x227C, 0, 0, 0x32C1] + [0x22D8] * 7 + [0x32D8, 0x203C, 0xABCD, 0xEF87, 0x4E75]
+    patch = probe.far_raw(struct.pack(f">{len(instructions)}H", *instructions))
+    capture = probe.far_raw(bytes(32))
+    saved = probe.far_raw(bytes(4))
+    probe.arguments((patch, capture), 0)
+    p.emit(0x90830004)  # stw r4,4(r3)
+    probe.arguments((saved, patch), 0)
+    p.emit(0x8160062C, 0x91630000, 0x9080062C)
+
+    # These representative blocks come from the System 9 wrapper disassembly.
+    examples = (
+        ("InitTEL", (), -4217, "0601"),
+        ("TELValidate", (0x12345678,), 0x87, "061612345678"),
+        ("TELGetVersion", (0x87654321,), 0xABCDEF87, "065887654321"),
+        ("TELSetVolume", (0x12345678, 0x1234ABCD, 0x87654321, 0xFEDCBEEF), -4217,
+         "060ABEEF87654321ABCD12345678"),
+        ("TELActivate", (0x12345678, 0xDEADBEA5), None, "0653A50012345678"),
+        ("TELSetupCall", (0x01020304, 0x11121314, 0x21222324, 0x31323334,
+                          0x41424344, 0x51525354, 0x6172A3B4, 0x7182C3D4), -4217,
+         "062CC3D4A3B4515253544142434431323334212223241112131401020304"),
+    )
+    for name, arguments, result, expected_record in examples:
+        probe.arguments(arguments, 0)
+        p.call(name, library="TelephoneLib")
+        if result is not None:
+            p.expect(result, f"{name} decodes the live Comm Toolbox result")
+        expected = bytes.fromhex("A08B" + expected_record)
+        for offset in range(0, len(expected), 2):
+            probe.arguments((probe.ptr(capture[1] + offset),), 0)
+            p.emit(0xA0630000)
+            p.expect(int.from_bytes(expected[offset:offset + 2], "big"),
+                     f"{name} passes its Comm Toolbox record word {offset // 2}")
+
+    probe.arguments((probe.slot(saved[1]),), 0)
+    p.emit(0x9060062C)
+
+    # Power Manager 2 receives the selector in D0 and the OS trap word in D1.
+    power_patch = probe.far_raw(bytes.fromhex("20004e75"))  # move.l d0,d0; rts
+    probe.arguments((saved, power_patch), 0)
+    p.emit(0x8160067C, 0x91630000, 0x9080067C)
+    probe.arguments((0xAABB8123,), 0)
+    p.call("PMScaledBattery", library="PowerMgrLib")
+    p.expect(0x81230009, "PMScaledBattery packs a signed battery number and selector")
+    probe.arguments((probe.slot(saved[1]),), 0)
+    p.emit(0x9060067C)
+
+    rows = (
+        ("DMKeepWindowOnscreen", 0x4FA, (4, 4)),
+        ("DMMoveCursor", 0x4F0, (4, 4)),
+        ("DMSetDisplayID", 0x4EE, (4, 4)),
+        ("DMTestAuxGDeviceFlag", 0x6E6, (4, 4, 4)),
+        ("DMSetAuxGDeviceFlag", 0x5E5, (4, 4, 1)),
+        ("DMGetInitializationFlags", 0x2E3, (4,)),
+        ("DMNewDisplayList", 0xAD6, (4, 4, 4, 4, 4)),
+        ("DMGetIndexedDisplayFromList", 0xAD5, (4, 4, 4, 4, 4)),
+    )
+    for name, selector, widths in rows:
+        p.emit(0x81601DAC, 0x917E1820, 0x397E1800, 0x91601DAC)
+        arguments = [0x12345687 + 0x1020304 * index for index in range(len(widths))]
+        probe.arguments(arguments, 0)
+        p.call(name, library="DisplayLib")
+        p.emit(0x817E1820, 0x91601DAC)
+        p.expect(-4217, f"{name} returns the signed Display Manager status")
+        p.emit(0x807E1910)
+        p.expect(selector, f"{name} selects the Display Manager operation")
+        for index, (argument, width) in enumerate(zip(arguments, widths), 1):
+            p.emit(0x807E0000 | (0x1910 + index * 4))
+            if width == 1:
+                argument = ((argument + 128) % 256) - 128
+            p.expect(argument, f"{name} forwards Display Manager argument {index}")
 
 def companion_heap_scaler_operations(probe):
     p = probe.p
@@ -22638,6 +22719,7 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
         native_names.update(re.findall(r"^CARBON_POWER\((\w+),", power_entries, re.M))
         native_names.update(("AOff", "BOff", "AOnIgnoreModem", "BOn", "AOn"))
         native_names.update(re.findall(r"^static int carbon_(\w+)\(", power_entries, re.M))
+        native_names.discard("PMScaledBattery")
         native_names.update(
             (
                 "NavGetDefaultDialogOptions",
@@ -23325,6 +23407,7 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
             probe.section("Driver Services queues", lambda: driver_services_queue_operations(probe))
             probe.section("Driver Services interrupt sets", lambda: driver_services_interrupt_records(probe))
             probe.section("Driver Services atomics", lambda: driver_services_atomics(probe))
+            probe.section("Telephone, Power and Display Manager dispatch", lambda: companion_register_dispatch(probe))
             probe.section("QuickTime callbacks and Classic network records", lambda: classic_multimedia_and_network_records(probe))
             probe.section("Classic Textension object state", lambda: classic_textension_state_operations(probe))
     if file_entries:
