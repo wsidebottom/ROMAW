@@ -730,7 +730,28 @@ PRIVATE OSErr ppc_register_file(ppc_context* ctx, FSSpecPtr spec)
     /* CarbonLib 1.4 puts DataBrowserLib in cfrg 1. Its DebugLib in cfrg 2
        requires classic startup state that ROMAW does not provide. */
     OSErr browser = ppc_register_resource(ctx, spec, 1, "DataBrowserLib");
-    return browser == resNotFound ? noErr : browser;
+    if (browser != noErr && browser != resNotFound)
+        return browser;
+
+    /* These System 9 Toolbox companions live in the System file's named
+       cfrg resources. Register their real members and let CFM link and
+       initialize each fragment when a client first imports it. */
+    if (cfm_architecture(ctx) == kPowerPCArch && spec->name[0] == 6 && !memcmp(spec->name + 1, "System", 6)) {
+        static const struct {
+            INTEGER resource_id;
+            const char* name;
+        } system_members[] = {
+            {1, "ScriptUtils"},    {52, "TextServices"},  {64, "Languages"},
+            {64, "StringCompare"}, {64, "DateTimeUtils"}, {64, "TextUtils"},
+        };
+
+        for (unsigned index = 0; index < NELEM(system_members); ++index) {
+            error = ppc_register_resource(ctx, spec, system_members[index].resource_id, system_members[index].name);
+            if (error != noErr && error != resNotFound)
+                return error;
+        }
+    }
+    return noErr;
 }
 
 /* Reload from the original container, including caller-owned memory images. */

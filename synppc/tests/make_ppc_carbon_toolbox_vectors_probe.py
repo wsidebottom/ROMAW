@@ -4026,6 +4026,97 @@ COMPANION_WINDOW_OPERATIONS = (
 )
 
 
+COMPANION_INTERNATIONAL_LIBRARIES = (
+    ("DateTimeUtils", ("__DateToSeconds", "__SecondsToDate", "__DateToSecondsTrap")),
+    ("TextUtils", ("__NewString", "__SetString", "__UpperString", "__RelString", "__EqualString")),
+    ("StringCompare", ("__TypeSelectClear", "__IUScriptOrder")),
+    ("ScriptUtils", ("__FindCharInSet", "__ScriptToRange")),
+    ("ControlsLib", ("__NewControl", "__TrackControl", "__DisposeControl")),
+)
+
+
+def international_companion_operations(probe, call):
+    p = probe.p
+
+    date = probe.far_raw(struct.pack(">7h", 2000, 2, 29, 12, 34, 56, 3))
+    result = probe.far_raw(bytes(4))
+    decoded = probe.far_raw(bytes(14))
+    leap_day = 0xB4E16D70
+    call("__DateToSeconds", date, result)
+    probe.arguments([probe.slot(result[1])], 0)
+    p.expect(leap_day, "DateTimeUtils converts leap-day local time to Macintosh seconds")
+    call("__DateToSecondsTrap", 0, date)
+    p.expect(leap_day, "DateTimeUtils trap glue returns seconds in the result register")
+    call("__SecondsToDate", leap_day, decoded)
+    for index, expected in enumerate((2000, 2, 29, 12, 34, 56, 3)):
+        probe.arguments([decoded], 0)
+        p.emit(0xA0630000 | index * 2)
+        p.expect(expected, "DateTimeUtils decodes calendar field " + str(index))
+
+    lowercase = probe.far_raw(b"\x03azb")
+    uppercase = probe.far_raw(b"\x03AZB")
+    no_accent = probe.far_raw(b"\x01E")
+    accented = probe.far_raw(b"\x01\x8e")
+    handle = probe.far_raw(bytes(4))[1]
+    call("__EqualString", lowercase, uppercase, 0, 1)
+    p.expect(1, "TextUtils folds case for Pascal string equality")
+    call("__RelString", lowercase, uppercase, 1, 1)
+    p.expect(1, "TextUtils orders lowercase after uppercase with case sensitivity")
+    call("__EqualString", accented, no_accent, 0, 0)
+    p.expect(1, "TextUtils strips diacritics using Mac Roman mappings")
+    call("__UpperString", lowercase, 1)
+    probe.arguments([probe.slot(lowercase[1])], 0)
+    p.expect(0x03415A42, "TextUtils transforms a Pascal string in place")
+    call("__NewString", lowercase)
+    p.nonzero("TextUtils allocates a Pascal string handle")
+    companion_save_word(probe, handle)
+    call("__SetString", probe.slot(handle), accented)
+    probe.arguments([probe.slot(handle)], 0)
+    p.emit(0x80630000, 0xA0630000)
+    p.expect(0x018E, "TextUtils resizes and updates a Pascal string handle")
+    probe.call("DisposeHandle", [probe.slot(handle)])
+
+    type_record = probe.far_raw(bytes.fromhex("010203040003034142430000"))
+    call("__TypeSelectClear", type_record)
+    probe.arguments([type_record], 0)
+    p.emit(0x80630000)
+    p.expect(0, "StringCompare clears the type-selection timestamp")
+    probe.arguments([type_record], 0)
+    p.emit(0x80630004)
+    p.expect(0x00030041, "StringCompare clears the typed length and preserves script and buffer")
+    call("__IUScriptOrder", 9, 9)
+    p.expect(0, "StringCompare gives equal scripts the same rank")
+    call("__ScriptToRange", 3)
+    p.expect(0x440045FF, "ScriptUtils returns the assigned font family range")
+    text = probe.far_raw(b"abcxyz")
+    choices = probe.far_raw(b"\x02by")
+    parse_base = probe.far_raw(bytes(256))[1]
+    call("__FindCharInSet", text, 6, choices, probe.ptr(parse_base + 128))
+    p.expect(1, "ScriptUtils finds the first matching byte in a character set")
+    call("__FindCharInSet", text, 1, choices, probe.ptr(parse_base + 128))
+    p.expect(-1, "ScriptUtils exhausts a short input without a match")
+
+    call("__TrackControl", 0, 0, 0)
+    p.expect(0, "ControlsLib handles tracking a null control")
+    call("__DisposeControl", 0)
+    bounds = probe.far_raw(struct.pack(">4h", 40, 40, 170, 210))
+    control_bounds = probe.far_raw(struct.pack(">4h", 0, 0, 14, 30))
+    title = probe.far_raw(b"\x04Test")
+    window = probe.far_raw(bytes(4))[1]
+    probe.call("NewCWindow", [0, bounds, title, 0, 0, -1, 0, 0])
+    p.nonzero("create a window for the qualified ControlsLib constructor")
+    companion_save_word(probe, window)
+    call("__NewControl", probe.slot(window), control_bounds, title, 0, 2, 0, 4, 0, 42)
+    p.nonzero("ControlsLib creates a classic control in its owning window")
+    companion_save_word(probe, handle)
+    probe.call("GetControlValue", [probe.slot(handle)])
+    p.expect(2, "ControlsLib stores the constructor value")
+    probe.call("GetControlReference", [probe.slot(handle)])
+    p.expect(42, "ControlsLib preserves the spilled constructor reference value")
+    call("__DisposeControl", probe.slot(handle))
+    probe.call("DisposeWindow", [probe.slot(window)])
+
+
 def lists_companion_operations(probe, call):
     p = probe.p
     view = probe.far_raw(struct.pack(">4h", 0, 0, 30, 60))
@@ -4131,7 +4222,11 @@ def load_list_window_companions(probe):
             p.expect(0, "resolve qualified " + name)
         return vectors
 
-    vectors = resolve(COMPANION_LIST_OPERATIONS + COMPANION_WINDOW_OPERATIONS)
+    vectors = resolve(
+        COMPANION_LIST_OPERATIONS
+        + COMPANION_WINDOW_OPERATIONS
+        + tuple(symbol for _, symbols in COMPANION_INTERNATIONAL_LIBRARIES for symbol in symbols)
+    )
 
     def call(name, *args):
         probe.arguments(args, 0)
@@ -4148,6 +4243,7 @@ def write_list_window_companions(destination):
         for library, names in (
             ("ListsLib", COMPANION_LIST_OPERATIONS),
             ("WindowsLib", COMPANION_WINDOW_OPERATIONS),
+            *COMPANION_INTERNATIONAL_LIBRARIES,
         )
         for symbol in names
     ]
@@ -4194,6 +4290,7 @@ def manager_operations(probe):
         # ListsLib installs trap patches that need its live fragment through application exit.
         call = load_list_window_companions(probe)
         lists_companion_operations(probe, call)
+        international_companion_operations(probe, call)
         windows_companion_operations(probe, call)
     _, finder_addresses = probe.raw(struct.pack(">4I", 0x6E756C6C, 0, 0x6E756C6C, 0))
     _, finder_status = probe.raw(bytes(4))

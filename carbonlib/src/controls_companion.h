@@ -15,6 +15,8 @@
 #ifndef ROMAW_CARBON_CONTROLS_COMPANION_H
 #define ROMAW_CARBON_CONTROLS_COMPANION_H
 
+#include "rsys/ctl.h"
+
 static int controls_companion_reference(const char* name, uint32 offset, ROMlib_carbon_ppc_frame* call,
                                         ROMlib_carbon_reference* reference)
 {
@@ -32,7 +34,7 @@ static int controls_companion_aux(const ROMlib_carbon_reference* reference, uint
         *auxiliary = 0;
         return 1;
     }
-    uint32 process, context, table = 0;
+    uint32 process, context = 0, table = 0;
     if (!cfp_get(0x2b6, &process) || !cfp_get(process + 0x2a4, &context))
         return 0;
     if (context && !cfp_get(context + 0xc, &table))
@@ -2296,6 +2298,527 @@ static int carbon_controls_HandleControlDragReceive(ROMlib_carbon_ppc_frame* cal
     }
     const uint32 send[] = {control, 0x29, drag};
     return cfp_private(&reference, 0xbbc0, send, NELEM(send), &call->words[0]);
+}
+
+static ControlHandle controls_companion_classic_owner(uint32 address)
+{
+    ControlHandle control = ROMlib_carbon_try_guest_memory(address, sizeof *control, 0);
+    if (!ROMlib_live_control_aux(control))
+        return NULL;
+    const ROMlib_aux_control_data* extra = ROMlib_control_hierarchy_storage(control);
+    return extra && !extra->saved_range ? control : NULL;
+}
+
+static int carbon_controls___DisposeControl(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = controls_companion_reference("__DisposeControl", 0x5cfc, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 control = call->words[0];
+    if (!control)
+        return 1;
+
+    ControlHandle classic = controls_companion_classic_owner(control);
+    if (classic) {
+        C_DisposeControl(classic);
+        return 1;
+    }
+
+    const uint32 lookup[] = {control, 0};
+    uint32 auxiliary;
+    if (!cfp_private(&reference, 0x158, lookup, NELEM(lookup), &auxiliary))
+        return 0;
+    if (!auxiliary)
+        return 1;
+
+    uint32 record, window, valid;
+    if (!cfp_get(control, &record) || !cfp_get(record + 4, &window) ||
+        !cfp_private(&reference, 0xba88, &window, 1, &valid))
+        return 0;
+    if (!(Byte)valid)
+        return 1;
+
+    _Alignas(4) uint32 root = 0;
+    const uint32 search[] = {window, control, US_TO_SYN68K(&root)};
+    uint32 found;
+    if (!cfp_private(&reference, 0x6c40, search, NELEM(search), &found))
+        return 0;
+    if ((Byte)found) {
+        const uint32 target = CL(root);
+        return cfp_private(&reference, 0x662c, &target, 1, NULL);
+    }
+    if (!cfp_private(&reference, 0x158, lookup, NELEM(lookup), &auxiliary))
+        return 0;
+    return !auxiliary || cfp_private(&reference, 0x5ee8, &control, 1, NULL);
+}
+
+static int controls_companion_dump_tree(const ROMlib_carbon_reference* reference, uint32 control, uint32 file,
+                                        uint32 indentation, unsigned depth)
+{
+    if (depth >= 64)
+        return cfp_failure("Control hierarchy depth exceeds the debug output limit");
+    const uint32 print[] = {control, file};
+    if (!cfp_private(reference, 0x9cf4, print, NELEM(print), NULL))
+        return 0;
+
+    uint32 record, child;
+    if (!cfp_get(control, &record) || !cfp_get(record + 0x20, &child))
+        return 0;
+    if (!child)
+        return 1;
+    uint16 level;
+    if (!toolbox_utils_read_half(indentation, &level) || !toolbox_utils_write_half(indentation, level + 1))
+        return 0;
+    bool printed = true;
+    unsigned siblings = 0;
+    while (printed && child) {
+        if (++siblings > UINT16_MAX) {
+            printed = cfp_failure("Control hierarchy debug output encountered a sibling cycle");
+            break;
+        }
+        printed = controls_companion_dump_tree(reference, child, file, indentation, depth + 1) &&
+                  cfp_get(child, &record) && cfp_get(record + 0x18, &child);
+    }
+    return toolbox_utils_write_half(indentation, level) && printed;
+}
+
+static int carbon_controls___DumpControlHierarchy(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = controls_companion_reference("__DumpControlHierarchy", 0xa48, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 window = call->words[0], path = call->words[1];
+    call->words[0] = (uint32)paramErr;
+    uint32 valid;
+    if (!cfp_private(&reference, 0xba88, &window, 1, &valid))
+        return 0;
+    if (!window || !(Byte)valid || !path)
+        return 1;
+
+    const uint32 create[] = {path, 0x43574945, 0x54455854, UINT32_MAX};
+    _Alignas(4) uint16 refnum = 0;
+    const uint32 open[] = {path, 0, US_TO_SYN68K(&refnum)};
+    uint32 status;
+    if (!cfp_private(&reference, 0xc310, &path, 1, NULL) ||
+        !cfp_private(&reference, 0xc328, create, NELEM(create), NULL) ||
+        !cfp_private(&reference, 0xc340, open, NELEM(open), &status))
+        return 0;
+    call->words[0] = status;
+    if ((int16)status)
+        return 1;
+
+    const uint32 fd = (uint32)(int32)(int16)CW(refnum);
+    const uint32 capacity = 1000;
+    uint32 buffer;
+    if (!cfp_private(&reference, 0xc358, &capacity, 1, &buffer))
+        return 0;
+    if (!buffer) {
+        const bool recorded = cfp_private(&reference, 0xbab8, NULL, 0, &call->words[0]);
+        return cfp_private(&reference, 0xc400, &fd, 1, NULL) && recorded;
+    }
+
+    const uint32 toc = US_TO_SYN68K(reference.toc);
+    const uint32 heading[] = {buffer, toc + 0x738, window}, write[] = {buffer, fd, 0};
+    bool printed = cfp_private(&reference, 0xc370, heading, NELEM(heading), NULL) &&
+                   cfp_private(&reference, 0x9f9c, write, NELEM(write), NULL);
+
+    _Alignas(4) uint32 root = 0;
+    const uint32 lookup[] = {window, US_TO_SYN68K(&root)};
+    uint32 found;
+    if (printed)
+        printed = cfp_private(&reference, 0x6740, lookup, NELEM(lookup), &found);
+    if (printed) {
+        const uint32 message[] = {toc + ((Byte)found ? 0x756 : 0x776), fd, 0};
+        printed = cfp_private(&reference, 0x9f9c, message, NELEM(message), NULL);
+        if (printed && (Byte)found) {
+            uint32 record, control;
+            printed = cfp_get(CL(root), &record) && cfp_get(record + 4, &control) &&
+                      controls_companion_dump_tree(&reference, control, fd, toc + 0x2f0, 0);
+        }
+    }
+    const bool released = cfp_private(&reference, 0xc3e8, &buffer, 1, NULL);
+    return cfp_private(&reference, 0xc400, &fd, 1, NULL) && released && printed;
+}
+
+static int controls_companion_new_control_record(const ROMlib_carbon_reference* reference, uint32 control,
+                                                 uint32 definition, uint32 parent, uint32 auxiliary,
+                                                 const uint32* parameters, uint32 refcon)
+{
+    const uint32 size = 0x16;
+    uint32 link, node, first, front, record;
+    if (!cfp_get(control, &record) || !cfp_write(record + 0x18, definition) ||
+        !cfp_private(reference, 0xbb78, &size, 1, &link))
+        return 0;
+    if (!link)
+        return 1;
+
+    const uint32 window = parameters[0], variant = (parameters[7] & 15) << 24;
+    if (!cfp_get(link, &node) || !cfp_get(parent + 0x8c, &first) || !cfp_write(node + 4, control) ||
+        !cfp_write(node + 8, cfp_toc(reference, 0xfd0)) || !cfp_write(node + 0xe, variant) ||
+        !cfp_write(auxiliary + 8, link) || !cfp_write(node, first) || !cfp_write(parent + 0x8c, link) ||
+        !cfp_get(0xa90, &front) || (front == parent && !cfp_write(0xcd4, link)))
+        return 0;
+
+    if (!cfp_get(window + 0x8c, &first) || !cfp_write(record, first) || !cfp_write(window + 0x8c, control) ||
+        !cfp_write(record + 0x1c, 0) || !cfp_write(record + 0x20, 0) || !cfp_write(record + 0x24, refcon))
+        return 0;
+    for (unsigned i = 0; i < 3; ++i) {
+        uint32 previous;
+        if (!cfp_get(auxiliary + 0x18 + i * 4, &previous))
+            return 0;
+        const uint16 narrow = (uint16)(previous & 0x7fff) | (uint16)(previous >> 16 & 0x8000);
+        if (narrow != (uint16)parameters[4 + i] &&
+            !cfp_write(auxiliary + 0x18 + i * 4, (uint32)(int32)(int16)parameters[4 + i]))
+            return 0;
+    }
+    return 1;
+}
+
+static int controls_companion_finish_control(const ROMlib_carbon_reference* reference, uint32 control, uint32 window,
+                                             uint32 auxiliary, bool visible)
+{
+    _Alignas(4) uint32 root = 0, node = 0;
+    const uint32 find[] = {window, US_TO_SYN68K(&root)};
+    uint32 status;
+    if (!cfp_private(reference, 0xbb90, find, NELEM(find), &status))
+        return 0;
+    const uint32 select[] = {window, control, US_TO_SYN68K(&node)};
+    if (!(int16)status && !cfp_private(reference, 0x6518, select, NELEM(select), NULL))
+        return 0;
+
+    const uint32 init[] = {control, 3, 0};
+    if (!cfp_import(reference, 0x304, "ControlsLib", "__SendControlMessage", init, NELEM(init), NULL))
+        return 0;
+    Byte* features = ROMlib_carbon_guest_memory(auxiliary + 0x28, 2, 1);
+    if (!features || !cfp_write(auxiliary + 0x2a, 0))
+        return 0;
+    features[1] = 0;
+    const uint32 get_features[] = {control, 0x1b, 0};
+    if (!cfp_private(reference, 0xbbc0, get_features, NELEM(get_features), &status))
+        return 0;
+    features[0] = status == 0x206f6b20;
+
+    if (!cfp_private(reference, 0xbb90, find, NELEM(find), &status))
+        return 0;
+    const uint32 subtree = CL(node);
+    if (!(int16)status && !cfp_private(reference, 0x65a8, &subtree, 1, NULL))
+        return 0;
+    const uint32 register_control[] = {auxiliary, window};
+    if (!cfp_private(reference, 0xb29c, register_control, NELEM(register_control), NULL))
+        return 0;
+
+    if (!visible)
+        return 1;
+    _Alignas(4) Byte glyph_state[64];
+    const uint32 saved = US_TO_SYN68K(glyph_state);
+    if (!cfp_private(reference, 0xbe78, &saved, 1, NULL))
+        return 0;
+    uint32 record;
+    Byte shown;
+    const uint32 draw[] = {control, 0, 0};
+    const bool drawn =
+        cfp_get(control, &record) && toolbox_utils_read_byte(record + 0x10, &shown) &&
+        (!shown || cfp_import(reference, 0x304, "ControlsLib", "__SendControlMessage", draw, NELEM(draw), NULL));
+    return cfp_private(reference, 0xbe90, &saved, 1, NULL) && drawn;
+}
+
+static int carbon_controls___NewControl(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = controls_companion_reference("__NewControl", 0x5800, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32* args = call->words;
+    const uint32 window = args[0], title = args[2];
+    uint32 refcon, parent, valid;
+    if (!ROMlib_carbon_frame_word(call, 8, &refcon) || !cfp_private(&reference, 0xba70, &window, 1, &parent))
+        return 0;
+    if (!window) {
+        call->words[0] = 0;
+        return 1;
+    }
+    if (!cfp_private(&reference, 0xba88, &window, 1, &valid))
+        return 0;
+    if (!(Byte)valid) {
+        call->words[0] = 0;
+        return 1;
+    }
+
+    Byte length = 0;
+    if (title && !toolbox_utils_read_byte(title, &length))
+        return 0;
+
+    /* An application window can have a native ROMAW owner before the saved
+       Process Manager installs an application Control Manager hash table. In
+       that case use ROMAW's normal records and auxiliary handle ownership. */
+    if (GetZone() != SystemZone()) {
+        uint32 process, context = 0, table = 0;
+        if (!cfp_get(0x2b6, &process) || (process && !cfp_get(process + 0x2a4, &context)) ||
+            (process && context && !cfp_get(context + 0xc, &table)))
+            return 0;
+        if (!table) {
+            WindowPtr owner = ROMlib_carbon_guest_memory(window, sizeof *owner, 1);
+            Rect* bounds = ROMlib_carbon_guest_memory(args[1], sizeof *bounds, 0);
+            StringPtr label = title ? ROMlib_carbon_guest_memory(title, (uint32)length + 1, 0) : NULL;
+            if (!owner || !bounds || (title && !label))
+                return 0;
+            ControlHandle classic = C_NewControl(owner, bounds, label, (Byte)args[3], (int16)args[4], (int16)args[5],
+                                                 (int16)args[6], (int16)args[7], (int32)refcon);
+            call->words[0] = US_TO_SYN68K_CHECK0(classic);
+            return 1;
+        }
+    }
+    const uint32 size = 0x29 + length;
+    uint32 control, error;
+    if (!cfp_private(&reference, 0xbaa0, &size, 1, &control) || !cfp_private(&reference, 0xbab8, NULL, 0, &error))
+        return 0;
+    if ((int16)error || !control) {
+        call->words[0] = 0;
+        return 1;
+    }
+
+    uint32 record;
+    bool prepared =
+        cfp_get(control, &record) && cfp_write(record + 4, window) && cfp_move(record + 8, args[1], sizeof(Rect)) &&
+        toolbox_utils_write_half(record + 0x10, (Byte)args[3] ? 0xff00 : 0) &&
+        toolbox_utils_write_half(record + 0x12, args[4]) && toolbox_utils_write_half(record + 0x14, args[5]) &&
+        toolbox_utils_write_half(record + 0x16, args[6]);
+    if (prepared)
+        prepared = title ? cfp_move(record + 0x28, title, (uint32)length + 1) : cfp_clear(record + 0x28, 1);
+
+    uint32 cdef[] = {0x43444546, (uint16)args[7] >> 4}, definition = 0, master, status = 0;
+    if (prepared)
+        prepared = cfp_private(&reference, 0xbb00, cdef, NELEM(cdef), &definition);
+    if (prepared && !definition) {
+        cdef[1] = 0;
+        prepared = cfp_private(&reference, 0xbb00, cdef, NELEM(cdef), &definition);
+    }
+    _Alignas(4) uint32 auxiliary = 0;
+    const uint32 metadata[] = {control, US_TO_SYN68K(&auxiliary)};
+    if (prepared && definition) {
+        prepared = cfp_get(definition, &master) && (master || cfp_private(&reference, 0xbb18, &definition, 1, NULL)) &&
+                   cfp_private(&reference, 0xbb30, &definition, 1, NULL) &&
+                   cfp_private(&reference, 0, metadata, NELEM(metadata), &status);
+    }
+    if (!prepared || !definition || status) {
+        call->words[0] = 0;
+        return cfp_private(&reference, 0xb710, &control, 1, NULL) && prepared;
+    }
+
+    if (!cfp_write(CL(auxiliary) + 0xc, window) ||
+        !controls_companion_new_control_record(&reference, control, definition, parent, CL(auxiliary), args, refcon))
+        return 0;
+    uint32 link;
+    if (!cfp_get(CL(auxiliary) + 8, &link))
+        return 0;
+    if (!link) {
+        call->words[0] = 0;
+        return cfp_private(&reference, 0xd0, &control, 1, NULL) && cfp_private(&reference, 0xb710, &control, 1, NULL);
+    }
+    if (!controls_companion_finish_control(&reference, control, window, CL(auxiliary), (Byte)args[3]))
+        return 0;
+    call->words[0] = control;
+    return 1;
+}
+
+static int controls_companion_track_sound(const ROMlib_carbon_reference* reference, uint32 control, int16 part,
+                                          uint16 transition)
+{
+    _Alignas(4) uint32 sound[2] = {CL(((uint32)(uint16)part << 16) | transition), 0};
+    const uint32 args[] = {control, 0x22, US_TO_SYN68K(sound)};
+    uint32 status;
+    if (!cfp_private(reference, 0xbbc0, args, NELEM(args), &status))
+        return 0;
+    if (status || !sound[1])
+        return 1;
+    const uint32 play[] = {CL(sound[1]), control};
+    return cfp_private(reference, (uint16)CL(sound[0]) == 5 ? 0xc070 : 0xc088, play, NELEM(play), NULL);
+}
+
+static int controls_companion_track_yield(const ROMlib_carbon_reference* reference, uint32 timing, uint32 glyph,
+                                          uint32 action, uint32 control, int16 part)
+{
+    uint32 ticks;
+    if (!cfp_private(reference, 0xc010, NULL, 0, &ticks) || !cfp_write(timing + 8, ticks) ||
+        !cfp_private(reference, 0xbe90, &glyph, 1, NULL))
+        return 0;
+    const uint32 invoke[] = {action, 0x2c0, control, (uint32)(int32)part};
+    _Alignas(4) uint32 ignored_glyph = 0;
+    const uint32 restore = US_TO_SYN68K(&ignored_glyph);
+    const bool called = cfp_private(reference, 0xb728, invoke, NELEM(invoke), NULL);
+    if (!cfp_private(reference, 0xbe78, &restore, 1, NULL) || !called)
+        return 0;
+    if (part < 20 || part > 23)
+        return 1;
+
+    uint32 beginning;
+    if (!cfp_get(timing + 4, &beginning))
+        return 0;
+    const uint32 elapsed = ticks - beginning + 4;
+    const uint32 deadline = ticks + (elapsed ? 48 / elapsed : 0);
+    for (;;) {
+        if (!cfp_private(reference, 0xc010, NULL, 0, &ticks))
+            return 0;
+        if (ticks >= deadline)
+            return 1;
+        uint32 down;
+        if (!cfp_private(reference, 0xc058, NULL, 0, &down))
+            return 0;
+        if (!(Byte)down)
+            return 1;
+        if (!cfp_private(reference, 0xc178, NULL, 0, NULL))
+            return 0;
+    }
+}
+
+static int controls_companion_track_standard(const ROMlib_carbon_reference* reference, uint32 control, uint32 initial,
+                                             uint32 action, uint32 timing, uint32 glyph, uint32* result)
+{
+    const uint32 features[] = {control, 0x2000};
+    uint32 sounds;
+    if (!cfp_private(reference, 0xbba8, features, NELEM(features), &sounds))
+        return 0;
+
+    _Alignas(4) uint32 point = CL(initial);
+    const uint32 current_point = US_TO_SYN68K(&point);
+    int16 part = 0, last = 0, hit = 0;
+    bool began = false;
+    uint32 down = 0;
+    do {
+        uint32 tested;
+        const uint32 test[] = {control, CL(point)};
+        if (!cfp_private(reference, 0xc028, test, NELEM(test), &tested))
+            return 0;
+        if (!part)
+            part = (int16)tested;
+        if (part >= 0x80) {
+            const uint32 drag[] = {control, initial, action, glyph, sounds};
+            if (!cfp_private(reference, 0x5098, drag, NELEM(drag), result))
+                return 0;
+        }
+        else {
+            hit = (int16)tested == part ? part : 0;
+            if ((Byte)sounds && ((began && hit != last) || (!began && part))) {
+                if (!controls_companion_track_sound(reference, control, part, began ? (hit ? 2 : 3) : 1))
+                    return 0;
+                began = true;
+            }
+            const uint32 highlight_arguments[] = {control, (uint32)(int32)hit};
+            if (!cfp_private(reference, 0xc040, highlight_arguments, NELEM(highlight_arguments), NULL))
+                return 0;
+            if (action == UINT32_MAX) {
+                const uint32 repeat[] = {control, 8, (uint32)(int32)hit};
+                if (!cfp_private(reference, 0xbbc0, repeat, NELEM(repeat), NULL))
+                    return 0;
+            }
+            else if (action && !controls_companion_track_yield(reference, timing, glyph, action, control, hit))
+                return 0;
+            *result = (uint32)(int32)hit;
+        }
+        if (!cfp_private(reference, 0xc0a0, &current_point, 1, NULL) || !cfp_private(reference, 0xc178, NULL, 0, NULL))
+            return 0;
+        last = hit;
+        if (part < 0x80 && !cfp_private(reference, 0xc238, NULL, 0, &down))
+            return 0;
+    } while (part < 0x80 && (Byte)down);
+
+    if (part >= 0x80)
+        return 1;
+    const uint32 unhilite[] = {control, 0};
+    return cfp_private(reference, 0xc040, unhilite, NELEM(unhilite), NULL) &&
+           (!began || hit != part || controls_companion_track_sound(reference, control, part, 4));
+}
+
+static int controls_companion_toggle_after_tracking(const ROMlib_carbon_reference* reference, uint32 control,
+                                                    uint32 part)
+{
+    if (!(int16)part)
+        return 1;
+    _Alignas(4) uint32 features = 0;
+    const uint32 args[] = {control, US_TO_SYN68K(&features)};
+    uint32 status;
+    if (!cfp_private(reference, 0xbd10, args, NELEM(args), &status))
+        return 0;
+    if ((int16)status || !(CL(features) & 0x4000))
+        return 1;
+
+    uint32 auxiliary, previous = 0;
+    const uint32 lookup[] = {control, 0};
+    if (!cfp_private(reference, 0x158, lookup, NELEM(lookup), &auxiliary))
+        return 0;
+    if (auxiliary && (!cfp_private(reference, 0x3098, &auxiliary, 1, NULL) || !cfp_get(auxiliary + 0x18, &previous)))
+        return 0;
+    const uint32 set[] = {control, previous != 1};
+    return cfp_private(reference, 0xc268, set, NELEM(set), NULL);
+}
+
+static int carbon_controls___TrackControl(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = controls_companion_reference("__TrackControl", 0x42c4, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 control = call->words[0], initial = call->words[1];
+    uint32 action = call->words[2];
+    call->words[0] = 0;
+    if (!control)
+        return 1;
+
+    ControlHandle classic = controls_companion_classic_owner(control);
+    if (classic) {
+        Point point = {.v = CW(initial >> 16), .h = CW(initial)};
+        ProcPtr callback = action == UINT32_MAX ? (ProcPtr)-1 : (ProcPtr)SYN68K_TO_US_CHECK0(action);
+        call->words[0] = (int32)C_TrackControl(classic, point, callback);
+        return 1;
+    }
+
+    const uint32 lookup[] = {control, 0};
+    uint32 auxiliary;
+    if (!cfp_private(&reference, 0x158, lookup, NELEM(lookup), &auxiliary))
+        return 0;
+    if (!auxiliary)
+        return 1;
+
+    _Alignas(4) uint32 local_timing[4] = {0}, saved_port = 0, glyph_state = 0;
+    const uint32 port_output = US_TO_SYN68K(&saved_port), glyph = US_TO_SYN68K(&glyph_state);
+    uint32 process, timing, ticks, record, port;
+    if (!cfp_get(0x2b6, &process) || !cfp_get(process + 0x14c, &timing))
+        return 0;
+    if (!timing)
+        timing = US_TO_SYN68K(local_timing);
+    if (!cfp_private(&reference, 0xc010, NULL, 0, &ticks) || !cfp_write(timing + 4, ticks) ||
+        !cfp_private(&reference, 0xb7d0, &port_output, 1, NULL) || !cfp_get(control, &record) ||
+        !cfp_get(record + 4, &port) || !cfp_private(&reference, 0xbbf0, &port, 1, NULL))
+        return 0;
+
+    bool normalized = cfp_private(&reference, 0xbe78, &glyph, 1, NULL);
+    bool tracked = normalized;
+    if (tracked && action == UINT32_MAX)
+        tracked = cfp_get(control, &record) && cfp_get(record + 0x20, &action);
+    const uint32 features[] = {control, 0x20};
+    uint32 own_tracking;
+    if (tracked)
+        tracked = cfp_private(&reference, 0xbba8, features, NELEM(features), &own_tracking);
+    if (tracked && (Byte)own_tracking) {
+        _Alignas(4) Byte tracking[10] = {0};
+        const uint32 point = CL(initial), callback = CL(action == UINT32_MAX ? 0 : action);
+        memcpy(tracking, &point, 4);
+        memcpy(tracking + 6, &callback, 4);
+        const uint32 track[] = {control, 0xf, US_TO_SYN68K(tracking)};
+        tracked = cfp_private(&reference, 0xbbc0, track, NELEM(track), &call->words[0]);
+    }
+    else if (tracked)
+        tracked =
+            controls_companion_track_standard(&reference, control, initial, action, timing, glyph, &call->words[0]);
+    if (tracked)
+        tracked = cfp_private(&reference, 0xc250, NULL, 0, NULL) &&
+                  controls_companion_toggle_after_tracking(&reference, control, call->words[0]);
+
+    const bool restored = !normalized || cfp_private(&reference, 0xbe90, &glyph, 1, NULL);
+    const uint32 restore_port = CL(saved_port);
+    return cfp_private(&reference, 0xbbf0, &restore_port, 1, NULL) && restored && tracked;
 }
 
 #endif
