@@ -547,6 +547,12 @@ static void append_prefetch(Syn68kMappedCPU* cpu, Syn68kMMU040Access access, uin
         entry->request = entry->logical = access.request + offset;
         entry->size = 2;
         if (access.completed >= offset + 2) {
+            /* A later fault belongs to the missing word, even if both words were requested together. */
+            entry->translation.fault = MMU040_OK;
+            entry->bus_error = 0;
+            entry->cache = (Syn68kCache040Access){0};
+            entry->cache_table = 0;
+            entry->cache_exception = 0;
             entry->completed = 2;
             entry->value = (access.value >> ((access.completed - offset - 2) * 8)) & 65535;
         }

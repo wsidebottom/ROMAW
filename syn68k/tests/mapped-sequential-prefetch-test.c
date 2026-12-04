@@ -48,6 +48,68 @@ static void retained_opcode(unsigned mode)
     assert(run.completed == 1 && cpu.pc == 0x8014 && EM_D0 == 2 && reads == 1);
 }
 
+static Syn68kMMU040Native original_native;
+static unsigned partial_fetches;
+
+static Syn68kMMU040Access partial_fetch(Syn68kMMU040Memory* bus, uint32_t addr, unsigned fc, unsigned size, int rmw,
+                                        uint32_t* value)
+{
+    Syn68kMMU040Memory original = *bus;
+    original.native = original_native.read ? &original_native : NULL;
+    if (fc == 6 && addr == 0x8010 && size == 4) {
+        ++partial_fetches;
+        uint32_t prefix;
+        Syn68kMMU040Access access = syn68k_mmu040_read(&original, addr, fc, 2, rmw, &prefix);
+        assert(access.completed == 2);
+        access.logical += 2;
+        access.size = 4;
+        access.bus_error = 1;
+        return access;
+    }
+    return syn68k_mmu040_read(&original, addr, fc, size, rmw, value);
+}
+
+static void partial_prefetch_restart(unsigned mode)
+{
+    Syn68kMappedCPU cpu = setup(mode);
+    cpu.pc = 0x800e;
+    cpu_state.cacr = 0;
+    memory.cache = NULL;
+    memory.read = fetch_record;
+    Syn68kMMU040Native split = memory.native ? *memory.native : (Syn68kMMU040Native){0};
+    original_native = split;
+    split.read = partial_fetch;
+    memory.native = &split;
+    reads = partial_fetches = 0;
+
+    put(8, 4, 0x9000);      /* Access error vector. */
+    put(0x9000, 2, 0x4e73); /* RTE */
+    put(0x800e, 2, 0x4e71); /* NOP */
+    put(0x8010, 2, 0x7001); /* MOVEQ #1,D0 */
+    put(0x8012, 2, 0x7202); /* MOVEQ #2,D1 */
+
+    Syn68kMappedRun run;
+    assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+    assert(run.completed == 1 && cpu.pc == 0x8010 && partial_fetches == 1);
+    put(0x8010, 2, 0x7003);
+    assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+    assert(run.completed == 1 && cpu.pc == 0x8012 && EM_D0 == 1);
+    assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+    assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.completed == 0 && run.step.vector == 2);
+    assert(run.step.exception_pc == 0x8012 && run.step.fault_address == 0x8012 && EM_D1 == 0);
+    assert(partial_fetches == 1);
+
+    Syn68kMappedDelivery delivery;
+    assert(syn68k_mapped_exception_enter(&cpu, &run.step, 0, &delivery));
+    assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == 0x9000);
+    assert(EM_A7 == 0xa000 - 60 && get(EM_A7 + 2, 4) == 0x8012 && get(EM_A7 + 20, 4) == 0x8012);
+    split.read = original_native.read;
+    assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+    assert(run.completed == 1 && cpu.pc == 0x8012 && EM_A7 == 0xa000);
+    assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+    assert(run.completed == 1 && cpu.pc == 0x8014 && EM_D0 == 1 && EM_D1 == 2);
+}
+
 int main(int argc, char** argv)
 {
     assert(argc <= 2);
@@ -94,6 +156,8 @@ int main(int argc, char** argv)
     }
     for (unsigned mode = 0; mode < 3; ++mode)
         retained_opcode(mode);
-    printf("7 guest FPU, retained opcode and split branch prefetch cases passed; emitted=%llu hits=%llu\n",
+    for (unsigned mode = 0; mode < 3; ++mode)
+        partial_prefetch_restart(mode);
+    printf("10 guest FPU, retained opcode, split branch and partial prefetch cases passed; emitted=%llu hits=%llu\n",
            (unsigned long long)syn68k_native_compile_count(), (unsigned long long)syn68k_aot_hit_count());
 }
