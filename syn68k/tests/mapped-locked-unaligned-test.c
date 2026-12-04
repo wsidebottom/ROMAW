@@ -15,6 +15,7 @@
 #undef main
 
 static unsigned model_calls, layout, nbytes, pair, first, second, capture, rmw_reads, expected_reads, deny_reads;
+static unsigned page_shift = 12;
 static unsigned fail_bus, fail_skip, fail_at, protect_at, protected_pte, protected_value, repair_value;
 
 enum DescriptorAbort { NO_DESCRIPTOR_ABORT, DESCRIPTOR_READ_ABORT, DESCRIPTOR_UPDATE_ABORT };
@@ -61,18 +62,28 @@ static unsigned compare_flags(unsigned a, unsigned b, unsigned n)
     return (a < b) | (!!((a ^ b) & (a ^ r) & sign) << 1) | (!r << 2) | (!!(r & sign) << 3) | 16;
 }
 
+static unsigned page_size(void)
+{
+    return 1u << page_shift;
+}
+
 /* Literal mappings are independent of the production translator. */
+static unsigned cross_page_base(unsigned region, unsigned page)
+{
+    static const unsigned bases[2][2][2] = {
+        {{0x9000, 0xb000}, {0xc000, 0xe000}},
+        {{0xa000, 0xc000}, {0xe000, 0x10000}},
+    };
+    return bases[page_shift - 12][region][page];
+}
+
 static unsigned physical_address(unsigned a)
 {
     if (layout == 1) {
-        if ((a & 0xfffff000) == 0x04000000)
-            return 0x9000 + (a & 4095);
-        if ((a & 0xfffff000) == 0x04001000)
-            return 0xb000 + (a & 4095);
-        if ((a & 0xfffff000) == 0x05000000)
-            return 0xc000 + (a & 4095);
-        if ((a & 0xfffff000) == 0x05001000)
-            return 0xe000 + (a & 4095);
+        unsigned region = a >> 24;
+        unsigned offset = a & 0x00ffffff;
+        if ((region == 4 || region == 5) && offset < 2 * page_size())
+            return cross_page_base(region - 4, offset >> page_shift) + (offset & (page_size() - 1));
     }
     if (layout == 2 && (a & 0xfffff000) == 0x04000000)
         return 0xc000 + (a & 4095);
@@ -114,17 +125,17 @@ static unsigned beat_offset(unsigned a, unsigned beat)
     return pos;
 }
 
-/* This fixture uses 4-KiB pages. A three-byte first page uses two
+/* A three-byte first page uses two
    natural beats; the one- and two-byte prefixes use one each. */
 static unsigned page_replay_reads(unsigned a)
 {
-    unsigned prefix = 4096 - (a & 4095);
+    unsigned prefix = page_size() - (a & (page_size() - 1));
     return prefix >= nbytes ? 0 : prefix == 3 ? 2 : 1;
 }
 
 static unsigned replayed_beat(unsigned a, unsigned beat)
 {
-    return page_replay_reads(a) && beat_offset(a, beat) < 4096 - (a & 4095);
+    return page_replay_reads(a) && beat_offset(a, beat) < page_size() - (a & (page_size() - 1));
 }
 
 static int cycle_read(void* opaque, uint32_t a, unsigned char* bytes, unsigned n, const Syn68kCache040Cycle* c,
@@ -206,15 +217,15 @@ static Syn68kMappedCPU fixture(unsigned mode, unsigned enabled, unsigned hit, un
     cpu_state.sr = user ? 0 : 0x2000;
     cpu_state.isp = 0x1d000;
     EM_A7 = user ? 0x1e000 : 0x1d000;
-    mmu.tc = 0x8000;
+    mmu.tc = page_shift == 13 ? 0xc000 : 0x8000;
     mmu.srp = mmu.urp = 0x1000;
     put(0x1008, 4, 0x200a);
     put(0x2000, 4, 0x300a);
     put(0x2100, 4, 0x340a);
-    put(0x3000, 4, layout == 2 ? 0xc039 : 0x9039);
-    put(0x3004, 4, 0xb039);
-    put(0x3400, 4, 0xc039);
-    put(0x3404, 4, 0xe039);
+    put(0x3000, 4, (layout == 2 ? 0xc000 : cross_page_base(0, 0)) | 0x39);
+    put(0x3004, 4, cross_page_base(0, 1) | 0x39);
+    put(0x3400, 4, cross_page_base(1, 0) | 0x39);
+    put(0x3404, 4, cross_page_base(1, 1) | 0x39);
     mmu.dtt[1] = 0xff00c020;
     memory.tables = (Syn68kMMU040Bus){ram, table_read, table_update};
     set_operand(first, m1);
@@ -410,11 +421,15 @@ static void exercise(unsigned mode)
         for (pair = 0; pair < 2; ++pair)
             for (layout = 0; layout < 3; ++layout)
                 for (unsigned lane = 0; lane < (layout ? nbytes - 1 : 16u); ++lane) {
+                    if (page_shift == 13 && layout != 1)
+                        continue;
                     if (!layout && !(lane & (nbytes - 1)))
                         continue;
-                    first = !layout ? 0x9040 + lane : layout == 1 ? 0x04001000 - (lane + 1) : 0u - (lane + 1);
+                    first = !layout       ? 0x9040 + lane
+                            : layout == 1 ? 0x04000000 + page_size() - (lane + 1)
+                                          : 0u - (lane + 1);
                     second = !layout       ? 0x9080 + ((lane + 5) & 15)
-                             : layout == 1 ? 0x05001000 - ((lane + 1) % (nbytes - 1) + 1)
+                             : layout == 1 ? 0x05000000 + page_size() - ((lane + 1) % (nbytes - 1) + 1)
                                            : 0x04000081 + lane;
                     for (unsigned condition = 0; condition < (pair ? 3u : 2u); ++condition)
                         for (unsigned which = 0; which < ((pair && !condition) ? 2u : 1u); ++which) {
@@ -455,8 +470,9 @@ static void exercise(unsigned mode)
                                                     put(0x8002, 2, pair ? 0x8080 : 0x0080);
                                                     if (pair)
                                                         put(0x8004, 2, 0x90c1);
-                                                    unsigned prefix = fault ? (at ? 4096 - (target & 4095) : 0)
-                                                                            : beat_offset(target, at);
+                                                    unsigned prefix =
+                                                        fault ? (at ? page_size() - (target & (page_size() - 1)) : 0)
+                                                              : beat_offset(target, at);
                                                     if (!fault) {
                                                         fail_bus = 1;
                                                         fail_skip = occurrence;
@@ -501,10 +517,10 @@ static void exercise(unsigned mode)
                                                     if (run.step.store_state < 2)
                                                         fprintf(
                                                             stderr,
-                                                            "locked mode=%u n=%u pair=%u layout=%u lane=%u cond=%u which=%u fault=%u at=%u state=%u prefix=%u/%u\n",
-                                                            mode, nbytes, pair, layout, lane, condition, which, fault,
-                                                            at, run.step.store_state, run.step.access.completed,
-                                                            prefix);
+                                                            "locked mode=%u page_shift=%u n=%u pair=%u layout=%u lane=%u cond=%u which=%u fault=%u at=%u state=%u prefix=%u/%u\n",
+                                                            mode, page_shift, nbytes, pair, layout, lane, condition,
+                                                            which, fault, at, run.step.store_state,
+                                                            run.step.access.completed, prefix);
                                                     assert(run.reason == SYN68K_MAPPED_EXCEPTION &&
                                                            run.step.vector == 2 &&
                                                            run.step.store_state == (trace ? 3u : 2u));
@@ -521,7 +537,7 @@ static void exercise(unsigned mode)
                                                         assert(!access->bus_error && access->cache_table &&
                                                                access->cache_exception &&
                                                                access->cache.fault == CACHE040_OPERAND_FAULT);
-                                                        unsigned page = (target + prefix) >> 12;
+                                                        unsigned page = (target + prefix) >> page_shift;
                                                         for (unsigned way = 0; way < 4; ++way) {
                                                             const Syn68kMMU040Entry* entry =
                                                                 &mmu.atc[0][page & 15][way];
@@ -538,7 +554,8 @@ static void exercise(unsigned mode)
                                                         !condition && !fault && at == 1 && !user && !trace && !hit)
                                                         malformed(&cpu, &run.step);
                                                     if (occurrence)
-                                                        for (unsigned i = 0; i < 4096 - (target & 4095); ++i)
+                                                        for (unsigned i = 0;
+                                                             i < page_size() - (target & (page_size() - 1)); ++i)
                                                             assert(ram[backing(physical_address(target + i))] ==
                                                                    ((value >> ((nbytes - i - 1) * 8)) & 255));
                                                     Syn68kFPUState fpu = cpu_state.fpu;
@@ -598,8 +615,11 @@ int main(int argc, char** argv)
     assert(!_putenv_s("SYN68K_AOT_CACHE", argc == 2 ? argv[1] : ""));
     uint64_t compiled = syn68k_native_compile_count(), hits = syn68k_aot_hit_count();
     for (unsigned mode = 0; mode < 3; ++mode) {
+        page_shift = 12;
         exercise(mode);
         instruction_view(mode);
+        page_shift = 13;
+        exercise(mode);
     }
     printf("%u unaligned locked/partial/page/wrap/frame/cleanup/trace cases passed; emitted=%llu hits=%llu\n", cases,
            (unsigned long long)(syn68k_native_compile_count() - compiled),
