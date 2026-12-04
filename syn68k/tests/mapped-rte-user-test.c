@@ -327,7 +327,7 @@ static unsigned cache_faults(void)
 
 static unsigned odd_traced_targets(void)
 {
-    const unsigned formats[] = {0, 2, 3, 7};
+    const unsigned formats[] = {0, 2, 3, 7, 7}; /* Last case restores MOVEM CM/EA. */
     unsigned passed = 0;
     for (unsigned config = 0; config < 4; ++config)
         for (unsigned page = 0; page < 2; ++page)
@@ -336,6 +336,7 @@ static unsigned odd_traced_targets(void)
                     for (unsigned f = 0; f < sizeof formats / sizeof *formats; ++f)
                         for (unsigned odd = 0; odd < 2; ++odd) {
                             const unsigned format = formats[f], length = format == 7 ? 60 : format ? 12 : 8;
+                            const unsigned movem = f == 4, movem_ea = movem ? 0x12345678 : 0;
                             const unsigned initial_sp = 0x20180, user_sp = 0x30080, entry = 0x10000;
                             const unsigned saved_sr = (trace << 14) | 0x513;
                             const unsigned target = 0x100c0, handler = 0x10040;
@@ -358,8 +359,8 @@ static unsigned odd_traced_targets(void)
                             code_word(initial_sp, saved_sr);
                             put32(physical(initial_sp + 2), target | odd);
                             code_word(initial_sp + 6, format << 12);
-                            put32(physical(initial_sp + 8), 0);
-                            code_word(initial_sp + 12, 0);
+                            put32(physical(initial_sp + 8), movem_ea);
+                            code_word(initial_sp + 12, movem ? 0x1000 : 0);
                             Syn68kMMU040Native native;
                             if (config & 2)
                                 assert(syn68k_native040_memory(&memory, &native, (Syn68kNative040RAM){0}));
@@ -371,6 +372,9 @@ static unsigned odd_traced_targets(void)
                             assert((master ? cpu_state.msp : cpu_state.isp) == initial_sp + length);
                             if (!odd) {
                                 assert(run.reason == SYN68K_MAPPED_BUDGET && run.completed == 1 && cpu.pc == target);
+                                assert(cpu.movem_pending == movem);
+                                if (movem)
+                                    assert(cpu.movem_pc == target && cpu.movem_ea == movem_ea);
                                 ++passed;
                                 continue;
                             }
@@ -380,6 +384,7 @@ static unsigned odd_traced_targets(void)
                             Syn68kMappedDelivery delivery;
                             assert(syn68k_mapped_exception_enter(&cpu, &run.step, 0, &delivery));
                             assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == handler);
+                            assert(!run.step.movem_state && !run.step.movem_ea && !cpu.movem_pending);
                             const unsigned frame = (master ? 0x20100 : initial_sp + length) - 12;
                             assert(EM_A7 == frame && cpu_state.usp == user_sp);
                             assert(mapped_value(frame, 2) == (saved_sr | (trace ? 0x2000 : 0)));
@@ -389,7 +394,7 @@ static unsigned odd_traced_targets(void)
                             assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
                             assert(run.reason == SYN68K_MAPPED_BUDGET && run.completed == 1 && cpu.pc == target);
                             assert(status() == (saved_sr | (trace ? 0x2000 : 0)) &&
-                                   EM_A7 == (trace ? frame + 12 : user_sp));
+                                   EM_A7 == (trace ? frame + 12 : user_sp) && !cpu.movem_pending);
                             ++passed;
                         }
     memory.native = NULL;

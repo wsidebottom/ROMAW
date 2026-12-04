@@ -867,6 +867,12 @@ int syn68k_mapped_cpu_run(Syn68kMappedCPU* cpu, unsigned budget, Syn68kMappedRun
             /* Address errors precede trace. A conditional branch can prefetch
                an odd target even when its architectural next PC is even. */
             uint32 reference = result->step.prefetch_address & 1 ? result->step.prefetch_address : result->step.next;
+            /* RTE cannot install a MOVEM continuation at an odd PC.
+               Keep the format-2 address error free of format-7 state. */
+            if (result->step.movem_state == 2) {
+                result->step.movem_state = 0;
+                result->step.movem_ea = 0;
+            }
             result->step.vector = 3;
             result->step.format = 2;
             result->step.exception_pc = cpu->pc;
