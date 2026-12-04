@@ -70,7 +70,7 @@ typedef enum ROMlib_carbon_data_kind {
     ROMLIB_CARBON_DATA_SYSTEM_ALLOCATOR,
     ROMLIB_CARBON_DATA_CF_SHARED,
     ROMLIB_CARBON_DATA_PM_LOG_CONTROLS,
-    ROMLIB_CARBON_DATA_PM_MUTEX_TABLE,
+    ROMLIB_CARBON_DATA_PM_CLASS_TABLE,
 } ROMlib_carbon_data_kind;
 
 /* Immutable re-exports have per-launch guest addresses, independent of host pointers. */
@@ -157,8 +157,23 @@ int ROMlib_carbon_cf_number_constants(ROMlib_carbon_ppc_frame* call);
 
 typedef int (*ROMlib_carbon_frame_entry)(ROMlib_carbon_ppc_frame* call_frame);
 
-enum { ROMLIB_CARBON_PM_MUTEX_METHOD_COUNT = 6 };
-const ROMlib_carbon_frame_entry* ROMlib_carbon_pm_mutex_methods(void);
+typedef enum {
+    ROMLIB_CARBON_PM_MUTEX,
+    ROMLIB_CARBON_PM_DICTIONARY,
+    ROMLIB_CARBON_PM_MUTABLE_DICTIONARY,
+    ROMLIB_CARBON_PM_THREAD,
+    ROMLIB_CARBON_PM_CONDITION,
+    ROMLIB_CARBON_PM_SEMAPHORE,
+    ROMLIB_CARBON_PM_RWLOCK,
+    ROMLIB_CARBON_PM_CLASS_COUNT,
+} ROMlib_carbon_pm_class;
+
+typedef struct {
+    const char* name;
+    ROMlib_carbon_frame_entry entry;
+} ROMlib_carbon_pm_method;
+
+const ROMlib_carbon_pm_method* ROMlib_carbon_pm_class_methods(ROMlib_carbon_pm_class type, size_t* count);
 uint32_t ROMlib_carbon_pm_mutex_table(void);
 
 /* Dispatch without interpreting any argument types. Failed entries leave the

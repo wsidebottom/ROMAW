@@ -21656,6 +21656,47 @@ def driver_services_atomics(probe):
 
 
 
+
+def private_low_memory_operations(probe):
+    p = probe.p
+    _, base = probe.far_raw(bytes(16))
+    connection, saved, getter, setter = [base + offset for offset in (0, 4, 8, 12)]
+    library = probe.far_raw(b"\x13PrivateInterfaceLib")
+    probe.call("GetSharedLibrary", [library, 0x70777063, 1, probe.ptr(connection), 0, 0])
+    p.expect(0, "open Private InterfaceLib through the classic runtime loader")
+
+    def find(name, destination):
+        name = name.encode("ascii")
+        symbol = probe.far_raw(bytes((len(name),)) + name)
+        probe.call("FindSymbol", [probe.slot(connection), symbol, probe.ptr(destination), 0])
+        p.expect(0, f"resolve {name.decode('ascii')} through the classic runtime loader")
+
+    def dispatch(entry_slot, argument=0):
+        probe.arguments((probe.slot(entry_slot), argument), 0)
+        p.emit(0x7C6C1B78, 0x7C832378, 0x800C0000, 0x804C0004, 0x7C0903A6, 0x4E800421, 0x7FC2F378)
+
+    for suffix, address, width, value, expected in (
+        ("DSWndUpdate", 0x15D, 1, 0xCAFEBE87, 0x87),
+        ("QDErr", 0xD6E, 2, 0x12348002, -32766),
+        ("CurDragAction", 0xA46, 4, 0xEDCBA987, 0xEDCBA987),
+    ):
+        find("LMGet" + suffix, getter)
+        find("LMSet" + suffix, setter)
+        dispatch(getter)
+        p.emit(0x7C651B78)
+        probe.arguments((probe.ptr(saved),), 0)
+        p.emit(0x90A30000)
+        dispatch(setter, value)
+        dispatch(getter)
+        p.expect(expected, f"private {suffix} getter preserves the reference width")
+        p.emit({1: 0x88600000, 2: 0xA8600000, 4: 0x80600000}[width] | address)
+        p.expect(expected, f"private {suffix} setter writes the live Toolbox low-memory slot")
+        dispatch(setter, probe.slot(saved))
+
+    probe.call("CloseConnection", [probe.ptr(connection)])
+    p.expect(0, "close the Private InterfaceLib connection")
+
+
 def companion_register_dispatch(probe):
     p = probe.p
     # Capture D1 and the 30-byte A0 parameter block, then return a sentinel in D0.
@@ -23408,6 +23449,7 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
             probe.section("Driver Services interrupt sets", lambda: driver_services_interrupt_records(probe))
             probe.section("Driver Services atomics", lambda: driver_services_atomics(probe))
             probe.section("Telephone, Power and Display Manager dispatch", lambda: companion_register_dispatch(probe))
+            probe.section("Private Toolbox low-memory accessors", lambda: private_low_memory_operations(probe))
             probe.section("QuickTime callbacks and Classic network records", lambda: classic_multimedia_and_network_records(probe))
             probe.section("Classic Textension object state", lambda: classic_textension_state_operations(probe))
     if file_entries:

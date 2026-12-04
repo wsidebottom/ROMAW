@@ -88,6 +88,20 @@ class CoverageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Native/reference symbol mismatch"):
             coverage.audit({"exports": [dict(export, section=2)]}, native)
 
+    def test_pm_class_table_and_telephone_entry_preserve_binding_scope(self):
+        source = (
+            '    CARBON_PM_CLASS_DATA("_rttivtbl__8PMThread", 0xe960, ROMLIB_CARBON_PM_THREAD),\n'
+            "CARBON_TEL(InitTEL, 0x1c0, 0x601, telephone_error)\n"
+            "CARBON_TEL(TELActivate, 0x14b8, 0x653, telephone_void, TEL_FIELD(0, 4, 4), TEL_FIELD(1, 2, 1))\n"
+        )
+        rows = coverage.native_entries(source)
+        self.assertEqual(rows["_rttivtbl__8PMThread"]["data_offset"], 0xE960)
+        self.assertEqual(rows["TelephoneLib", "InitTEL"]["offset"], 0x1C0)
+        self.assertTrue(rows["TelephoneLib", "TELActivate"]["companion_only"])
+        self.assertNotIn("InitTEL", rows)
+        with self.assertRaisesRegex(ValueError, "Unparsed Telephone Manager binding"):
+            coverage.native_entries(source.replace("1, 2, 1", "1, 2, 3"))
+
     def test_trace_is_evidence_of_calls_only(self):
         trace = "trace: PPC service CarbonLib:Fallback r3=0\ntrace: PPC service InterfaceLib:Other r3=0\n"
         self.assertEqual(coverage.trace_symbols(trace), {"Fallback"})

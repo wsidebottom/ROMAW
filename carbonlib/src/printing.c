@@ -2183,7 +2183,7 @@ static int print_update_ticket_item(const ROMlib_carbon_reference* ref, ROMlib_c
     return cfp_call("CFRelease", replace + 2, 1, NULL) && ok && print_result(call, noErr);
 }
 
-/* The key names are indexed by the saved ticket type enumeration (1–11). */
+/* The key names are indexed by the saved ticket type enumeration (1Ã¢â‚¬â€œ11). */
 static int print_create_subticket_key(const ROMlib_carbon_reference* ref, ROMlib_carbon_ppc_frame* call)
 {
     static const uint16_t names[] = {0x11a, 0x125, 0x135, 0x141, 0x154, 0x16a, 0x17e, 0x191, 0x1a8, 0x1bb, 0x1d1};
@@ -2512,13 +2512,97 @@ static int print_mutex_try_method(ROMlib_carbon_ppc_frame* call)
     return print_result(call, 1);
 }
 
-const ROMlib_carbon_frame_entry* ROMlib_carbon_pm_mutex_methods(void)
+#include "printing_dictionary_methods.h"
+#include "printing_sync_methods.h"
+
+const ROMlib_carbon_pm_method* ROMlib_carbon_pm_class_methods(ROMlib_carbon_pm_class type, size_t* count)
 {
-    static const ROMlib_carbon_frame_entry methods[ROMLIB_CARBON_PM_MUTEX_METHOD_COUNT] = {
-        print_mutex_destroy_method, print_mutex_retain_method, print_mutex_release_method,
-        print_mutex_void_method, print_mutex_try_method, print_mutex_void_method,
+    static const ROMlib_carbon_pm_method mutex_methods[] = {
+        {"Destroy", print_mutex_destroy_method},
+        {"Retain", print_mutex_retain_method},
+        {"Release", print_mutex_release_method},
+        {"Lock", print_mutex_void_method},
+        {"TryLock", print_mutex_try_method},
+        {"Unlock", print_mutex_void_method},
     };
-    return methods;
+    static const ROMlib_carbon_pm_method dictionary_methods[] = {
+        {"Destroy", print_dictionary_destroy},
+        {"Retain", print_dictionary_retain},
+        {"Release", print_dictionary_release},
+        {"Set", print_dictionary_set},
+        {"LoadXML", print_dictionary_load},
+    };
+    static const ROMlib_carbon_pm_method mutable_dictionary_methods[] = {
+        {"Destroy", print_dictionary_destroy},
+        {"Retain", print_dictionary_retain},
+        {"Release", print_dictionary_release},
+        {"CopyDictionary", print_mutable_dictionary_copy},
+        {"LoadXML", print_mutable_dictionary_load},
+        {"Set", print_dictionary_set},
+    };
+    static const ROMlib_carbon_pm_method thread_methods[] = {
+        {"Destroy", print_thread_destroy},
+        {"Retain", print_thread_retain},
+        {"Release", print_thread_release},
+        {"Start", print_thread_start},
+        {"GetState", print_thread_get_state},
+        {"GetID", print_thread_get_id},
+        {"Join", print_thread_join},
+    };
+    static const ROMlib_carbon_pm_method condition_methods[] = {
+        {"Destroy", print_condition_destroy},
+        {"Retain", print_condition_retain},
+        {"Release", print_condition_release},
+        {"Signal", print_mutex_void_method},
+        {"Broadcast", print_mutex_void_method},
+        {"Wait", print_condition_wait},
+        {"TryWait", print_mutex_try_method},
+        {"TimedWait", print_condition_timed_wait},
+    };
+    static const ROMlib_carbon_pm_method semaphore_methods[] = {
+        {"Destroy", print_semaphore_destroy},
+        {"Retain", print_semaphore_retain},
+        {"Release", print_semaphore_release},
+        {"Post", print_semaphore_post},
+        {"Wait", print_semaphore_wait},
+        {"TryWait", print_semaphore_try_wait},
+    };
+    static const ROMlib_carbon_pm_method rwlock_methods[] = {
+        {"Destroy", print_rwlock_destroy},
+        {"Retain", print_rwlock_retain},
+        {"Release", print_rwlock_release},
+        {"ReadLock", print_rwlock_read_lock},
+        {"WriteLock", print_rwlock_write_lock},
+        {"TryReadLock", print_rwlock_try_read},
+        {"TryWriteLock", print_rwlock_try_write},
+        {"Unlock", print_rwlock_unlock},
+    };
+    switch (type) {
+    case ROMLIB_CARBON_PM_MUTEX:
+        *count = NELEM(mutex_methods);
+        return mutex_methods;
+    case ROMLIB_CARBON_PM_DICTIONARY:
+        *count = NELEM(dictionary_methods);
+        return dictionary_methods;
+    case ROMLIB_CARBON_PM_MUTABLE_DICTIONARY:
+        *count = NELEM(mutable_dictionary_methods);
+        return mutable_dictionary_methods;
+    case ROMLIB_CARBON_PM_THREAD:
+        *count = NELEM(thread_methods);
+        return thread_methods;
+    case ROMLIB_CARBON_PM_CONDITION:
+        *count = NELEM(condition_methods);
+        return condition_methods;
+    case ROMLIB_CARBON_PM_SEMAPHORE:
+        *count = NELEM(semaphore_methods);
+        return semaphore_methods;
+    case ROMLIB_CARBON_PM_RWLOCK:
+        *count = NELEM(rwlock_methods);
+        return rwlock_methods;
+    default:
+        *count = 0;
+        return NULL;
+    }
 }
 
 static int print_mutex_free(const ROMlib_carbon_reference* ref, uint32_t mutex, uint32_t data)

@@ -953,6 +953,7 @@ static int carbon_TransliterateText(ROMlib_carbon_ppc_frame* call)
 
 #include "power_manager.h"
 #include "telephone_companion.h"
+#include "private_low_memory.h"
 #include "code_fragments.h"
 #include "navigation.h"
 #include "navigation_preview.h"
@@ -3058,10 +3059,18 @@ int ROMlib_carbon_PMSessionConvertOldPrintRecord(ROMlib_carbon_ppc_frame* call);
     {name, "CoreFoundationLib", index, {0, 0}, ROMLIB_CARBON_DATA_CF_SHARED, slot},
 
 #define CARBON_LOCAL_DATA(name, offset, kind) {name, "CarbonLib", offset, {0, 0}, kind, offset}
+#define CARBON_PM_CLASS_DATA(name, offset, type) \
+    {name, "CarbonLib", offset, {type, 0}, ROMLIB_CARBON_DATA_PM_CLASS_TABLE, offset}
 
 static const ROMlib_carbon_data_export data_exports[] = {
     CARBON_LOCAL_DATA("pmLogControls", 0xe910, ROMLIB_CARBON_DATA_PM_LOG_CONTROLS),
-    CARBON_LOCAL_DATA("_rttivtbl__7PMMutex", 0xe940, ROMLIB_CARBON_DATA_PM_MUTEX_TABLE),
+    CARBON_PM_CLASS_DATA("_rttivtbl__7PMMutex", 0xe940, ROMLIB_CARBON_PM_MUTEX),
+    CARBON_PM_CLASS_DATA("_rttivtbl__12PMDictionary", 0xe8c0, ROMLIB_CARBON_PM_DICTIONARY),
+    CARBON_PM_CLASS_DATA("_rttivtbl__19PMMutableDictionary", 0xe8d8, ROMLIB_CARBON_PM_MUTABLE_DICTIONARY),
+    CARBON_PM_CLASS_DATA("_rttivtbl__8PMThread", 0xe960, ROMLIB_CARBON_PM_THREAD),
+    CARBON_PM_CLASS_DATA("_rttivtbl__11PMCondition", 0xe980, ROMLIB_CARBON_PM_CONDITION),
+    CARBON_PM_CLASS_DATA("_rttivtbl__11PMSemaphore", 0xe9a8, ROMLIB_CARBON_PM_SEMAPHORE),
+    CARBON_PM_CLASS_DATA("_rttivtbl__8PMLockRW", 0xe9c8, ROMLIB_CARBON_PM_RWLOCK),
     CARBON_SYSTEM_ALLOCATOR_DATA("kCFAllocatorSystemDefault", 0x15d, "CoreFoundationLib", 0x3164),
     CARBON_DATA("kCFAbsoluteTimeIntervalSince1970", 0xc9, "CoreFoundationLib", 0x41cd27e4, 0x40000000),
     CARBON_DATA("kCFAbsoluteTimeIntervalSince1904", 0x12d, "CoreFoundationLib", 0x41e6ceaf, 0x20000000),
@@ -3096,6 +3105,8 @@ static const ROMlib_carbon_data_export data_exports[] = {
 #undef CARBON_CF_KEY_ALIAS
 #undef CARBON_CF_LOCAL_KEY
 };
+#undef CARBON_PM_CLASS_DATA
+
 
 #undef CARBON_DATA
 #undef CARBON_CALLBACK_DATA
@@ -5504,6 +5515,11 @@ static const ROMlib_carbon_export exports[] = {
      ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
     {"CheckpointIO", carbon_driver_CheckpointIO, ROMLIB_CARBON_PPC_FRAME, 0x2a90, "DriverServicesLib",
      ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
+#define PRIVATE_LOW_MEMORY(name, offset, address, kind) \
+    {#name, carbon_private_low_memory_##name, ROMLIB_CARBON_PPC_FRAME, offset, "PrivateInterfaceLib", \
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+#include "private_low_memory_entries.h"
+#undef PRIVATE_LOW_MEMORY
 #define CARBON_TEL(name, offset, selector, result, ...) \
     {#name, carbon_telephone_##name, ROMLIB_CARBON_PPC_FRAME, offset, "TelephoneLib", \
      ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},

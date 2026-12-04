@@ -242,7 +242,7 @@ typedef struct {
     ppc_fragment* graph_stack[512];
     uint32 loader_vectors;
     uint32 closure, ctype_data, iob_data, carbon_data, flt_max, dbl_max;
-    uint32 carbon_pm_log, carbon_pm_mutex_table;
+    uint32 carbon_pm_log, carbon_pm_tables[ROMLIB_CARBON_PM_CLASS_COUNT];
     uint32 som_allocator_data;
     uint32 carbon_cf_callback_vectors[ROMLIB_CARBON_CF_CALLBACK_COUNT];
     uint32 carbon_system_allocator, carbon_system_workers[ROMLIB_CARBON_CF_SYSTEM_WORKER_COUNT];
@@ -1230,35 +1230,40 @@ PUBLIC uint32_t ROMlib_carbon_pm_log_storage(void)
     return ppc_active_context ? ppc_carbon_pm_log_storage(ppc_active_context) : 0;
 }
 
-static uint32 ppc_carbon_pm_mutex_table(ppc_context* ctx)
+static uint32 ppc_carbon_pm_class_table(ppc_context* ctx, ROMlib_carbon_pm_class type, const char* name)
 {
-    if (ctx->carbon_pm_mutex_table)
-        return ctx->carbon_pm_mutex_table;
+    if ((unsigned)type >= ROMLIB_CARBON_PM_CLASS_COUNT)
+        return 0;
+    if (ctx->carbon_pm_tables[type])
+        return ctx->carbon_pm_tables[type];
 
-    static const char* const names[] = {"Destroy", "Retain", "Release", "Lock", "TryLock", "Unlock"};
-    _Static_assert(NELEM(names) == ROMLIB_CARBON_PM_MUTEX_METHOD_COUNT, "PMMutex vtable");
-    const ROMlib_carbon_frame_entry* methods = ROMlib_carbon_pm_mutex_methods();
+    size_t count;
+    const ROMlib_carbon_pm_method* methods = ROMlib_carbon_pm_class_methods(type, &count);
+    if (!methods)
+        return 0;
     uint32 address;
-    uint32* table = ppc_allocate(ctx, (NELEM(names) + 1) * sizeof(uint32), 4, &address);
+    uint32* table = ppc_allocate(ctx, (count + 1) * sizeof *table, 4, &address);
     if (!table)
         return 0;
     table[0] = CL(UINT32_MAX);
-    for (size_t i = 0; i < NELEM(names); ++i) {
+    for (size_t i = 0; i < count; ++i) {
         uint32 vector;
-        const ppc_import binding = {.function = methods[i], .magic = ROMLIB_CARBON_PPC_FRAME};
-        if (!ppc_install_import(ctx, binding, "CarbonPMMutex", names[i], 2, &vector)) {
+        const ppc_import binding = {.function = methods[i].entry, .magic = ROMLIB_CARBON_PPC_FRAME};
+        if (!ppc_install_import(ctx, binding, name, methods[i].name, 2, &vector)) {
             ppc_release(ctx, table);
             return 0;
         }
         table[i + 1] = CL(vector);
     }
-    ctx->carbon_pm_mutex_table = address;
+    ctx->carbon_pm_tables[type] = address;
     return address;
 }
 
 PUBLIC uint32_t ROMlib_carbon_pm_mutex_table(void)
 {
-    return ppc_active_context ? ppc_carbon_pm_mutex_table(ppc_active_context) : 0;
+    return ppc_active_context
+               ? ppc_carbon_pm_class_table(ppc_active_context, ROMLIB_CARBON_PM_MUTEX, "CarbonPMMutex")
+               : 0;
 }
 
 PRIVATE int ppc_carbon_data(ppc_context* ctx, const char* library, const char* name, uint32* address)
@@ -1280,11 +1285,11 @@ PRIVATE int ppc_carbon_data(ppc_context* ctx, const char* library, const char* n
             *address = ppc_carbon_pm_log_storage(ctx);
             return *address != 0;
         }
-        if (data[index].kind == ROMLIB_CARBON_DATA_PM_MUTEX_TABLE) {
+        if (data[index].kind == ROMLIB_CARBON_DATA_PM_CLASS_TABLE) {
             const int original = ppc_external_symbol(ctx, library, name, 1, address);
             if (original)
                 return original > 0;
-            *address = ppc_carbon_pm_mutex_table(ctx);
+            *address = ppc_carbon_pm_class_table(ctx, data[index].words[0], name);
             return *address != 0;
         }
         if (data[index].kind == ROMLIB_CARBON_DATA_SYSTEM_ALLOCATOR) {

@@ -90,8 +90,13 @@ def native_entries(source):
         r"\s*ROMLIB_CARBON_DATA_(?:PM_LOG_CONTROLS|PM_MUTEX_TABLE)\s*\)"
     )
     layout_data += [(name, offset, None, offset) for name, offset in re.findall(local_data_pattern, source)]
+    pm_class_pattern = (
+        r'CARBON_PM_CLASS_DATA\(\s*"([^"]+)"\s*,\s*(0x[0-9a-f]+)\s*,'
+        r"\s*ROMLIB_CARBON_PM_(?:MUTEX|DICTIONARY|MUTABLE_DICTIONARY|THREAD|CONDITION|SEMAPHORE|RWLOCK)\s*\)"
+    )
+    layout_data += [(name, offset, None, offset) for name, offset in re.findall(pm_class_pattern, source)]
     data_rows = re.findall(data_pattern, source) + [row[:3] for row in layout_data]
-    if len(data_rows) != len(re.findall(r"^\s+CARBON_(?:(?:CALLBACK|SYSTEM_ALLOCATOR|LOCAL)_)?DATA\(", source, re.M)):
+    if len(data_rows) != len(re.findall(r"^\s+CARBON_(?:(?:CALLBACK|SYSTEM_ALLOCATOR|LOCAL|PM_CLASS)_)?DATA\(", source, re.M)):
         raise ValueError("Unparsed native data binding")
     for name, offset, library in data_rows:
         if name in entries:
@@ -123,6 +128,33 @@ def native_entries(source):
             "data": True,
             "data_offset": int(slot, 16),
         }
+    telephone_rows = re.findall(
+        r"\bCARBON_TEL\(\s*(\w+)\s*,\s*(0x[0-9a-f]+)\s*,\s*0x[0-9a-f]+\s*,"
+        r"\s*telephone_(?:void|byte|error|long)"
+        r"(?:\s*,\s*TEL_FIELD\(\s*\d+\s*,\s*\d+\s*,\s*[124]\s*\))*\s*\)",
+        invocations,
+    )
+    if len(telephone_rows) != len(re.findall(r"\bCARBON_TEL\(", invocations)):
+        raise ValueError("Unparsed Telephone Manager binding")
+    for name, offset in telephone_rows:
+        scope = ("TelephoneLib", name)
+        if scope in companion_scopes:
+            raise ValueError(f"Duplicate native binding: {name}")
+        entries[scope] = {"offset": int(offset, 16), "library": "TelephoneLib", "companion_only": True}
+        companion_scopes.add(scope)
+    low_memory_rows = re.findall(
+        r"\bPRIVATE_LOW_MEMORY\(\s*(LM(?:Get|Set)\w+)\s*,\s*(0x[0-9a-f]+)\s*,\s*0x[0-9a-f]+\s*,"
+        r"\s*private_(?:load|store)_(?:byte|word|signed_word|long)\s*\)",
+        invocations,
+    )
+    if len(low_memory_rows) != len(re.findall(r"\bPRIVATE_LOW_MEMORY\(", invocations)):
+        raise ValueError("Unparsed Private InterfaceLib low-memory binding")
+    for name, offset in low_memory_rows:
+        scope = ("PrivateInterfaceLib", name)
+        if scope in companion_scopes:
+            raise ValueError(f"Duplicate native binding: {name}")
+        entries[scope] = {"offset": int(offset, 16), "library": "PrivateInterfaceLib", "companion_only": True}
+        companion_scopes.add(scope)
     multimedia_rows = re.findall(
         r"\bMULTIMEDIA_UPP\(\s*(\w+UPP)\s*,\s*(0x[0-9a-f]+)\s*,\s*(0x[0-9a-f]+)\s*,\s*(0x[0-9a-f]+)\s*,"
         r"\s*0x[0-9a-f]+\s*,\s*\d+\s*,\s*0x[0-9a-f]+\s*,\s*0x[0-9a-f]+\s*,\s*\w+\s*\)",
@@ -398,7 +430,8 @@ def main():
     args = parser.parse_args()
     sources = [
         ROOT / "carbonlib/src" / name
-        for name in ("exports.c", "cf_key_entries.h", "nqd_entries.h", "multimedia_upp_entries.h")
+        for name in ("exports.c", "cf_key_entries.h", "nqd_entries.h", "multimedia_upp_entries.h", "telephone_entries.h",
+                     "private_low_memory_entries.h")
     ]
     native = native_entries("\n".join(source.read_text() for source in sources))
     companion_paths = {}
