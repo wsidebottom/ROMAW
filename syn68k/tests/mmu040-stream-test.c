@@ -7122,7 +7122,9 @@ static void fpu_numeric_replay_bus_guards(unsigned physical_bus)
         }
         /* Enabled extended SNAN cannot produce an early access fault: the
            numeric exception suppresses stores, even on a protected page. */
-        pure_store_setup(FPU_STORE_MOVE, 0, 1, mode, 0x29000, 2, 0, 0x8000, 12);
+        unsigned next = pure_store_setup(FPU_STORE_MOVE, 0, 1, mode, 0x29000, 2, 0, 0, 12);
+        code_word(next, 0xf280);
+        code_word(next + 2, 0);
         cpu_state.fpu.fpcr |= 0x4000;
         if (physical_bus) {
             memory.aligned_transfers = 1;
@@ -7133,8 +7135,11 @@ static void fpu_numeric_replay_bus_guards(unsigned physical_bus)
         Syn68kMappedCPU cpu = {.pc = 0x10000, .memory = &memory, .native = native_execution};
         Syn68kMappedRun run;
         assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
-        assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.step.vector == 54 && !run.step.store_state && !writes &&
+        assert(run.reason == SYN68K_MAPPED_BUDGET && cpu.pc == next && !run.step.store_state && !writes &&
                cpu_state.fpu.frame_size == 100 && cpu_state.fpu.pending_vector == 54);
+        assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+        assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.step.vector == 54 && run.step.format == 0 &&
+               run.step.exception_pc == next && !run.step.store_state && !writes);
         ++cases;
     }
     mutate_write_physical = UINT32_MAX;
