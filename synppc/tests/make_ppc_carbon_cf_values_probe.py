@@ -545,6 +545,9 @@ class ValuesProbe:
             ("CFStringCreateWithBytes", [0, self.raw(b"\xff\xfe" + "Ωé".encode("utf-16-le")), 6, 0x100, 1]),
             ("CFStringCreateWithBytes", [0, self.raw(b"\xfe\xff\x00a\x00b"), 6, 0x100, 1]),
         ]
+        utf8 = self.raw(b"\x41\xc3\xa9\xf0\x9f\x8c\x8d")
+        cases.append(("CFStringCreateWithBytes", [0, utf8, 7, 0x08000100, 0]))
+        self.scalar("CFStringCreateWithBytes", [0, self.raw(b"\xe2\x82"), 2, 0x08000100, 0], 0)
         for name, arguments in cases:
             string = self.factory(name, arguments)
             self.scalar("CFStringGetSmallestEncoding", [string])
@@ -562,7 +565,9 @@ class ValuesProbe:
             self.mutate("CFStringAppend", [mutable, source])
             self.mutate("CFStringAppendCString", [mutable, cstring, 0])
             self.mutate("CFStringAppendPascalString", [mutable, pascal, 0])
+            self.mutate("CFStringAppendPascalString", [mutable, self.raw(b"\x07A\xc3\xa9\xf0\x9f\x8c\x8d"), 0x08000100])
             self.mutate("CFStringAppendCharacters", [mutable, utf16, 6])
+            self.mutate("CFStringAppendCString", [mutable, self.raw(b"\xc3\xa9\0"), 0x08000100])
             self.mutate("CFStringInsert", [mutable, 1, source])
             self.mutate("CFStringReplace", [mutable, 2, 3, source])
             self.mutate("CFStringDelete", [mutable, 1, 2])

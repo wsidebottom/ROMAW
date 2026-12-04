@@ -183,6 +183,29 @@ failed:
     return 0;
 }
 
+static Byte* string_decode_buffer(struct decoded_string* decoded, uint32 size)
+{
+    uint32 storage = US_TO_SYN68K(decoded->scratch);
+    Byte* output = decoded->scratch;
+    if (size > sizeof(decoded->scratch)) {
+        uint32 allocator;
+        if (!cfp_call("CFAllocatorGetDefault", NULL, 0, &allocator))
+            return NULL;
+        const uint32 args[] = {allocator, size, 0};
+        if (!cfp_call("CFAllocatorAllocate", args, NELEM(args), &storage) || !storage)
+            return NULL;
+        output = ROMlib_carbon_guest_memory(storage, size, 1);
+        if (!output) {
+            string_deallocate_bytes(allocator, storage);
+            return NULL;
+        }
+        decoded->allocator = CL(allocator);
+        decoded->owns_buffer = 1;
+    }
+    decoded->bytes = CL(storage);
+    return output;
+}
+
 static int string_decode_utf16(uint32 bytes, uint32 length, int always_unicode,
                                struct decoded_string* decoded, Byte* borrows_input)
 {
@@ -213,23 +236,9 @@ static int string_decode_utf16(uint32 bytes, uint32 length, int always_unicode,
     }
 
     const uint32 size = count * (ascii ? 1u : 2u);
-    Byte* output = decoded->scratch;
-    if (size > sizeof(decoded->scratch)) {
-        uint32 allocator, storage;
-        if (!cfp_call("CFAllocatorGetDefault", NULL, 0, &allocator))
-            return 0;
-        const uint32 args[] = {allocator, size, 0};
-        if (!cfp_call("CFAllocatorAllocate", args, NELEM(args), &storage) || !storage)
-            return 0;
-        output = ROMlib_carbon_guest_memory(storage, size, 1);
-        if (!output) {
-            string_deallocate_bytes(allocator, storage);
-            return 0;
-        }
-        decoded->allocator = CL(allocator);
-        decoded->owns_buffer = 1;
-    }
-    decoded->bytes = CL(US_TO_SYN68K(output));
+    Byte* output = string_decode_buffer(decoded, size);
+    if (!output)
+        return 0;
     for (uint32 i = 0; i < count; ++i) {
         const Byte* unit = input + bom + i * 2;
         if (ascii)
@@ -242,11 +251,95 @@ static int string_decode_utf16(uint32 bytes, uint32 length, int always_unicode,
     return 1;
 }
 
+static int string_decode_utf8(const ROMlib_carbon_reference* reference, uint32 bytes, uint32 length,
+                              int always_unicode, struct decoded_string* decoded)
+{
+    const Byte* input = length ? ROMlib_carbon_guest_memory(bytes, length, 0) : NULL;
+    if (length && !input)
+        return -1;
+    int ascii = !always_unicode;
+    if (ascii) {
+        uint32 i = 0;
+        while (i < length && input[i] < 128)
+            ++i;
+        ascii = i == length;
+    }
+    decoded->ascii = ascii;
+    if (ascii) {
+        Byte* output = string_decode_buffer(decoded, length);
+        if (!output)
+            return -1;
+        if (length)
+            memmove(output, input, length);
+        decoded->count = CL(length);
+        return 1;
+    }
+
+    uint32 callback = cfp_toc(reference, 0x9b0);
+    if (!callback) {
+        const uint32 encoding = 0x08000100;
+        uint32 converter;
+        if (!cfp_private(reference, 0x45d78, &encoding, 1, &converter) || !converter ||
+            !cfp_get(converter + 4, &callback))
+            return -1;
+        if (!cfp_write(US_TO_SYN68K(reference->toc) + 0x9b0, callback))
+            return -1;
+    }
+    if (!cfp_is_original_callback(reference, callback, 0x1f64, 0x4d50c))
+        return 0;
+    if (length > INT32_MAX / 2)
+        return -1;
+    Byte* output = string_decode_buffer(decoded, length * 2);
+    if (!output)
+        return -1;
+
+    /* The unflagged CoreFoundation 1.4 callback consumes the number of
+       trailing bytes selected by its live table and replaces values above
+       U+10FFFF. It emits individual UTF-16 surrogate code units unchanged. */
+    const Byte* toc = reference->toc;
+    uint32 consumed = 0, count = 0;
+    while (consumed < length) {
+        uint32 value = input[consumed++];
+        const unsigned extra = toc[0x5834 + value];
+        if (extra > 5 || extra > length - consumed)
+            goto incomplete;
+        for (unsigned i = 0; i < extra; ++i)
+            value = (value << 6) + input[consumed++];
+        uint32 bias;
+        memcpy(&bias, toc + 0x581c + extra * 4, 4);
+        value -= CL(bias);
+        if (value > 0x10ffff)
+            value = 0xfffd;
+        if (value > 0xffff) {
+            value -= 0x10000;
+            const uint16 high = CW(0xd800 + (value >> 10));
+            memcpy(output + count++ * 2, &high, sizeof(high));
+            value = 0xdc00 + (value & 0x3ff);
+        }
+        const uint16 unit = CW(value);
+        memcpy(output + count++ * 2, &unit, sizeof(unit));
+    }
+    decoded->count = CL(count);
+    return 1;
+
+incomplete:
+    if (decoded->owns_buffer)
+        string_deallocate_bytes(CL(decoded->allocator), CL(decoded->bytes));
+    decoded->bytes = decoded->count = 0;
+    decoded->owns_buffer = 0;
+    return -1;
+}
+
 static int string_decode(const ROMlib_carbon_reference* reference, uint32 bytes, uint32 length, uint32 encoding,
                          int always_unicode, struct decoded_string* decoded, Byte* borrows_input)
 {
     if (encoding == 0x100)
         return string_decode_utf16(bytes, length, always_unicode, decoded, borrows_input);
+    if (encoding == 0x08000100) {
+        const int native = string_decode_utf8(reference, bytes, length, always_unicode, decoded);
+        if (native)
+            return native > 0;
+    }
     const uint32 args[] = {bytes, length, encoding, always_unicode, US_TO_SYN68K(decoded),
                            US_TO_SYN68K(borrows_input)};
     uint32 ok;
@@ -915,13 +1008,40 @@ static int string_append_encoded(const ROMlib_carbon_reference* reference, uint3
     }
     const int input_unicode = encoding == 0x100 && encoding != internal;
     if (!input_unicode && encoding != 0x600 && encoding != internal) {
-        /* The existing immutable constructor shares the reference decoder
-           for multibyte input and owns its temporary conversion buffer. */
-        const uint32 decoded = ROMlib_cfstring_funnel(reference, 0, bytes, length, encoding, 0, !unicode, 0, 0, 0, UINT32_MAX);
-        if (!decoded)
+        _Alignas(1024) struct decoded_string decoded = {0};
+        Byte borrowed = 0;
+        if (!string_decode(reference, bytes, length, encoding, unicode, &decoded, &borrowed))
             return 0;
-        const int appended = string_replace_with_string(reference, object, location, 0, decoded);
-        return cfp_call("CFRelease", &decoded, 1, NULL) && appended;
+        const unsigned source_width = decoded.ascii ? 1 : 2;
+        const unsigned width = unicode ? 2 : source_width;
+        const uint32 count = borrowed ? length / source_width : CL(decoded.count);
+        const uint32 source = borrowed ? bytes : CL(decoded.bytes);
+        int appended = 0;
+        if (count <= INT32_MAX / width) {
+            if (count && (borrowed || width != source_width)) {
+                _Alignas(512) Byte local[512];
+                const uint32 size = count * width, owner = cfp_toc(reference, 0x3164);
+                const uint32 buffer = string_staging_buffer(owner, size, local, sizeof(local));
+                if (buffer) {
+                    int copied;
+                    if (width != source_width) {
+                        const Byte* input = ROMlib_carbon_guest_memory(source, count, 0);
+                        Byte* output = ROMlib_carbon_guest_memory(buffer, size, 1);
+                        copied = input && output && ROMlib_carbon_cf_decode_bytes(reference, input, output, count);
+                    }
+                    else
+                        copied = cfp_move(buffer, source, size);
+                    appended = copied && string_write_replacement(reference, object, location, 0, count, buffer, width);
+                    if (size > sizeof(local))
+                        appended = string_deallocate_bytes(owner, buffer) && appended;
+                }
+            }
+            else
+                appended = !count || string_write_replacement(reference, object, location, 0, count, source, width);
+        }
+        if (decoded.owns_buffer)
+            appended = string_deallocate_bytes(CL(decoded.allocator), CL(decoded.bytes)) && appended;
+        return appended;
     }
 
     const unsigned width = (input_unicode || unicode) ? 2 : 1;

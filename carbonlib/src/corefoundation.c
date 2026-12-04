@@ -1169,9 +1169,68 @@ static int cf_utf8_is_builtin(const ROMlib_carbon_reference* reference, uint32 p
     return cfp_is_original_callback(reference, procedure, 0x1f5c, 0x4d248);
 }
 
-/* Partial migration of __CFStringEncodeByteStream 0x419b8. Keep its export
-   unregistered until generic converter dispatch is native. Unknown profiles
-   and unported cases invoke the original entry with all nine guest words. */
+static int cf_encode_converted_stream(const ROMlib_carbon_reference* reference, const uint32 args[9],
+                                      const void* string, const Byte* prefix_input, uint32 prefix,
+                                      Byte* output, void* used, uint32* result)
+{
+    const uint32 preference = cf_word(reference->toc, 0x9a8);
+    if (preference == UINT32_MAX)
+        return 0;
+    const uint32 encoding = args[4];
+    uint32 valid;
+    if (!cfp_private(reference, 0x4576c, &encoding, 1, &valid))
+        return -1;
+    if (!(valid & 255))
+        return 0;
+
+    const uint32 loss = args[5] & 255;
+    uint32 flags = (preference ? 0x400u : 0) | ((args[3] & 255) ? 0x100u : 0) |
+                   (loss ? (loss << 24) | 1u : 0);
+    uint32 count = prefix, written = prefix;
+    const Byte* unicode = ROMlib_carbon_cf_string_characters(string);
+    _Alignas(1024) Byte scratch[1024];
+    if (prefix && output)
+        memmove(output, prefix_input, prefix);
+    for (;;) {
+        const uint32 remaining = args[2] - count;
+        if (!remaining && !unicode)
+            break;
+        const uint32 chunk = unicode ? remaining : MIN(remaining, UINT32_C(512));
+        const Byte* source = scratch;
+        if (unicode)
+            source = unicode + (size_t)(args[1] + count) * 2;
+        else if (!cf_string_read_units(reference, string, args[1] + count, chunk, scratch))
+            return -1;
+
+        const uint32 available = output && args[7] ? args[7] - written : 0;
+        const uint32 destination = output ? US_TO_SYN68K(output + (args[7] ? written : 0)) : 0;
+        _Alignas(16) uint32 consumed = 0, produced = 0;
+        const uint32 convert[] = {encoding, flags, US_TO_SYN68K(source), chunk, US_TO_SYN68K(&consumed),
+                                  destination, available, US_TO_SYN68K(&produced)};
+        uint32 status;
+        if (!cfp_private(reference, 0x447c8, convert, NELEM(convert), &status))
+            return -1;
+        consumed = CL(consumed);
+        produced = CL(produced);
+        if (consumed > chunk || produced > UINT32_MAX - written ||
+            (output && args[7] && produced > available)) {
+            cfp_failure("Native Carbon byte-stream converter returned an invalid extent");
+            return -1;
+        }
+        count += consumed;
+        written += produced;
+        if (unicode || status || !consumed || (output && args[7] && written == args[7]))
+            break;
+        flags &= ~0x100u;
+    }
+    if (used)
+        cf_store_word(used, 0, written);
+    *result = count;
+    return 1;
+}
+
+/* Shared byte-stream encoder for the 1.4 provider. Unknown profiles and
+   unsupported converter paths invoke the original with all nine guest words. */
 int ROMlib_carbon_cf_encode_stream(const uint32 arguments[9], uint32* result)
 {
     ROMlib_carbon_reference reference;
@@ -1403,6 +1462,10 @@ int ROMlib_carbon_cf_encode_stream(const uint32 arguments[9], uint32* result)
             return 1;
         }
     }
+    const int converted = cf_encode_converted_stream(&reference, arguments, string, prefix_input, ascii_prefix,
+                                                     output, used, result);
+    if (converted)
+        return converted > 0;
     return ROMlib_carbon_invoke_callback(reference.function, arguments, 9, result);
 }
 

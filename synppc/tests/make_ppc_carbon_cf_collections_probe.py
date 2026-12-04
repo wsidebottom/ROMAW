@@ -83,7 +83,7 @@ class CollectionsProbe(ValuesProbe):
             "CFDateGetAbsoluteTime",
         ]
         if library == "CoreFoundationLib":
-            support += ["__CFStringCreateImmutableFunnel2", "CFStringGetCharactersPtr"]
+            support += ["__CFStringCreateImmutableFunnel2", "CFStringGetCharactersPtr", "__CFStringEncodeByteStream"]
         rows += [exports[name] for name in support if name not in self.cohort]
         data = [(alias, name, 1) for name in CALLBACK_RECORDS for alias in ("CarbonLib", "CoreFoundationLib")]
         super().__init__(library, rows=rows, data_imports=data)
@@ -471,6 +471,20 @@ class CollectionsProbe(ValuesProbe):
             self.call("CFStringGetCharactersPtr", [borrowed], side)
             self.p.emit(0x389E0000 | units[1])
             self.p.equal("immutable funnel keeps borrowed UTF-16 with the spilled deallocator")
+        for encoding, loss, expected_bytes in ((0x08000100, 0, 4), (0x0201, 0x3F, 2)):
+            args = [borrowed, 0, 2, 0, encoding, loss, ("output", 0x1C00), 8, ("output", 0x1C20)]
+            self.output("__CFStringEncodeByteStream", args, expected_bytes, True)
+            self.p.emit(0x807E1C20, 0x809E1D20)
+            self.p.equal("byte-stream encoder writes its ninth argument")
+            self.p.emit(0x807E1C20)
+            self.p.expect(expected_bytes, "byte-stream encoder reports the expected byte count")
+        for side in (0, 1):
+            self.p.emit(0x3860004D, 0x907E0000 | (0x1C20 + side * 256))
+        args = [borrowed, 0, 2, 0, 0xDEAD, 0, ("output", 0x1C00), 8, ("output", 0x1C20)]
+        self.scalar("__CFStringEncodeByteStream", args, 0)
+        for side in (0, 1):
+            self.p.emit(0x807E0000 | (0x1C20 + side * 256))
+            self.p.expect(0x4D, "unsupported byte-stream conversion leaves the byte count alone")
         self.release(borrowed)
         klass = self.ptr(0x1E40)
         self.p.emit(0x387E1F18, 0x907E1E48)

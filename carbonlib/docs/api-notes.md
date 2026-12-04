@@ -1640,9 +1640,13 @@ needs to grow, the string owns the new allocation and its caller retains
 ownership of the old buffer. Immutable construction also uses native
 allocation and layout, including the empty singleton, borrowed storage,
 and custom deallocators. Native UTF-16 decoding handles the external byte
-order mark. Other encodings still use the saved CoreFoundation decoder.
-The CoreFoundation companion exports the immutable funnel through the
-PowerPC bridge, including both ownership arguments from the caller's stack.
+order mark. The verified built-in UTF-8 decoder handles BMP characters and
+surrogate pairs, and other converter implementations use the saved decoder.
+Encoded appends consume those decoded buffers directly. The shared
+byte-stream encoder handles direct encoding paths and dispatches remaining
+conversions through the live CoreFoundation converter registry. The
+CoreFoundation companion exposes the immutable funnel and byte-stream
+encoder through the PowerPC bridge, including their trailing stack arguments.
 
 The verified CoreFoundation 1.4 system allocator uses native storage workers
 for allocation, reallocation, deallocation and preferred size. CarbonLib

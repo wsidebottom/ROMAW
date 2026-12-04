@@ -11506,6 +11506,8 @@ static const ROMlib_carbon_export exports[] = {
      "CoreFoundationLib", ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
     {"_CFStartOfPathExtension", ROMlib_cfx_CFStartOfPathExtension, ROMLIB_CARBON_PPC_FRAME, 0x193cc,
      "CoreFoundationLib", ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+    {"__CFStringEncodeByteStream", ROMlib_cfx_CFStringEncodeByteStream, ROMLIB_CARBON_PPC_FRAME, 0x419b8,
+     "CoreFoundationLib", ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
     {"__CFStringCreateImmutableFunnel2", ROMlib_cfx_CFStringCreateImmutableFunnel2, ROMLIB_CARBON_PPC_FRAME, 0x36eb8,
      "CoreFoundationLib", ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
     {"_CFStringCreateWithBytesNoCopy", ROMlib_cfx_CFStringCreateWithBytesNoCopy, ROMLIB_CARBON_PPC_FRAME, 0x37964,

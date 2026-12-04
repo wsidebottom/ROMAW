@@ -9,7 +9,8 @@
              ROMlib_cfx_CFStringCreateWithFormat, ROMlib_cfx_CFStringCreateWithFormatAndArguments,
              ROMlib_cfx_CFStringGetDoubleValue, ROMlib_cfx_CFStringCreateWithBytesNoCopy,
              ROMlib_cfx_CFStringCreateWithFormatAndArgumentsAux,
-             ROMlib_cfx_CFStringGetFileSystemRepresentation, ROMlib_cfx_CFStringIsLegalURLString
+             ROMlib_cfx_CFStringGetFileSystemRepresentation, ROMlib_cfx_CFStringIsLegalURLString,
+             ROMlib_cfx_CFStringEncodeByteStream
 
   Origin:    C reconstruction of the local CoreFoundationLib 1.4 disassembly; each entry verifies its reference offset.
              Public contracts use Universal Interfaces 3.4.2; private ABI notes are in cf-services-batch.json.
@@ -113,6 +114,16 @@ int ROMlib_cfx_CFStringGetDoubleValue(ROMlib_carbon_ppc_frame* call_frame)
                                   ? ((uint64)CL(output[0]) << 32) | CL(output[1])
                                   : ((uint64)cfp_toc(&reference, 0x9a0) << 32) | cfp_toc(&reference, 0x9a4);
     return 1;
+}
+
+int ROMlib_cfx_CFStringEncodeByteStream(ROMlib_carbon_ppc_frame* call_frame)
+{
+    uint32 arguments[9], result;
+    for (unsigned i = 0; i < NELEM(arguments); ++i) {
+        if (!ROMlib_carbon_frame_word(call_frame, i, &arguments[i]))
+            return 0;
+    }
+    return ROMlib_carbon_cf_encode_stream(arguments, &result) && CFX_RESULT(result);
 }
 
 int ROMlib_cfx_CFStringCreateImmutableFunnel2(ROMlib_carbon_ppc_frame* call_frame)

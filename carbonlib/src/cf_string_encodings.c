@@ -1,8 +1,8 @@
 /*+===================================================================
   File:      cf_string_encodings.c
 
-  Summary:   Native encoding queries and caches. Converter registries, Unicode encoding and TextCommon/TEC import
-             workers still execute in the real initialized PEF.
+  Summary:   Native encoding queries, caches and external representations. Converter registries and TextCommon/TEC
+             import workers still execute in the real initialized PEF.
 
   Classes:   None.
 
@@ -16,8 +16,6 @@
   Copyright and Legal notices: File-specific notices, where present, are retained below. License reference: COPYING.
 ===================================================================+*/
 
-/* Native encoding queries and caches. Converter registries, Unicode encoding
-   and TextCommon/TEC import workers still execute in the real initialized PEF. */
 #include "cf_batch.h"
 #include <limits.h>
 
@@ -303,7 +301,7 @@ uint32 ROMlib_cfstring_smallest_encoding(uint32 object)
             break;
         _Alignas(16) uint32 used = 0;
         uint32 encode[] = {object, 0, length, 0, candidates[i], 0, 0, INT32_MAX, US_TO_SYN68K(&used)}, consumed;
-        if (!cfp_private(&reference, 0x419b8, encode, 9, &consumed))
+        if (!ROMlib_carbon_cf_encode_stream(encode, &consumed))
             return 0;
         if (consumed == length)
             return candidates[i];
@@ -321,7 +319,7 @@ uint32 ROMlib_cfstring_external_representation(uint32 allocator, uint32 object, 
         return 0;
     _Alignas(16) uint32 used = 0;
     uint32 encode[] = {object, 0, length, 1, encoding, loss & 255, 0, INT32_MAX, US_TO_SYN68K(&used)};
-    if (!cfp_private(&reference, 0x419b8, encode, 9, &consumed) || (consumed != length && (!consumed || !(loss & 255))))
+    if (!ROMlib_carbon_cf_encode_stream(encode, &consumed) || (consumed != length && (!consumed || !(loss & 255))))
         return 0;
     uint32 size = CL(used);
     if (size > INT32_MAX)
@@ -333,8 +331,11 @@ uint32 ROMlib_cfstring_external_representation(uint32 allocator, uint32 object, 
         return 0;
     encode[6] = buffer;
     encode[7] = size;
-    if (!cfp_private(&reference, 0x419b8, encode, 9, &consumed))
+    if (!ROMlib_carbon_cf_encode_stream(encode, &consumed)) {
+        const uint32 release[] = {allocator, buffer};
+        cfp_call("CFAllocatorDeallocate", release, NELEM(release), NULL);
         return 0;
+    }
     if (consumed == length || (consumed && (loss & 255)))
         result = ROMlib_cfdata_create_no_copy(allocator, buffer, CL(used), allocator);
     if (!result) {
