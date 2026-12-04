@@ -544,6 +544,9 @@ class ValuesProbe:
             ("CFStringCreateWithBytes", [0, self.raw(b"\xef\xbb\xbfabc"), 6, 0x08000100, 1]),
             ("CFStringCreateWithBytes", [0, self.raw(b"\xff\xfe" + "Ωé".encode("utf-16-le")), 6, 0x100, 1]),
             ("CFStringCreateWithBytes", [0, self.raw(b"\xfe\xff\x00a\x00b"), 6, 0x100, 1]),
+            ("CFStringCreateWithBytes", [0, self.raw(b"\x41\xe9\xff"), 3, 0x0201, 0]),
+            ("CFStringCreateWithBytes", [0, self.raw(b"A\xa1\xa2"), 3, 0x0508, 0]),
+            ("CFStringCreateWithBytes", [0, self.raw(br"\101\\\u03A9\U00e9"), 18, 0x0BFF, 0]),
         ]
         utf8 = self.raw(b"\x41\xc3\xa9\xf0\x9f\x8c\x8d")
         cases.append(("CFStringCreateWithBytes", [0, utf8, 7, 0x08000100, 0]))
@@ -556,6 +559,26 @@ class ValuesProbe:
             self.release(restored)
             self.release(external)
             self.release(string)
+        # A language-specific mapping can be absent on the host profile.
+        # Compare the native result with the saved converter before comparing objects.
+        japanese = self.raw(b"\x82\xa0\x82\xa2")
+        slot = self.next_slot
+        self.next_slot += 8
+        for side in (0, 1):
+            self.call("CFStringCreateWithBytes", [0, japanese, 4, 0x0A01, 0], side)
+            self.p.emit(0x907E0000 | (slot + side * 4))
+            self.p.emit(0x2C030000, 0x38600000, 0x41820008, 0x38600001)
+            if not side:
+                self.p.emit(0x907E2000)
+            else:
+                self.p.emit(0x809E2000)
+                self.p.equal("Shift-JIS availability matches the saved converter")
+        self.p.emit(0x807E0000 | slot, 0x2C030000)
+        past_empty = len(self.p.code)
+        self.p.emit(0x41820000)
+        self.equal_objects(slot, "Shift-JIS")
+        self.release(self.pair_slot(slot))
+        self.p.code[past_empty] |= (len(self.p.code) - past_empty) * 4
         source = self.factory("CFStringCreateWithCString", [0, cstring, 0])
         for location, length in ((0, 7), (0, 0), (1, 3)):
             substring = self.factory("CFStringCreateWithSubstring", [0, source, location, length])

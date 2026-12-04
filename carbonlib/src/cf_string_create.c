@@ -279,7 +279,7 @@ static int string_decode_utf8(const ROMlib_carbon_reference* reference, uint32 b
     if (!callback) {
         const uint32 encoding = 0x08000100;
         uint32 converter;
-        if (!cfp_private(reference, 0x45d78, &encoding, 1, &converter) || !converter ||
+        if (!ROMlib_carbon_cf_encoding_converter(reference, encoding, &converter) || !converter ||
             !cfp_get(converter + 4, &callback))
             return -1;
         if (!cfp_write(US_TO_SYN68K(reference->toc) + 0x9b0, callback))
@@ -330,13 +330,154 @@ incomplete:
     return -1;
 }
 
+static int string_decode_nonlossy_ascii(uint32 bytes, uint32 length, struct decoded_string* decoded)
+{
+    decoded->ascii = 0;
+    if (!length)
+        return 1;
+    if (length > INT32_MAX / 2)
+        return 0;
+    const Byte* input = ROMlib_carbon_guest_memory(bytes, length, 0);
+    if (!input)
+        return 0;
+    Byte* output = string_decode_buffer(decoded, length * 2);
+    if (!output)
+        return 0;
+
+    uint32 cursor = 0, count = 0;
+    while (cursor < length) {
+        uint32 value = input[cursor++];
+        if (value == 0x5c) {
+            if (cursor == length)
+                goto truncated;
+            value = input[cursor++];
+            if (value == 'u' || value == 'U') {
+                if (length - cursor < 4)
+                    goto truncated;
+                value = 0;
+                for (unsigned i = 0; i < 4; ++i) {
+                    const uint32 digit = input[cursor++];
+                    const Byte part = digit >= '0' && digit <= '9' ? digit - '0' :
+                                      digit - (digit >= 'a' ? 'a' : 'A') + 10;
+                    value = (value << 4) | part;
+                }
+            }
+            else if (value != 0x5c) {
+                if (length - cursor < 2)
+                    goto truncated;
+                const uint32 high = value - '0';
+                const uint32 middle = (uint32)input[cursor++] - '0';
+                const uint32 low = (uint32)input[cursor++] - '0';
+                value = (((high << 3) | middle) << 3) | low;
+            }
+        }
+        const uint16 unit = CW(value);
+        memcpy(output + count++ * 2, &unit, sizeof(unit));
+    }
+    decoded->count = CL(count);
+    return 1;
+
+truncated:
+    if (decoded->owns_buffer)
+        string_deallocate_bytes(CL(decoded->allocator), CL(decoded->bytes));
+    return 0;
+}
+
+static int string_decode_multibyte(const ROMlib_carbon_reference* reference, uint32 bytes, uint32 length,
+                                    uint32 encoding, struct decoded_string* decoded)
+{
+    /* Preserve the original preference initialization on a cold conversion. */
+    if (cfp_toc(reference, 0x9a8) == UINT32_MAX)
+        return 0;
+    uint32 capacity;
+    if (!ROMlib_carbon_cf_decoded_length(reference, encoding, bytes, length, &capacity) ||
+        capacity > INT32_MAX / 2 || !string_decode_buffer(decoded, capacity * 2))
+        return -1;
+    const uint32 preference = cfp_toc(reference, 0x9a8);
+    const uint32 args[] = {encoding, preference ? 0x401 : 1, bytes, length, 0, CL(decoded->bytes),
+                           capacity < sizeof(decoded->scratch) / 2 ? sizeof(decoded->scratch) / 2 : capacity,
+                           US_TO_SYN68K(&decoded->count)};
+    uint32 status;
+    if (!cfp_private(reference, 0x45440, args, NELEM(args), &status) || status ||
+        CL(decoded->count) > args[6]) {
+        if (decoded->owns_buffer)
+            string_deallocate_bytes(CL(decoded->allocator), CL(decoded->bytes));
+        return -1;
+    }
+    return 1;
+}
+
+static int string_decode_registered(const ROMlib_carbon_reference* reference, uint32 bytes, uint32 length,
+                                    uint32 encoding, int always_unicode, struct decoded_string* decoded)
+{
+    if (!length)
+        return 0;
+    uint32 converter;
+    if (!ROMlib_carbon_cf_encoding_converter(reference, encoding, &converter))
+        return -1;
+    if (!converter)
+        return 0;
+    const Byte* converter_width = ROMlib_carbon_guest_memory(converter + 12, 1, 0);
+    const Byte* input = ROMlib_carbon_guest_memory(bytes, length, 0);
+    if (!converter_width || !input)
+        return -1;
+    const int ascii_compatible = ROMlib_carbon_cf_encoding_accepts_ascii(encoding);
+    const int japanese = *converter_width != 1 && encoding == 1;
+    int ascii = !always_unicode && (ascii_compatible || japanese);
+    if (ascii) {
+        uint32 count = 0;
+        while (count < length && input[count] < 128 && (!japanese || input[count] != 0x5c))
+            ++count;
+        ascii = count == length;
+    }
+    if (!ascii && *converter_width != 1)
+        return string_decode_multibyte(reference, bytes, length, encoding, decoded);
+    if (!ascii && length > INT32_MAX / 2)
+        return -1;
+
+    Byte* output = string_decode_buffer(decoded, length * (ascii ? 1u : 2u));
+    if (!output)
+        return -1;
+    decoded->ascii = ascii;
+    decoded->count = CL(length);
+    if (ascii) {
+        memmove(output, input, length);
+        return 1;
+    }
+
+    for (uint32 i = 0; i < length; ++i) {
+        const uint32 character = input[i];
+        if ((character < 128 && ascii_compatible) || encoding == 0x600 || encoding == 0x201) {
+            output[i * 2] = 0;
+            output[i * 2 + 1] = (Byte)character;
+            continue;
+        }
+        uint32 callback, converted;
+        const uint32 args[] = {0, character, US_TO_SYN68K(output + i * 2)};
+        if (!cfp_get(converter + 4, &callback) || !cfp_callback(callback, args, NELEM(args), &converted) ||
+            !(converted & 255)) {
+            if (decoded->owns_buffer)
+                string_deallocate_bytes(CL(decoded->allocator), CL(decoded->bytes));
+            return -1;
+        }
+    }
+    return 1;
+}
+
 static int string_decode(const ROMlib_carbon_reference* reference, uint32 bytes, uint32 length, uint32 encoding,
                          int always_unicode, struct decoded_string* decoded, Byte* borrows_input)
 {
     if (encoding == 0x100)
         return string_decode_utf16(bytes, length, always_unicode, decoded, borrows_input);
+    if (encoding == 0xbff)
+        return string_decode_nonlossy_ascii(bytes, length, decoded);
     if (encoding == 0x08000100) {
         const int native = string_decode_utf8(reference, bytes, length, always_unicode, decoded);
+        if (native)
+            return native > 0;
+    }
+    else {
+        const int native = string_decode_registered(reference, bytes, length, encoding, always_unicode, decoded);
         if (native)
             return native > 0;
     }

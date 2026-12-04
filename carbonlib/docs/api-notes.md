@@ -1641,10 +1641,14 @@ ownership of the old buffer. Immutable construction also uses native
 allocation and layout, including the empty singleton, borrowed storage,
 and custom deallocators. Native UTF-16 decoding handles the external byte
 order mark. The verified built-in UTF-8 decoder handles BMP characters and
-surrogate pairs, and other converter implementations use the saved decoder.
+surrogate pairs. Non-lossy ASCII escapes and supported single-byte
+conversions also decode in C. Registered multibyte encodings use native
+buffer sizing and the live converter definition and cache. Codec callbacks
+and external converter construction still use the initialized PEF, which
+also handles cold preference setup and unmatched decoder paths.
 Encoded appends consume those decoded buffers directly. The shared
 byte-stream encoder handles direct encoding paths and dispatches remaining
-conversions through the live CoreFoundation converter registry. The
+conversions through the same converter registry. The
 CoreFoundation companion exposes the immutable funnel and byte-stream
 encoder through the PowerPC bridge, including their trailing stack arguments.
 

@@ -49,11 +49,11 @@ uint32 ROMlib_cfstring_system_encoding(void)
             return 0;
     }
     uint32 converter;
-    if (!cfp_private(&reference, 0x45d78, &result, 1, &converter))
+    if (!ROMlib_carbon_cf_encoding_converter(&reference, result, &converter))
         return 0;
     if (!converter) {
         result = 0;
-        if (!cfp_private(&reference, 0x45d78, &result, 1, &converter))
+        if (!ROMlib_carbon_cf_encoding_converter(&reference, result, &converter))
             return 0;
     }
     if (!converter)

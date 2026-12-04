@@ -1177,10 +1177,10 @@ static int cf_encode_converted_stream(const ROMlib_carbon_reference* reference, 
     if (preference == UINT32_MAX)
         return 0;
     const uint32 encoding = args[4];
-    uint32 valid;
-    if (!cfp_private(reference, 0x4576c, &encoding, 1, &valid))
+    uint32 converter;
+    if (!ROMlib_carbon_cf_encoding_converter(reference, encoding, &converter))
         return -1;
-    if (!(valid & 255))
+    if (!converter)
         return 0;
 
     const uint32 loss = args[5] & 255;

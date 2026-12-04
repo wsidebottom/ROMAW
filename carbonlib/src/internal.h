@@ -369,6 +369,9 @@ uint32 ROMlib_carbon_cf_ns_to_encoding(uint32 encoding);
 uint32 ROMlib_carbon_cf_encoding_to_windows(uint32 encoding);
 uint32 ROMlib_carbon_cf_windows_to_encoding(uint32 page);
 uint32 ROMlib_carbon_cf_encoding_available(uint32 encoding);
+int ROMlib_carbon_cf_encoding_converter(const ROMlib_carbon_reference* reference, uint32 encoding, uint32* converter);
+int ROMlib_carbon_cf_decoded_length(const ROMlib_carbon_reference* reference, uint32 encoding, uint32 bytes,
+                                   uint32 length, uint32* result);
 uint32 ROMlib_carbon_cf_compatible_mac_encoding(uint32 encoding);
 const void* ROMlib_carbon_cf_string_c_pointer(void* string, uint32 encoding);
 const void* ROMlib_carbon_cf_string_pascal_pointer(void* string, uint32 encoding);

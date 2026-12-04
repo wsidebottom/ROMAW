@@ -7,6 +7,7 @@
   Classes:   None.
 
   Functions: ROMlib_carbon_cf_compatible_mac_encoding, ROMlib_carbon_cf_encoding_available,
+             ROMlib_carbon_cf_encoding_converter, ROMlib_carbon_cf_decoded_length,
              ROMlib_carbon_cf_encoding_to_ns, ROMlib_carbon_cf_encoding_to_windows,
              ROMlib_carbon_cf_maximum_encoding_size, ROMlib_carbon_cf_ns_to_encoding,
              ROMlib_carbon_cf_windows_to_encoding
@@ -132,15 +133,9 @@ static int encoding_definition(const ROMlib_carbon_reference* reference, uint32 
     return 1;
 }
 
-static int encoding_converter(const ROMlib_carbon_reference* reference, uint32 encoding, uint32* converter)
+static int encoding_converter_for_definition(const ROMlib_carbon_reference* reference, uint32 definition,
+                                             uint32* converter)
 {
-    uint32 definition;
-    if (!encoding_definition(reference, encoding, &definition))
-        return 0;
-    if (!definition) {
-        *converter = 0;
-        return 1;
-    }
     uint32 offset;
     switch (encoding_word(SYN68K_TO_US_CHECK0(definition), 0)) {
     case 0x600:
@@ -166,6 +161,67 @@ static int encoding_converter(const ROMlib_carbon_reference* reference, uint32 e
     }
     *converter = US_TO_SYN68K((const Byte*)reference->toc + offset);
     return 1;
+}
+
+int ROMlib_carbon_cf_encoding_converter(const ROMlib_carbon_reference* reference, uint32 encoding, uint32* converter)
+{
+    uint32 definition;
+    if (!encoding_definition(reference, encoding, &definition))
+        return 0;
+    if (definition)
+        return encoding_converter_for_definition(reference, definition, converter);
+    *converter = 0;
+    return 1;
+}
+
+int ROMlib_carbon_cf_decoded_length(const ROMlib_carbon_reference* reference, uint32 encoding, uint32 bytes,
+                                   uint32 length, uint32* result)
+{
+    uint32 definition;
+    if (!encoding_definition(reference, encoding, &definition))
+        return 0;
+    *result = 0;
+    if (!definition)
+        return 1;
+    Byte* record = ROMlib_carbon_guest_memory(definition, 44, 0);
+    if (!record)
+        return 0;
+    uint32 configured = encoding_word(record, 4);
+    if (!configured) {
+        uint32 converter;
+        if (!encoding_converter_for_definition(reference, definition, &converter))
+            return 0;
+        if (!converter)
+            return 1;
+        if (!encoding_private(reference, 0x44fb8, &converter, 1, &configured))
+            return 0;
+        const void* source = ROMlib_carbon_guest_memory(converter, 32, 0);
+        record = ROMlib_carbon_guest_memory(definition, 44, 1);
+        if (!source || !record)
+            return 0;
+        encoding_store(record, 4, configured);
+        encoding_store(record, 0x24, encoding_word(source, 0x18));
+        encoding_store(record, 0x28, encoding_word(source, 0x1c));
+    }
+    if (!configured)
+        return 1;
+    const void* descriptor = ROMlib_carbon_guest_memory(configured, 32, 0);
+    if (!descriptor)
+        return 0;
+    const uint32 measure = encoding_word(descriptor, 0x1c);
+    if (!measure) {
+        const uint32 args[] = {encoding, 0, bytes, length};
+        return encoding_private(reference, 0x4e8b0, args, NELEM(args), result);
+    }
+    if (measure < 0xffff) {
+        if (length > INT32_MAX / measure)
+            return 0;
+        *result = length * measure;
+        return 1;
+    }
+    const uint32 args[] = {0, bytes, length};
+    const void* function = ROMlib_carbon_guest_memory(measure, 8, 0);
+    return function && ROMlib_carbon_invoke_callback(function, args, NELEM(args), result);
 }
 
 LONGINT ROMlib_carbon_cf_maximum_encoding_size(LONGINT length, uint32 encoding)
@@ -306,7 +362,7 @@ uint32 ROMlib_carbon_cf_encoding_available(uint32 encoding)
     case 0x8000100:
         return 1;
     default:
-        return encoding_converter(&reference, encoding, &result) && result != 0;
+        return ROMlib_carbon_cf_encoding_converter(&reference, encoding, &result) && result != 0;
     }
 }
 
