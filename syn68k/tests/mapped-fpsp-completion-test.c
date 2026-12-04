@@ -206,31 +206,39 @@ static void software_writeback_case(unsigned config, unsigned page, unsigned pos
     }
 }
 
-static void operr_integer_endpoint(unsigned config, unsigned page, unsigned width, unsigned interrupted, unsigned endpoint)
+enum IntegerMoveFault { MOVE_OK, MOVE_BUS_FAULT, MOVE_ATC_FAULT };
+
+static void integer_moveout_exception(unsigned config, unsigned page, unsigned width, enum IntegerMoveFault fault,
+                                      unsigned kind)
 {
     memory.native = NULL;
     memory.cache = NULL;
     fixture(page, 1);
-    const unsigned operand = 0x20200, output = 0x20600, stack = 0x20400;
-    const unsigned access_handler = 0x10100, operr_handler = 0x10140, next = 0x10004;
+    const unsigned operand = 0x20000 + page_size + 0x80, output = 0x20600, stack = 0x20400;
+    const unsigned access_handler = 0x10100, fpu_handler = 0x10140, next = 0x10004;
     unsigned format = width == 8 ? 6 : width == 16 ? 4 : 0;
-    uint32_t integer = UINT32_MAX << (width - 1);
+    unsigned snan = kind >= 2, endpoint = kind == 1, vector = snan ? 54 : 52;
+    uint64_t source = snan ? UINT64_C(0x8123456789abcdef) : UINT64_C(0x8000000000000000);
+    unsigned source_exp = snan ? (kind == 3 ? 0xffff : 0x7fff) : 0x8000 | (0x3ffe + width + !endpoint);
+    uint64_t etemp = snan ? source | UINT64_C(0x4000000000000000) : source;
+    uint32_t integer = snan ? source >> (64 - width) : UINT32_MAX << (width - 1);
     uint64_t mantissa = UINT64_MAX << (width - 1);
-    unsigned source_exp = 0x3ffe + width + !endpoint;
-    cpu_state.fpu.regs[0] = (Syn68kFP80){0x8000 | source_exp, UINT64_C(0x8000000000000000)};
+    cpu_state.fpu.regs[0] = (Syn68kFP80){source_exp, source};
+    cpu_state.fpu.fpcr = kind == 3 ? 0x4000 : 0;
     EM_A0 = operand;
     EM_A1 = output;
     EM_A7 = stack;
     EM_D0 = integer;
     cpu_state.vbr = 0x20800;
     put32(physical(cpu_state.vbr + 8), access_handler);
-    put32(physical(cpu_state.vbr + 52 * 4), operr_handler);
+    put32(physical(cpu_state.vbr + vector * 4), fpu_handler);
     code_word(0x10000, 0xf210);
     code_word(0x10002, 0x6000 | format << 10); /* FMOVE.B/W/L FP0,(A0). */
-    code_word(access_handler, width == 8 ? 0x1080 : width == 16 ? 0x3080 : 0x2080); /* Complete WB1. */
-    code_word(access_handler + 2, 0x4e73);
-    code_word(operr_handler, 0xf311); /* FSAVE (A1). */
-    code_word(operr_handler + 2, 0x4e73);
+    code_word(access_handler, 0xf518); /* PFLUSHA after repair. */
+    code_word(access_handler + 2, width == 8 ? 0x1080 : width == 16 ? 0x3080 : 0x2080); /* Complete writeback. */
+    code_word(access_handler + 4, 0x4e73);
+    code_word(fpu_handler, 0xf311); /* FSAVE (A1). */
+    code_word(fpu_handler + 2, 0x4e73);
     memset(ram + physical(operand), 0xa5, 4);
     memset(ram + physical(output), 0xa5, 100);
     Syn68kMMU040Native native;
@@ -239,34 +247,44 @@ static void operr_integer_endpoint(unsigned config, unsigned page, unsigned widt
     Syn68kMappedCPU cpu = {.pc = 0x10000, .memory = &memory, .native = config & 1};
     Syn68kMappedRun run;
     Syn68kMappedDelivery delivery;
-    if (interrupted)
+    unsigned descriptor = (physical(operand) & ~(page_size - 1)) | 1;
+    if (fault == MOVE_BUS_FAULT)
         fail_physical = physical(operand);
+    else if (fault == MOVE_ATC_FAULT)
+        put32(pte(operand), descriptor | 4);
     assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
-    if (interrupted) {
-        assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.step.vector == 2 && run.step.fpu_vector == 52);
+    if (fault != MOVE_OK) {
+        assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.step.vector == 2 && run.step.fpu_vector == vector);
         assert(run.step.fpu_ea == operand && run.step.access.value == (integer & (UINT32_MAX >> (32 - width))));
+        assert(run.step.access.bus_error == (fault == MOVE_BUS_FAULT));
+        assert(run.step.access.translation.fault == (fault == MOVE_ATC_FAULT ? MMU040_WRITE_PROTECTED : MMU040_OK));
         fail_physical = UINT32_MAX;
+        if (fault == MOVE_ATC_FAULT)
+            put32(pte(operand), descriptor);
         assert(syn68k_mapped_exception_enter(&cpu, &run.step, 0, &delivery));
         assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == access_handler && EM_A7 == stack - 60);
         assert(ram[physical(EM_A7 + 12)] & 0x80); /* CP */
-        assert(syn68k_mapped_cpu_run(&cpu, 2, &run));
+        assert(syn68k_mapped_cpu_run(&cpu, 3, &run));
     }
-    assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.step.vector == 52 && run.step.format == 3 &&
+    assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.step.vector == vector && run.step.format == 3 &&
            cpu.pc == next && run.step.exception_pc == next && run.step.fault_address == operand);
     assert(syn68k_mapped_exception_enter(&cpu, &run.step, 0, &delivery));
-    assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == operr_handler && EM_A7 == stack - 12);
+    assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == fpu_handler && EM_A7 == stack - 12);
     assert(syn68k_mapped_cpu_run(&cpu, 2, &run));
     assert(run.reason == SYN68K_MAPPED_BUDGET && run.completed == 2 && cpu.pc == next && EM_A7 == stack);
     assert(!cpu_state.fpu.frame_size && !cpu_state.fpu.pending_vector);
     unsigned address = physical(operand);
-    assert(ram[address] == 0x80);
-    for (unsigned i = 1; i < 4; ++i)
-        assert(ram[address + i] == (i < width / 8 ? 0 : 0xa5));
+    for (unsigned i = 0; i < width / 8; ++i)
+        assert(ram[address + i] == (uint8)(integer >> (width - (i + 1) * 8)));
+    for (unsigned i = width / 8; i < 4; ++i)
+        assert(ram[address + i] == 0xa5);
 
     const unsigned frame = physical(output);
     assert(ram[frame] == 0x41 && ram[frame + 1] == 0x60);
-    assert(ram[frame + 0x58] == ((0x8000 | source_exp) >> 8) && ram[frame + 0x59] == (source_exp & 0xff) &&
-           ram[frame + 0x5c] == 0x80); /* ETEMP retains the original source. */
+    assert(ram[frame + 0x58] == (source_exp >> 8) && ram[frame + 0x59] == (source_exp & 0xff));
+    for (unsigned i = 0; i < 8; ++i)
+        assert(ram[frame + 0x5c + i] == (uint8)(etemp >> (56 - i * 8)));
+    assert(cpu_state.fpu.regs[0].exponent == source_exp && cpu_state.fpu.regs[0].significand == source);
     const unsigned offsets[] = {0x18, 0x4c}; /* WBTEMP and FPTEMP */
     for (unsigned i = 0; i < sizeof offsets / sizeof *offsets; ++i) {
         unsigned field = frame + offsets[i];
@@ -288,9 +306,9 @@ int main(int argc, char** argv)
     for (unsigned config = 0; config < 4; ++config)
         for (unsigned page = 0; page < 2; ++page)
             for (unsigned width = 8; width <= 32; width *= 2)
-                for (unsigned interrupted = 0; interrupted < 2; ++interrupted)
-                    for (unsigned endpoint = 0; endpoint < 2; ++endpoint) {
-                        operr_integer_endpoint(config, page, width, interrupted, endpoint);
+                for (enum IntegerMoveFault fault = MOVE_OK; fault <= MOVE_ATC_FAULT; ++fault)
+                    for (unsigned kind = 0; kind < 4; ++kind) {
+                        integer_moveout_exception(config, page, width, fault, kind);
                         ++count;
                     }
     for (unsigned config = 0; config < 4; ++config)
@@ -320,7 +338,7 @@ int main(int argc, char** argv)
     uint64_t emitted = syn68k_native_compile_count() - compiled, loaded = syn68k_aot_hit_count() - hits;
     if (argc == 3)
         assert(atoi(argv[2]) ? !emitted && loaded : emitted);
-    printf("%u FPSP-completed E1/mask/flags/idle/next-instruction/save/OPERR cases passed; emitted=%llu hits=%llu\n", count,
+    printf("%u FPSP-completed E1/mask/flags/idle/next-instruction/save/integer exceptions cases passed; emitted=%llu hits=%llu\n", count,
            (unsigned long long)emitted, (unsigned long long)loaded);
     return 0;
 }

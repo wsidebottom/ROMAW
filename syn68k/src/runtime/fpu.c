@@ -381,6 +381,8 @@ static void destination_exception_frame(FPUContext* context)
                 intermediate = rounded = (floatx80){0xc000, UINT64_MAX << (width - 1)};
         }
     }
+    if (context->deferred_vector == 54)
+        source.low |= UINT64_C(0x4000000000000000); /* Table 9-16: ETEMP has the quiet bit set. */
     writeback_frame(context, context->store_command, source, intermediate, empty);
     frame_value(0x48, 1, 4);
     frame_value(0x49, 1, 0x10);
@@ -468,7 +470,9 @@ static void destination_value(FPUContext* context, unsigned extension, unsigned 
         context->replay_ea_size = mode == 3 || mode == 4 ? 12 : 0;
         context->replay_fpsr = cpu_state.fpu.fpsr;
     }
-    if (context->deferred_vector != 54) {
+    /* The 68040 writes the raw integer payload for a nonmaskable SNAN.
+       A fault on that write precedes post-instruction exception delivery. */
+    if (context->deferred_vector != 54 || format == 0 || format == 4 || format == 6) {
         if (format == 2)
             write_extended(context, ea.address, value, 1, 1);
         else if (format == 5) {

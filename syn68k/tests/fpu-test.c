@@ -407,10 +407,10 @@ static void moveout_frame_tests(void)
     fp(0, 0x7fff, UINT64_C(0x8000000000001234));
     EM_D0 = 0x76543210;
     RUN(54, 0xf200, 0x6000); /* Integer SNAN is nonmaskable. */
-    assert(EM_D0 == 0x76543210 && frame == 0x30d8);
+    assert(EM_D0 == 0x80000000 && frame == 0x30d8);
     EM_A0 = 0x7000;
     RUN(0, 0xf310);
-    assert(READUB(0x703c) == 0x60 && READUL(0x7060) == 0x1234);
+    assert(READUB(0x703c) == 0x60 && READUL(0x705c) == 0xc0000000 && READUL(0x7060) == 0x1234);
     syn68k_fpu_reset();
     cpu_state.fpu.fpcr = 0x200;
     fp(0, 0x4000, UINT64_C(0xa000000000000000));
