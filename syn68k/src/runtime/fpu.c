@@ -846,16 +846,17 @@ static void state_frame(FPUContext* context)
     }
     else {
         uint32 frame = context->captured_frame ? context->frame_header : read_value(context, ea.address, 4);
-        if (!(frame >> 24))
+        uint32 frame_format = frame >> 16;
+        if (!(frame_format >> 8))
             syn68k_fpu_reset();
-        else if (frame == 0x41000000) {
+        else if (frame_format == 0x4100) {
             cpu_state.fpu.null_state = 0;
             cpu_state.fpu.frame_size = 0;
             cpu_state.fpu.pending_vector = 0;
         }
-        else if (frame == 0x41300000 || frame == 0x41600000) {
+        else if (frame_format == 0x4130 || frame_format == 0x4160) {
             uint8 restored[100];
-            size = frame == 0x41600000 ? 100 : 52;
+            size = frame_format == 0x4160 ? 100 : 52;
             if (context->captured_image)
                 memcpy(restored, context->captured_image, size);
             else {
@@ -1220,7 +1221,8 @@ int syn68k_fpu_finish_frame(const Syn68kFPUFrame* captured, Syn68kMMU040Memory* 
     if (!syn68k_fpu_frame_ea_valid(captured->opcode))
         return 0;
     if (captured->image) {
-        unsigned size = captured->header == 0x41600000 ? 100 : captured->header == 0x41300000 ? 52 : 0;
+        unsigned format = captured->header >> 16;
+        unsigned size = format == 0x4160 ? 100 : format == 0x4130 ? 52 : 0;
         if (writing || !size || captured->image_size != size || frame_read_u32(captured->image) != captured->header)
             return 0;
     }

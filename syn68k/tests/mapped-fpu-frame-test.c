@@ -303,7 +303,8 @@ int main(int argc, char** argv)
 {
     assert(argc == 1 || argc == 3);
     assert(!_putenv_s("SYN68K_AOT_CACHE", argc == 3 ? argv[1] : ""));
-    const uint32_t headers[] = {0, 0x123456, 0x41000000, 0x41300000, 0x41600000, 0x42000000, 0x41000001};
+    const uint32_t headers[] = {0, 0x123456, 0x41000000, 0x41300000, 0x41600000, 0x42000000,
+                                0x41000001, 0x4130a55a, 0x4160ffff, 0x4200ffff};
     if (argc == 3) {
         for (unsigned i = 0; i < 16; ++i) {
             frame_header = headers[i % 3];

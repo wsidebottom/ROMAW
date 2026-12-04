@@ -1526,6 +1526,10 @@ static int fpu_mapped_frame(emitter* out, unsigned opcode, uint32 pc)
     else {
         fpu_mapped_read(out, 0, 4, failures, &count);
         fpu_constant(out, offsetof(FPUInvocation, exit), FPU_EXIT_FRAME, 0);
+        // Decode the format word without losing the captured lower half of the longword.
+        fpu_packet(out, 0x89, 0, offsetof(FPUInvocation, frame_header), 0);
+        FP_BYTES(out, 0x25); // AND EAX, imm32.
+        word32(out, 0xffff0000);
         FP_BYTES(out, 0x3d);
         word32(out, 0x41000000);
         unsigned idle = jump(out, 0x84);
@@ -1545,7 +1549,6 @@ static int fpu_mapped_frame(emitter* out, unsigned opcode, uint32 pc)
         patch(out, short_frame, out->size);
         fpu_constant(out, offsetof(FPUInvocation, restore.size), 52, 0);
         patch(out, image_size, out->size);
-        fpu_packet(out, 0x89, 0, offsetof(FPUInvocation, frame_header), 0);
         fpu_packet(out, 0x8b, 2, offsetof(FPUInvocation, restore.size), 0);
         fpu_packet(out, 0x89, 2, offsetof(FPUInvocation, ea.size), 0);
         fpu_mapped_preflight(out, 0, failures, &count);

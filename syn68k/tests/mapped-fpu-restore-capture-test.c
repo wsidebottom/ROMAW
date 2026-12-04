@@ -26,8 +26,9 @@ int __real_syn68k_fpu_finish_frame(const Syn68kFPUFrame*, Syn68kMMU040Memory*, S
 int __wrap_syn68k_fpu_finish_frame(const Syn68kFPUFrame* captured, Syn68kMMU040Memory* memory, Syn68kFPUStep* result)
 {
     assert(!expect_direct_restore);
-    if ((captured->opcode & 0xffc0) == 0xf340 && (captured->header == 0x41300000 || captured->header == 0x41600000)) {
-        unsigned expected = captured->header == 0x41300000 ? 52 : 100;
+    unsigned format = captured->header >> 16;
+    if ((captured->opcode & 0xffc0) == 0xf340 && (format == 0x4130 || format == 0x4160)) {
+        unsigned expected = format == 0x4130 ? 52 : 100;
         assert(captured->image && captured->image_size == expected);
         ++complete_captures;
     }
@@ -1022,9 +1023,60 @@ static void software_inexact_writeback(void)
                         }
 }
 
+static void format_word_matrix(void)
+{
+    const unsigned kinds[] = {1, 2, 4};
+    const unsigned lengths[] = {4, 52, 100};
+    const unsigned formats[] = {0x4100, 0x4130, 0x4160};
+    const unsigned low_words[] = {1, 0xa55a, 0xffff};
+    for (unsigned config = 0; config < 4; ++config)
+        for (unsigned page = 0; page < 2; ++page)
+            for (unsigned post = 0; post < 2; ++post)
+                for (unsigned cross = 0; cross < 2; ++cross)
+                    for (unsigned type = 0; type < sizeof kinds / sizeof *kinds; ++type)
+                        for (unsigned low = 0; low < sizeof low_words / sizeof *low_words; ++low) {
+                            unsigned frame = cross ? 0x20000 + (page ? 8192 : 4096) - 4 : 0x20040;
+                            unsigned header = formats[type] << 16 | low_words[low];
+                            Syn68kMappedCPU cpu = setup(config, page, kinds[type], frame, post, 1, 0);
+                            put32(physical(frame), header);
+                            if (type == 1)
+                                code_word(0x10002, 0xf311); /* FSAVE (A1) */
+                            CPUState before = cpu_state;
+                            callback_mode = 2;
+#ifdef VERIFY_NATIVE_RESTORE_IMAGE
+                            expect_direct_restore = config & 1;
+#endif
+                            Syn68kMappedRun run;
+                            assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+#ifdef VERIFY_NATIVE_RESTORE_IMAGE
+                            expect_direct_restore = 0;
+#endif
+                            assert(run.reason == SYN68K_MAPPED_BUDGET && cpu.pc == 0x10002);
+                            expect_registers(&before, frame, lengths[type], post);
+                            expect_value(kinds[type]);
+                            expect_once(lengths[type] / 4);
+                            if (type == 1) {
+                                assert(cpu_state.fpu.frame[2] == (low_words[low] >> 8) &&
+                                       cpu_state.fpu.frame[3] == (low_words[low] & 255));
+                                EM_A1 = 0x200a0;
+                                assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+                                if (run.reason != SYN68K_MAPPED_BUDGET || cpu.pc != 0x10004)
+                                    fprintf(stderr, "FSAVE after FRESTORE config=%u page=%u post=%u cross=%u opcode=%x "
+                                                    "reason=%u vector=%u pc=%x access=%x/%u\n",
+                                            config, page, post, cross, run.opcode, run.reason, run.step.vector, cpu.pc,
+                                            run.step.access.logical, run.step.access.translation.fault);
+                                assert(run.reason == SYN68K_MAPPED_BUDGET && cpu.pc == 0x10004);
+                                for (unsigned byte = 0; byte < 4; ++byte)
+                                    assert(ram[physical(0x200a0 + byte)] == (header >> (24 - byte * 8) & 255));
+                                assert(!cpu_state.fpu.pending_vector);
+                            }
+                            ++cases;
+                        }
+}
+
 static void malformed_frame_exits(void)
 {
-    const uint32_t headers[] = {0x40000000, 0x41000001, 0x41100000, 0x41300000};
+    const uint32_t headers[] = {0x40000000, 0x42000001, 0x41100000, 0x41300000};
     for (unsigned config = 0; config < 4; ++config)
         for (unsigned i = 0; i < sizeof headers / sizeof *headers; ++i) {
             unsigned frame = 0x20040;
@@ -1072,6 +1124,7 @@ int CAPTURE_TEST_ENTRY(int argc, char** argv)
     writeback_overflow_bit();
     guest_writeback_recovery();
     software_inexact_writeback();
+    format_word_matrix();
     malformed_frame_exits();
     uint64_t emitted = syn68k_native_compile_count() - compiled, loaded = syn68k_aot_hit_count() - hits;
     if (argc == 3)
