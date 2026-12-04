@@ -82,6 +82,8 @@ int cfp_call(const char* name, const uint32* arguments, unsigned count, uint32* 
         const int read = ROMlib_carbon_cf_try_string_read(&reference, arguments, count, result);
         if (read)
             return read > 0;
+        if (ROMlib_cfstring_try_create(&reference, arguments, count, result))
+            return 1;
         const int array = ROMlib_cfarray_try_call(&reference, arguments, count, result);
         if (array)
             return array > 0;

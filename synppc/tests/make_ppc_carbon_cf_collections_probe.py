@@ -82,9 +82,13 @@ class CollectionsProbe(ValuesProbe):
             "CFDateCreate",
             "CFDateGetAbsoluteTime",
         ]
+        if library == "CoreFoundationLib":
+            support += ["__CFStringCreateImmutableFunnel2", "CFStringGetCharactersPtr"]
         rows += [exports[name] for name in support if name not in self.cohort]
         data = [(alias, name, 1) for name in CALLBACK_RECORDS for alias in ("CarbonLib", "CoreFoundationLib")]
         super().__init__(library, rows=rows, data_imports=data)
+        if library == "CoreFoundationLib":
+            self.p.reserve_parameter_words(10)
         self.callback_pairs = {}
         # Summing callbacks accept only application-owned context words. The
         # runtime initializer writes a known word into the new object's payload.
@@ -456,6 +460,18 @@ class CollectionsProbe(ValuesProbe):
     def runtime(self):
         if self.library != "CoreFoundationLib":
             return
+        # The ownership flag and deallocator are the ninth and tenth PPC
+        # arguments. A borrowed UTF-16 string must keep the input address.
+        units = self.raw("Ωé".encode("utf-16-be"))
+        borrowed = self.factory(
+            "__CFStringCreateImmutableFunnel2",
+            [0, units, 4, 0x100, 0, 0, 0, 0, 1, self.constant("kCFAllocatorNull")],
+        )
+        for side in (0, 1):
+            self.call("CFStringGetCharactersPtr", [borrowed], side)
+            self.p.emit(0x389E0000 | units[1])
+            self.p.equal("immutable funnel keeps borrowed UTF-16 with the spilled deallocator")
+        self.release(borrowed)
         klass = self.ptr(0x1E40)
         self.p.emit(0x387E1F18, 0x907E1E48)
         ids = self.next_slot

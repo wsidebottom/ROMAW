@@ -115,14 +115,24 @@ int ROMlib_cfx_CFStringGetDoubleValue(ROMlib_carbon_ppc_frame* call_frame)
     return 1;
 }
 
+int ROMlib_cfx_CFStringCreateImmutableFunnel2(ROMlib_carbon_ppc_frame* call_frame)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = cfx_reference("__CFStringCreateImmutableFunnel2", 0x36eb8, call_frame, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return CFX_RESULT(ROMlib_cfstring_funnel(&reference, CFX_ARG(0), CFX_ARG(1), CFX_ARG(2), CFX_ARG(3),
+                                            CFX_ARG(4), CFX_ARG(5), CFX_ARG(6), CFX_ARG(7), CFX_ARG(8), CFX_ARG(9)));
+}
+
 int ROMlib_cfx_CFStringCreateWithBytesNoCopy(ROMlib_carbon_ppc_frame* call_frame)
 {
     ROMlib_carbon_reference reference;
     int disposition = cfx_reference("_CFStringCreateWithBytesNoCopy", 0x37964, call_frame, &reference);
     if (disposition != 1)
         return disposition == 2;
-    return CFX_RESULT(
-        CFX_PRIVATE(0x36eb8, CFX_ARG(0), CFX_ARG(1), CFX_ARG(2), CFX_ARG(3), CFX_ARG(4), 1, 0, 0, 1, CFX_ARG(5)));
+    return CFX_RESULT(ROMlib_cfstring_funnel(&reference, CFX_ARG(0), CFX_ARG(1), CFX_ARG(2), CFX_ARG(3),
+                                            CFX_ARG(4), 1, 0, 0, 1, CFX_ARG(5)));
 }
 
 int ROMlib_cfx_CFStringCreateWithFormatAndArgumentsAux(ROMlib_carbon_ppc_frame* call_frame)

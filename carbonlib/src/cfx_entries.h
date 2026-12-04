@@ -101,6 +101,7 @@ int ROMlib_cfx_CFReadBytesFromFile(ROMlib_carbon_ppc_frame* call_frame);
 int ROMlib_cfx_CFRemoveDirectory(ROMlib_carbon_ppc_frame* call_frame);
 int ROMlib_cfx_CFStartOfLastPathComponent(ROMlib_carbon_ppc_frame* call_frame);
 int ROMlib_cfx_CFStartOfPathExtension(ROMlib_carbon_ppc_frame* call_frame);
+int ROMlib_cfx_CFStringCreateImmutableFunnel2(ROMlib_carbon_ppc_frame* call_frame);
 int ROMlib_cfx_CFStringCreateWithBytesNoCopy(ROMlib_carbon_ppc_frame* call_frame);
 int ROMlib_cfx_CFStringCreateWithFormatAndArgumentsAux(ROMlib_carbon_ppc_frame* call_frame);
 int ROMlib_cfx_CFStringEncodingSetForceASCIICompatibility(ROMlib_carbon_ppc_frame* call_frame);

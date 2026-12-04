@@ -39,6 +39,7 @@ int cfp_call(const char* name, const uint32* arguments, unsigned count, uint32* 
 int cfp_is_original_callback(const ROMlib_carbon_reference* reference, uint32 procedure, uint32 descriptor,
                              uint32 worker);
 int ROMlib_cfc_hash_try_finalize(const ROMlib_carbon_reference* reference, uint32 finalize, uint32 object);
+int ROMlib_carbon_cf_encoding_accepts_ascii(uint32 encoding);
 int ROMlib_carbon_cf_decode_bytes(const ROMlib_carbon_reference* reference, const Byte* input, Byte* output, uint32 count);
 int ROMlib_cfstring_resize(const ROMlib_carbon_reference* reference, uint32 object, uint32 location,
                            uint32 removed, uint32 inserted, int force_unicode);
@@ -144,6 +145,11 @@ void ROMlib_cfcharset_invert(uint32 object);
 uint32 ROMlib_cfnumber_create(uint32 allocator, uint32 type, uint32 value);
 uint32 ROMlib_cfnumber_value(uint32 object, uint32 type, uint32 destination);
 uint32 ROMlib_cfnumber_compare(uint32 first, uint32 second, uint32 context);
+uint32 ROMlib_cfstring_funnel(const ROMlib_carbon_reference* reference, uint32 allocator, uint32 bytes, uint32 length,
+                             uint32 encoding, uint32 external, uint32 reduce_unicode, uint32 has_pascal,
+                             uint32 terminated, uint32 no_copy, uint32 deallocator);
+int ROMlib_cfstring_try_create(const ROMlib_carbon_reference* reference, const uint32* args, unsigned count,
+                                uint32* result);
 uint32 ROMlib_cfstring_bytes(uint32 allocator, uint32 bytes, uint32 length, uint32 encoding, uint32 external);
 uint32 ROMlib_cfstring_cstring(uint32 allocator, uint32 bytes, uint32 encoding);
 uint32 ROMlib_cfstring_cstring_no_copy(uint32 allocator, uint32 bytes, uint32 encoding, uint32 deallocator);

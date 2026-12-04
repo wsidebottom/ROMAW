@@ -542,6 +542,8 @@ class ValuesProbe:
             ("CFStringCreateWithCharacters", [0, utf16, 6]),
             ("CFStringCreateWithCharactersNoCopy", [0, utf16, 6, null_allocator]),
             ("CFStringCreateWithBytes", [0, self.raw(b"\xef\xbb\xbfabc"), 6, 0x08000100, 1]),
+            ("CFStringCreateWithBytes", [0, self.raw(b"\xff\xfe" + "Ωé".encode("utf-16-le")), 6, 0x100, 1]),
+            ("CFStringCreateWithBytes", [0, self.raw(b"\xfe\xff\x00a\x00b"), 6, 0x100, 1]),
         ]
         for name, arguments in cases:
             string = self.factory(name, arguments)

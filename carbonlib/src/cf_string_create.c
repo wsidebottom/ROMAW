@@ -1,8 +1,7 @@
 /*+===================================================================
   File:      cf_string_create.c
 
-  Summary:   CoreFoundation 1.4 string construction, mutation and finalization. Immutable construction and
-             character encoding conversion use the saved decoder.
+  Summary:   CoreFoundation 1.4 string construction, mutation and finalization with saved character decoding.
 
   Classes:   None.
 
@@ -10,10 +9,11 @@
              ROMlib_cfstring_append_pascal, ROMlib_cfstring_bytes, ROMlib_cfstring_characters,
              ROMlib_cfstring_characters_no_copy, ROMlib_cfstring_create_mutable, ROMlib_cfstring_cstring,
              ROMlib_cfstring_cstring_no_copy, ROMlib_cfstring_delete, ROMlib_cfstring_from_external,
+             ROMlib_cfstring_funnel,
              ROMlib_cfstring_insert, ROMlib_cfstring_mutable_copy, ROMlib_cfstring_mutable_external,
              ROMlib_cfstring_pascal, ROMlib_cfstring_pascal_no_copy, ROMlib_cfstring_replace,
              ROMlib_cfstring_replace_all, ROMlib_cfstring_resize, ROMlib_cfstring_set_external, ROMlib_cfstring_substring,
-             ROMlib_cfstring_try_finalize
+             ROMlib_cfstring_try_create, ROMlib_cfstring_try_finalize
 
   Origin:    Existing repository source in packages/carbonlib/src; original attribution and provenance comments are
              preserved below.
@@ -21,8 +21,8 @@
   Copyright and Legal notices: File-specific notices, where present, are retained below. License reference: COPYING.
 ===================================================================+*/
 
-/* CoreFoundation 1.4 string construction and mutation entry bodies.
-   Immutable construction and character encoding conversion use saved workers. */
+/* CoreFoundation 1.4 string layouts and ownership use native workers.
+   Character encoding conversion shares the live guest decoder. */
 #include "cf_batch.h"
 #include <limits.h>
 
@@ -79,16 +79,279 @@ static int string_c_length(uint32 bytes, uint32* length)
     return cfp_failure("Native Carbon C string exceeds the guest address range");
 }
 
-static uint32 string_funnel(const ROMlib_carbon_reference* reference, uint32 allocator, uint32 bytes, uint32 length,
+struct immutable_string_input {
+    uint32 bytes;
+    uint32 count;
+    uint32 deallocator;
+    int unicode;
+    int prefix;
+    int terminator;
+    int no_copy;
+    int narrow;
+};
+
+struct decoded_string {
+    uint32 bytes;
+    Byte ascii;
+    Byte owns_buffer;
+    Byte reserved[2];
+    uint32 allocator;
+    uint32 count;
+    Byte scratch[1008];
+};
+
+static int string_deallocate_bytes(uint32 allocator, uint32 bytes)
+{
+    const uint32 args[] = {allocator, bytes};
+    return !bytes || cfp_call("CFAllocatorDeallocate", args, NELEM(args), NULL);
+}
+
+static uint32 string_make_immutable(const ROMlib_carbon_reference* reference, uint32 allocator,
+                                    const struct immutable_string_input* input)
+{
+    const int unicode = input->unicode && !input->narrow;
+    const int prefix = input->no_copy ? input->prefix : !unicode && (input->prefix || input->count <= 255);
+    const int terminator = input->no_copy ? input->terminator : input->terminator || !unicode;
+    const uint64 payload = (uint64)input->count * (unicode ? 2u : 1u);
+    const uint64 extent = payload + prefix + terminator;
+    const int external_narrowing = input->narrow && extent >= 0x3f0;
+    const uint32 null_allocator = cfp_toc(reference, 0x316c);
+    const uint32 kind = external_narrowing ? 0x20 : !input->no_copy ? 0
+                         : input->deallocator == allocator ? 0x20
+                         : input->deallocator == null_allocator ? 0x40 : 0x60;
+    const unsigned owner_offset = prefix ? 12 : 16;
+    const unsigned header = kind ? owner_offset - 8 + (kind == 0x60 ? 4 : 0) : prefix ? 0 : 4;
+    const uint64 extra = header + (kind ? 0 : extent);
+    if (extra > INT32_MAX - 12 || extent > INT32_MAX)
+        return 0;
+
+    const uint32 create[] = {allocator, cfp_toc(reference, 0x990), (uint32)extra, 0};
+    uint32 string;
+    if (!cfp_call("_CFRuntimeCreateInstance", create, NELEM(create), &string) || !string)
+        return 0;
+    uint32 flags, storage = input->bytes, retained = 0;
+    if (!cfp_get(string + 4, &flags))
+        goto failed;
+    if (external_narrowing) {
+        const uint32 allocate[] = {allocator, (uint32)extent, 0};
+        storage = 0;
+        if (!cfp_call("CFAllocatorAllocate", allocate, NELEM(allocate), &storage) || !storage)
+            goto failed;
+    }
+    if (!input->no_copy) {
+        Byte* destination = extent ? ROMlib_carbon_guest_memory(kind ? storage : string + (prefix ? 8 : 12),
+                                                               (size_t)extent, 1)
+                                   : NULL;
+        if (extent && !destination)
+            goto failed;
+        if (prefix)
+            *destination++ = (Byte)input->count;
+        if (payload) {
+            const uint32 source_bytes = input->count * (input->unicode ? 2u : 1u);
+            const Byte* source = ROMlib_carbon_guest_memory(input->bytes + input->prefix, source_bytes, 0);
+            if (!source)
+                goto failed;
+            if (input->narrow) {
+                for (uint32 i = 0; i < input->count; ++i)
+                    destination[i] = source[i * 2 + 1];
+            }
+            else
+                memmove(destination, source, (size_t)payload);
+        }
+        if (terminator)
+            destination[payload] = 0;
+    }
+    if (kind && !cfp_write(string + 8, storage))
+        goto failed;
+    if (!prefix && !cfp_write(string + (kind ? 12 : 8), input->count))
+        goto failed;
+    if (kind == 0x60 &&
+        (!cfp_call("CFRetain", &input->deallocator, 1, &retained) || !retained ||
+         !cfp_write(string + owner_offset, retained)))
+        goto failed;
+    if (!cfp_write(string + 4, (flags & ~0x7fu) | kind | (unicode ? 0x10 : 0) |
+                              (terminator ? 8 : 0) | (prefix ? 4 : 0)))
+        goto failed;
+    return string;
+
+failed:
+    if (retained)
+        cfp_call("CFRelease", &retained, 1, NULL);
+    if (external_narrowing && storage != input->bytes)
+        string_deallocate_bytes(allocator, storage);
+    cfp_call("CFRelease", &string, 1, NULL);
+    return 0;
+}
+
+static int string_decode_utf16(uint32 bytes, uint32 length, int always_unicode,
+                               struct decoded_string* decoded, Byte* borrows_input)
+{
+    const Byte* input = length ? ROMlib_carbon_guest_memory(bytes, length, 0) : NULL;
+    if (length && !input)
+        return 0;
+    const int big_endian_bom = length >= 2 && input[0] == 0xfe && input[1] == 0xff;
+    const int little_endian_bom = length >= 2 && input[0] == 0xff && input[1] == 0xfe;
+    const unsigned bom = big_endian_bom || little_endian_bom ? 2 : 0;
+    const uint32 count = (length - bom) / 2;
+    const unsigned high = little_endian_bom ? 1 : 0, low = 1 - high;
+    int ascii = !always_unicode;
+    if (ascii) {
+        for (uint32 i = 0; i < count; ++i) {
+            const Byte* unit = input + bom + i * 2;
+            if (unit[high] || unit[low] > 127) {
+                ascii = 0;
+                break;
+            }
+        }
+    }
+    decoded->ascii = ascii;
+    decoded->count = CL(count);
+    *borrows_input = !ascii && !bom;
+    if (*borrows_input) {
+        decoded->bytes = CL(bytes);
+        return 1;
+    }
+
+    const uint32 size = count * (ascii ? 1u : 2u);
+    Byte* output = decoded->scratch;
+    if (size > sizeof(decoded->scratch)) {
+        uint32 allocator, storage;
+        if (!cfp_call("CFAllocatorGetDefault", NULL, 0, &allocator))
+            return 0;
+        const uint32 args[] = {allocator, size, 0};
+        if (!cfp_call("CFAllocatorAllocate", args, NELEM(args), &storage) || !storage)
+            return 0;
+        output = ROMlib_carbon_guest_memory(storage, size, 1);
+        if (!output) {
+            string_deallocate_bytes(allocator, storage);
+            return 0;
+        }
+        decoded->allocator = CL(allocator);
+        decoded->owns_buffer = 1;
+    }
+    decoded->bytes = CL(US_TO_SYN68K(output));
+    for (uint32 i = 0; i < count; ++i) {
+        const Byte* unit = input + bom + i * 2;
+        if (ascii)
+            output[i] = unit[low];
+        else {
+            output[i * 2] = unit[high];
+            output[i * 2 + 1] = unit[low];
+        }
+    }
+    return 1;
+}
+
+static int string_decode(const ROMlib_carbon_reference* reference, uint32 bytes, uint32 length, uint32 encoding,
+                         int always_unicode, struct decoded_string* decoded, Byte* borrows_input)
+{
+    if (encoding == 0x100)
+        return string_decode_utf16(bytes, length, always_unicode, decoded, borrows_input);
+    const uint32 args[] = {bytes, length, encoding, always_unicode, US_TO_SYN68K(decoded),
+                           US_TO_SYN68K(borrows_input)};
+    uint32 ok;
+    return cfp_private(reference, 0x407c4, args, NELEM(args), &ok) && (ok & 255);
+}
+
+uint32 ROMlib_cfstring_funnel(const ROMlib_carbon_reference* reference, uint32 allocator, uint32 bytes, uint32 length,
                             uint32 encoding, uint32 external, uint32 reduce_unicode, uint32 has_pascal,
                             uint32 terminated, uint32 no_copy, uint32 deallocator)
 {
-    uint32 arguments[] = {allocator,      bytes,      length,     encoding, external,
-                          reduce_unicode, has_pascal, terminated, no_copy,  deallocator},
-           result = 0;
-    if ((int32)length < 0)
+    if (length > INT32_MAX || length < (has_pascal != 0) || (length && (!bytes || bytes > UINT32_MAX - length)))
         return 0;
-    cfp_private(reference, 0x36eb8, arguments, NELEM(arguments), &result);
+    if (!allocator && !cfp_call("CFAllocatorGetDefault", NULL, 0, &allocator))
+        return 0;
+    if (deallocator == UINT32_MAX)
+        deallocator = allocator;
+    else if (!deallocator && !cfp_call("CFAllocatorGetDefault", NULL, 0, &deallocator))
+        return 0;
+    const uint32 null_allocator = cfp_toc(reference, 0x316c);
+    const uint32 empty = cfp_toc(reference, 0x998);
+    if (!length && empty && allocator == cfp_toc(reference, 0x3164)) {
+        uint32 retained;
+        return (!no_copy || deallocator == null_allocator || string_deallocate_bytes(deallocator, bytes)) &&
+                       cfp_call("CFRetain", &empty, 1, &retained)
+                   ? retained
+                   : 0;
+    }
+
+    const Byte* original = length ? ROMlib_carbon_guest_memory(bytes, length, 0) : NULL;
+    if (length && !original)
+        return 0;
+    struct immutable_string_input input = {bytes, length - (has_pascal != 0), deallocator, encoding == 0x100,
+                                           has_pascal != 0, terminated != 0, no_copy != 0, 0};
+    int direct = input.unicode && !external;
+    if (!input.unicode) {
+        uint32 internal = cfp_toc(reference, 0x3a70);
+        if (internal == UINT32_MAX && !cfp_private(reference, 0x357c4, NULL, 0, NULL))
+            return 0;
+        internal = cfp_toc(reference, 0x3a70);
+        direct = encoding == internal;
+        if (!direct && ROMlib_carbon_cf_encoding_accepts_ascii(encoding)) {
+            uint32 i = 0;
+            while (i < length && original[i] < 128)
+                ++i;
+            direct = i == length;
+        }
+    }
+    if (direct) {
+        if (input.unicode && input.prefix)
+            return 0;
+        if (input.unicode) {
+            input.count = length / 2;
+            if (reduce_unicode) {
+                uint32 i = 0;
+                while (i < input.count && !original[2 * i] && original[2 * i + 1] < 128)
+                    ++i;
+                if (i == input.count) {
+                    input.narrow = 1;
+                    input.no_copy = 0;
+                }
+            }
+        }
+        const uint32 result = string_make_immutable(reference, allocator, &input);
+        if (result && input.narrow && no_copy && deallocator != null_allocator &&
+            !string_deallocate_bytes(deallocator, bytes)) {
+            cfp_call("CFRelease", &result, 1, NULL);
+            return 0;
+        }
+        return result;
+    }
+
+    _Alignas(1024) struct decoded_string decoded = {0};
+    Byte borrows_input = 0;
+    if (!string_decode(reference, bytes + input.prefix, input.count, encoding, 0, &decoded, &borrows_input))
+        return 0;
+    input.unicode = !decoded.ascii;
+    if (borrows_input) {
+        if (input.unicode)
+            input.count /= 2;
+        return string_make_immutable(reference, allocator, &input);
+    }
+
+    input.bytes = CL(decoded.bytes);
+    input.count = CL(decoded.count);
+    input.prefix = input.terminator = 0;
+    const uint32 decoder_allocator = CL(decoded.allocator);
+    if (input.count > INT32_MAX / (input.unicode ? 2u : 1u) || (input.count && !input.bytes)) {
+        if (decoded.owns_buffer)
+            string_deallocate_bytes(decoder_allocator, input.bytes);
+        return 0;
+    }
+    if (input.no_copy && deallocator != null_allocator && !string_deallocate_bytes(deallocator, bytes)) {
+        if (decoded.owns_buffer)
+            string_deallocate_bytes(decoder_allocator, input.bytes);
+        return 0;
+    }
+    input.deallocator = allocator;
+    input.no_copy = decoded.owns_buffer && decoder_allocator == allocator && input.unicode;
+    const uint32 result = string_make_immutable(reference, allocator, &input);
+    if (decoded.owns_buffer && (!input.no_copy || !result) &&
+        !string_deallocate_bytes(decoder_allocator, input.bytes)) {
+        if (result)
+            cfp_call("CFRelease", &result, 1, NULL);
+        return 0;
+    }
     return result;
 }
 
@@ -97,7 +360,7 @@ uint32 ROMlib_cfstring_bytes(uint32 allocator, uint32 bytes, uint32 length, uint
     uint32 arguments[] = {allocator, bytes, length, encoding, external}, result = 0;
     ROMlib_carbon_reference reference;
     if (cfp_reference("CFStringCreateWithBytes", 0x37928, arguments, 5, &reference, &result))
-        result = string_funnel(&reference, allocator, bytes, length, encoding, external, 1, 0, 0, 0, UINT32_MAX);
+        result = ROMlib_cfstring_funnel(&reference, allocator, bytes, length, encoding, external, 1, 0, 0, 0, UINT32_MAX);
     return result;
 }
 
@@ -107,7 +370,7 @@ uint32 ROMlib_cfstring_cstring(uint32 allocator, uint32 bytes, uint32 encoding)
     ROMlib_carbon_reference reference;
     if (cfp_reference("CFStringCreateWithCString", 0x37748, arguments, 3, &reference, &result) &&
         string_c_length(bytes, &length))
-        result = string_funnel(&reference, allocator, bytes, length, encoding, 0, 0, 0, 1, 0, UINT32_MAX);
+        result = ROMlib_cfstring_funnel(&reference, allocator, bytes, length, encoding, 0, 0, 0, 1, 0, UINT32_MAX);
     return result;
 }
 
@@ -117,7 +380,7 @@ uint32 ROMlib_cfstring_cstring_no_copy(uint32 allocator, uint32 bytes, uint32 en
     ROMlib_carbon_reference reference;
     if (cfp_reference("CFStringCreateWithCStringNoCopy", 0x37814, arguments, 4, &reference, &result) &&
         string_c_length(bytes, &length))
-        result = string_funnel(&reference, allocator, bytes, length, encoding, 0, 0, 0, 1, 1, deallocator);
+        result = ROMlib_cfstring_funnel(&reference, allocator, bytes, length, encoding, 0, 0, 0, 1, 1, deallocator);
     return result;
 }
 
@@ -128,7 +391,7 @@ uint32 ROMlib_cfstring_pascal(uint32 allocator, uint32 bytes, uint32 encoding)
     if (cfp_reference("CFStringCreateWithPascalString", 0x376fc, arguments, 3, &reference, &result)) {
         const uint8* length = ROMlib_carbon_guest_memory(bytes, 1, 0);
         if (length) {
-            result = string_funnel(&reference, allocator, bytes, *length + 1, encoding, 0, 0, 1, 0, 0, UINT32_MAX);
+            result = ROMlib_cfstring_funnel(&reference, allocator, bytes, *length + 1, encoding, 0, 0, 1, 0, 0, UINT32_MAX);
             /* Carbon's control title API passes an explicit TextEncoding
                variant. The installed Unicode TOC may lack its CF mapping. */
             if (!result && (encoding == 0x10000 || encoding == 0x20000)) {
@@ -163,7 +426,7 @@ uint32 ROMlib_cfstring_pascal_no_copy(uint32 allocator, uint32 bytes, uint32 enc
     if (cfp_reference("CFStringCreateWithPascalStringNoCopy", 0x377c8, arguments, 4, &reference, &result)) {
         const uint8* length = ROMlib_carbon_guest_memory(bytes, 1, 0);
         if (length)
-            result = string_funnel(&reference, allocator, bytes, *length + 1, encoding, 0, 0, 1, 0, 1, deallocator);
+            result = ROMlib_cfstring_funnel(&reference, allocator, bytes, *length + 1, encoding, 0, 0, 1, 0, 1, deallocator);
     }
     return result;
 }
@@ -174,7 +437,7 @@ uint32 ROMlib_cfstring_characters(uint32 allocator, uint32 characters, uint32 le
     ROMlib_carbon_reference reference;
     if (cfp_reference("CFStringCreateWithCharacters", 0x3789c, arguments, 3, &reference, &result) &&
         length <= INT32_MAX / 2)
-        result = string_funnel(&reference, allocator, characters, length * 2, 0x100, 0, 1, 0, 0, 0, UINT32_MAX);
+        result = ROMlib_cfstring_funnel(&reference, allocator, characters, length * 2, 0x100, 0, 1, 0, 0, 0, UINT32_MAX);
     return result;
 }
 
@@ -184,8 +447,71 @@ uint32 ROMlib_cfstring_characters_no_copy(uint32 allocator, uint32 characters, u
     ROMlib_carbon_reference reference;
     if (cfp_reference("CFStringCreateWithCharactersNoCopy", 0x378e4, arguments, 4, &reference, &result) &&
         length <= INT32_MAX / 2)
-        result = string_funnel(&reference, allocator, characters, length * 2, 0x100, 0, 0, 0, 0, 1, deallocator);
+        result = ROMlib_cfstring_funnel(&reference, allocator, characters, length * 2, 0x100, 0, 0, 0, 0, 1, deallocator);
     return result;
+}
+
+int ROMlib_cfstring_try_create(const ROMlib_carbon_reference* reference, const uint32* args, unsigned count,
+                                uint32* result)
+{
+    const uint32 entry = reference->code_offset;
+    if (!result || !cfp_is_reference_14(reference, entry))
+        return 0;
+    switch (entry) {
+    case 0x36eb8: /* __CFStringCreateImmutableFunnel2 */
+        if (count != 10)
+            return 0;
+        *result = ROMlib_cfstring_funnel(reference, args[0], args[1], args[2], args[3], args[4],
+                                        args[5], args[6], args[7], args[8], args[9]);
+        break;
+    case 0x376fc: /* CFStringCreateWithPascalString */
+        if (count != 3)
+            return 0;
+        *result = ROMlib_cfstring_pascal(args[0], args[1], args[2]);
+        break;
+    case 0x37748: /* CFStringCreateWithCString */
+        if (count != 3)
+            return 0;
+        *result = ROMlib_cfstring_cstring(args[0], args[1], args[2]);
+        break;
+    case 0x3789c: /* CFStringCreateWithCharacters */
+        if (count != 3)
+            return 0;
+        *result = ROMlib_cfstring_characters(args[0], args[1], args[2]);
+        break;
+    case 0x37928: /* CFStringCreateWithBytes */
+        if (count != 5)
+            return 0;
+        *result = ROMlib_cfstring_bytes(args[0], args[1], args[2], args[3], args[4]);
+        break;
+    case 0x37964: /* _CFStringCreateWithBytesNoCopy */
+        if (count != 6)
+            return 0;
+        *result = ROMlib_cfstring_funnel(reference, args[0], args[1], args[2], args[3], args[4], 1, 0, 0, 1, args[5]);
+        break;
+    case 0x37d08: { /* CFStringCreateCopy */
+        if (count != 2 || !args[1])
+            return 0;
+        const void* source = ROMlib_carbon_try_guest_memory(args[1], 12, 0);
+        if (!source)
+            return 0;
+        *result = US_TO_SYN68K_CHECK0(ROMlib_carbon_cf_string_copy(args[0], source));
+        break;
+    }
+    case 0x38720: /* CFStringCreateMutable */
+        if (count != 2)
+            return 0;
+        *result = ROMlib_cfstring_create_mutable(args[0], args[1]);
+        break;
+    case 0x387ec: /* CFStringCreateMutableCopy */
+        if (count != 3)
+            return 0;
+        *result = ROMlib_cfstring_mutable_copy(args[0], args[1], args[2]);
+        break;
+    default:
+        return 0;
+    }
+    return 1;
 }
 
 static uint32 string_mutable(const ROMlib_carbon_reference* reference, uint32 allocator, uint32 capacity)
@@ -290,7 +616,7 @@ uint32 ROMlib_cfstring_from_external(uint32 allocator, uint32 data, uint32 encod
     ROMlib_carbon_reference reference;
     if (cfp_reference("CFStringCreateFromExternalRepresentation", 0x3c61c, arguments, 3, &reference, &result) &&
         cfp_call("CFDataGetLength", &data, 1, &length) && cfp_call("CFDataGetBytePtr", &data, 1, &bytes))
-        result = string_funnel(&reference, allocator, bytes, length, encoding, 1, 1, 0, 0, 0, UINT32_MAX);
+        result = ROMlib_cfstring_funnel(&reference, allocator, bytes, length, encoding, 1, 1, 0, 0, 0, UINT32_MAX);
     return result;
 }
 
@@ -319,7 +645,7 @@ uint32 ROMlib_cfstring_substring(uint32 allocator, uint32 source, uint32 locatio
     uint32 extract[] = {source, location, length, buffer};
     if (!cfp_call("CFStringGetCharacters", extract, 4, &ignored))
         return 0;
-    result = string_funnel(&reference, allocator, buffer, length * 2, 0x100, 0, 1, 0, 0, 0, UINT32_MAX);
+    result = ROMlib_cfstring_funnel(&reference, allocator, buffer, length * 2, 0x100, 0, 1, 0, 0, 0, UINT32_MAX);
     if (length > NELEM(local)) {
         uint32 release[] = {owner, buffer};
         cfp_call("CFAllocatorDeallocate", release, 2, &ignored);
@@ -591,7 +917,7 @@ static int string_append_encoded(const ROMlib_carbon_reference* reference, uint3
     if (!input_unicode && encoding != 0x600 && encoding != internal) {
         /* The existing immutable constructor shares the reference decoder
            for multibyte input and owns its temporary conversion buffer. */
-        const uint32 decoded = string_funnel(reference, 0, bytes, length, encoding, 0, !unicode, 0, 0, 0, UINT32_MAX);
+        const uint32 decoded = ROMlib_cfstring_funnel(reference, 0, bytes, length, encoding, 0, !unicode, 0, 0, 0, UINT32_MAX);
         if (!decoded)
             return 0;
         const int appended = string_replace_with_string(reference, object, location, 0, decoded);

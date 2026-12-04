@@ -1637,8 +1637,12 @@ Mutable CFString resizing, replacement, encoded append layout, and
 finalization use the native buffer workers. Replacements take a snapshot of
 the source before changing either string's storage. When a borrowed buffer
 needs to grow, the string owns the new allocation and its caller retains
-ownership of the old buffer. Multibyte conversion and immutable string
-construction still use the saved CoreFoundation decoder and constructor.
+ownership of the old buffer. Immutable construction also uses native
+allocation and layout, including the empty singleton, borrowed storage,
+and custom deallocators. Native UTF-16 decoding handles the external byte
+order mark. Other encodings still use the saved CoreFoundation decoder.
+The CoreFoundation companion exports the immutable funnel through the
+PowerPC bridge, including both ownership arguments from the caller's stack.
 
 The verified CoreFoundation 1.4 system allocator uses native storage workers
 for allocation, reallocation, deallocation and preferred size. CarbonLib

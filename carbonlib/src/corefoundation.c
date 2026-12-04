@@ -1119,8 +1119,6 @@ static int cf_string_read_units(const ROMlib_carbon_reference* reference, const 
     return ROMlib_carbon_cf_decode_bytes(reference, contents + !!(info & 4) + location, output, length);
 }
 
-static int cf_encoding_accepts_ascii(uint32 encoding);
-
 /* Built-in UTF-8 callback 0x4d248 ignores flags and measures when capacity is
    zero, even with an output pointer. It accepts lone low surrogates, stops at
    lone high surrogates, and rolls back only one unit if a pair will not fit. */
@@ -1307,7 +1305,7 @@ int ROMlib_carbon_cf_encode_stream(const uint32 arguments[9], uint32* result)
     }
     uint32 ascii_prefix = 0;
     const Byte* prefix_input = NULL;
-    if (!(info & 0x10) && cf_encoding_accepts_ascii(encoding)) {
+    if (!(info & 0x10) && ROMlib_carbon_cf_encoding_accepts_ascii(encoding)) {
         uint32 current = cf_word(reference.toc, 0x3a70);
         /* Cold initialization and unported mixed tails remain on the original path.
            Do not publish prefix output/counts before delegating the whole
@@ -1410,7 +1408,7 @@ int ROMlib_carbon_cf_encode_stream(const uint32 arguments[9], uint32* result)
 
 /* The ASCII-superset test at 0x39398 operates on the encoding's group byte,
    but compares complete encoding words for each group's exclusions. */
-static int cf_encoding_accepts_ascii(uint32 encoding)
+int ROMlib_carbon_cf_encoding_accepts_ascii(uint32 encoding)
 {
     switch (encoding & 0xff00) {
     case 0:
@@ -1444,7 +1442,7 @@ static int cf_encoding_matches(const void* toc, uint32 encoding)
         return 1;
     if (current == UINT32_MAX && !cf_call_reference("__CFStringComputeEightBitStringEncoding", NULL, 0, &result))
         return -1;
-    return cf_word(toc, 0x3a70) == 0x600 && cf_encoding_accepts_ascii(encoding);
+    return cf_word(toc, 0x3a70) == 0x600 && ROMlib_carbon_cf_encoding_accepts_ascii(encoding);
 }
 
 static const void* cf_string_byte_pointer(void* string, uint32 encoding, int pascal_format)
