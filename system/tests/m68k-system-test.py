@@ -125,6 +125,20 @@ def fpu_board():
         words.extend((0x0C80, 0, 3))
         fail_branches.append(len(words))
         words.extend((0x6600, 0))
+    # Save the integer destination exception frame before returning to the
+    # caller. Check the fields used by Motorola's OPERR handler.
+    struct.pack_into(">I", data, 52 * 4, 0x6200)
+    struct.pack_into(">HH", data, 0x6200, 0xF311, 0x4E73)  # FSAVE (A1); RTE
+    words.extend((0x41F9, 0, 0xA200, 0x43F9, 0, 0xA240))
+    for width, fmt in ((8, 6), (16, 4), (32, 0)):
+        integer = (-1 << (width - 1)) & 0xFFFFFFFF
+        words.extend((0xF23C, 0x4000, integer >> 16, integer & 0xFFFF))  # FMOVE.L #minimum,FP0
+        words.extend((0xF210, 0x6000 | fmt << 10))  # FMOVE.B/W/L FP0,(A0)
+        for field in (0x18, 0x4C):  # WBTEMP and FPTEMP
+            for offset, bits in ((0, 0xC0000000), (4, 0xFFFFFFFF), (8, integer)):
+                words.extend((0x0CB9, bits >> 16, bits & 0xFFFF, 0, 0xA240 + field + offset))
+                fail_branches.append(len(words))
+                words.extend((0x6600, 0))
     words.extend((0x4E72, 0x2700))
     failure = len(words)
     words.extend((0x4E72, 0x2700))
