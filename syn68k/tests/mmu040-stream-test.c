@@ -4585,7 +4585,8 @@ static void forced_trace_exclusions_and_delivery_faults(void)
     assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == 0x100e0 && EM_A7 == 0x200ec);
     unsigned before_reads = reads;
     assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
-    assert(run.reason == SYN68K_MAPPED_INTERRUPT && run.interrupt_level == 3 && reads == before_reads);
+    assert(run.reason == SYN68K_MAPPED_INTERRUPT && run.interrupt_level == 3 && !run.completed);
+    assert(reads == before_reads + 4 && cpu.prefetch_valid == SYN68K_MAPPED_PREFETCH_WORDS);
     cpu_state.interrupt_pending[3] = 0;
     ++cases;
     printf("%u forced-trace exclusions/delivery-fault/interrupt-priority cases passed\n", cases - first);
