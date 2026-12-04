@@ -277,6 +277,49 @@ static void odd_exception_stacks(unsigned mode)
                 }
 }
 
+static void odd_exception_stack_translation(unsigned mode)
+{
+    const unsigned boundary = 0xa000, stack = boundary - 3;
+    for (unsigned page8k = 0; page8k < 2; ++page8k)
+        for (unsigned protect = 0; protect < 2; ++protect)
+            for (unsigned bank = 0; bank < 3; ++bank) {
+                unsigned saved_sr = bank ? 0x2000 | (bank == 2 ? 0x1000 : 0) : 0;
+                Syn68kMappedCPU cpu = odd_stack_setup(mode, saved_sr, stack + 12);
+                mmu.itt[0] = mmu.dtt[0] = 0;
+                mmu.tc = page8k ? 0xc000 : 0x8000;
+                mmu.srp = 0x1000;
+                mmu.urp = 0x4000;
+                memory.tables = (Syn68kMMU040Bus){ram, read_table, update_table};
+                unsigned shift = page8k ? 13 : 12;
+                unsigned size = 1u << shift;
+                unsigned lower_pte = 0x3000 + 4 * (stack >> shift);
+                unsigned upper_pte = 0x3000 + 4 * (boundary >> shift);
+                unsigned first_byte = 0xc000 + size - 3;
+                put(0x1000, 4, 0x2002);
+                put(0x2000, 4, 0x3002);
+                put(lower_pte, 4, 0xc001);
+                put(upper_pte, 4, protect ? 0x10005 : 0);
+                memset(ram + first_byte, 0xa5, 3);
+                memset(ram + 0x10000, 0xa5, 9);
+                fail_at = ~0u;
+
+                Syn68kIntegerStep record = {.vector = 2, .format = 2, .exception_pc = 0x12345678};
+                Syn68kMappedDelivery delivery;
+                assert(syn68k_mapped_exception_enter(&cpu, &record, 0, &delivery));
+                assert(cpu.halted == SYN68K_HALT_DOUBLE_FAULT && cpu.pc == 0x8000 && EM_A7 == stack);
+                assert(delivery.reason == SYN68K_DELIVERY_DOUBLE_FAULT && delivery.stacking);
+                assert(delivery.access.translation.fault == (protect ? MMU040_WRITE_PROTECTED : MMU040_INVALID));
+                assert(delivery.access.fc == 5 && delivery.access.writing && !delivery.access.bus_error);
+                assert(delivery.access.request == boundary - 1 && delivery.access.logical == boundary &&
+                       delivery.access.size == 4 && delivery.access.completed == 1);
+                assert(get(first_byte, 2) == saved_sr && ram[first_byte + 2] == 0x12);
+                assert(get(lower_pte, 4) == 0xc019 && get(upper_pte, 4) == (protect ? 0x1000d : 0));
+                for (unsigned i = 0; i < 9; ++i)
+                    assert(ram[0x10000 + i] == 0xa5);
+                ++cases;
+            }
+}
+
 static void odd_access_restart(unsigned mode)
 {
     for (unsigned bank = 0; bank < 3; ++bank)
@@ -344,6 +387,7 @@ int main(int argc, char** argv)
         delivery_lockups(mode);
         double_faults(mode);
         odd_exception_stacks(mode);
+        odd_exception_stack_translation(mode);
         odd_access_restart(mode);
         normal_controls(mode);
     }
