@@ -730,8 +730,9 @@ PRIVATE OSErr ppc_register_system_members(ppc_context* ctx, FSSpecPtr spec)
         INTEGER resource_id;
         const char* name;
     } members[] = {
-        {1, "ScriptUtils"}, {1, "Resources"},  {52, "TextServices"},  {52, "MemoryMgr"},     {52, "IconUtils"},
-        {52, "ATSGlue"},    {64, "Languages"}, {64, "StringCompare"}, {64, "DateTimeUtils"}, {64, "TextUtils"},
+        {64, "Textension"},    {1, "ScriptUtils"},    {1, "Resources"},  {52, "TextServices"},
+        {52, "MemoryMgr"},     {52, "IconUtils"},     {52, "ATSGlue"},   {64, "Languages"},
+        {64, "StringCompare"}, {64, "DateTimeUtils"}, {64, "TextUtils"},
     };
 
     /* The Toolbox cohort uses cfrg 49 in an unmodified System file. */

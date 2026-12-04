@@ -273,4 +273,208 @@ static int carbon_text_services___SetUCHRDeadKeyState(ROMlib_carbon_ppc_frame* c
     return text_services_companion_dead_key_state(call, true);
 }
 
+static int carbon_text_services___GetDefaultInputMethodInfo(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = text_services_companion_reference("__GetDefaultInputMethodInfo", 0xb4b0, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    uint32 process, globals, handle, table;
+    uint16 count;
+    if (!text_services_companion_process(&process) || !text_services_companion_globals(process, &globals) ||
+        !cfp_get(globals + 0x74, &handle) || !handle || !cfp_get(handle, &table) || !table ||
+        !toolbox_utils_read_half(table + 2, &count))
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+
+    uint32 result[2] = {0, 0};
+    const uint32 script = (uint16)call->words[0];
+    for (unsigned index = 0; index < count; ++index) {
+        const uint32 slot = table + 4 + index * 12;
+        const Byte* record = ROMlib_carbon_try_guest_memory(slot, 12, 0);
+        if (!record)
+            return ROMlib_carbon_invoke_frame(reference.function, call);
+        if (record[0] && (((uint32)record[2] << 8) | record[3]) == script) {
+            // A populated record can still lack a default input method.
+            if (record[4] || record[5] || record[6] || record[7])
+                memcpy(result, record + 4, sizeof(result));
+            break;
+        }
+    }
+    void* component = ROMlib_carbon_guest_memory(call->words[1], sizeof(uint32), 1);
+    void* instance = ROMlib_carbon_guest_memory(call->words[2], sizeof(uint32), 1);
+    if (!component || !instance)
+        return 0;
+    memcpy(component, result, sizeof(uint32));
+    memcpy(instance, result + 1, sizeof(uint32));
+    call->words[0] = result[0] != 0;
+    return 1;
+}
+
+static int text_services_companion_enter_float_layer(const ROMlib_carbon_reference* reference, uint32* error,
+                                                     uint32* previous)
+{
+    _Alignas(8) uint32 layer = 0;
+    const uint32 address = US_TO_SYN68K(&layer);
+    if (!cfp_private(reference, 0x16968, &address, 1, error))
+        return 0;
+    if (*error)
+        return 1;
+    const uint32 layer_word = CL(layer);
+    return cfp_private(reference, 0x16998, &layer_word, 1, previous);
+}
+
+static int carbon_text_services___CloseServiceWindow(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = text_services_companion_reference("__CloseServiceWindow", 0xb7ac, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 window = call->words[0];
+    uint16 kind = 0;
+    if (window && !toolbox_utils_read_half(window + 0x6c, &kind))
+        return 0;
+    if (kind != 6 && kind != 7) {
+        call->words[0] = (int32)paramErr;
+        return 1;
+    }
+    uint32 error, previous;
+    if (!text_services_companion_enter_float_layer(&reference, &error, &previous))
+        return 0;
+    if (!error) {
+        const int closed = cfp_private(&reference, 0x169e0, &window, 1, NULL);
+        const int restored = cfp_private(&reference, 0x169c8, &previous, 1, NULL);
+        if (!closed || !restored)
+            return 0;
+    }
+    call->words[0] = error;
+    return 1;
+}
+
+static int carbon_text_services___GetFrontServiceWindow(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = text_services_companion_reference("__GetFrontServiceWindow", 0xb854, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 output = call->words[0];
+    if (!cfp_write(output, 0))
+        return 0;
+    uint32 error, previous;
+    if (!text_services_companion_enter_float_layer(&reference, &error, &previous))
+        return 0;
+    if (!error) {
+        uint32 window;
+        const int found = cfp_private(&reference, 0x169f8, NULL, 0, &window);
+        const int restored = cfp_private(&reference, 0x169c8, &previous, 1, NULL);
+        if (!found || !restored || !cfp_write(output, window))
+            return 0;
+    }
+    call->words[0] = error;
+    return 1;
+}
+
+static int carbon_text_services___FindServiceWindow(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = text_services_companion_reference("__FindServiceWindow", 0xb8c8, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 arguments[] = {call->words[0], call->words[1]};
+    uint32 window_list;
+    if (!cfp_get(0xa1c, &window_list) || !cfp_write(arguments[1], 0))
+        return 0;
+    uint32 part = 0;
+    if (window_list) {
+        uint32 error, previous;
+        if (!text_services_companion_enter_float_layer(&reference, &error, &previous))
+            return 0;
+        if (!error) {
+            uint32 flags;
+            const int saved = cfp_private(&reference, 0x167a0, &window_list, 1, &flags);
+            const int found = saved && cfp_private(&reference, 0x16a28, arguments, NELEM(arguments), &part);
+            int restored_flags = 0;
+            if (saved) {
+                const uint32 restore[] = {window_list, flags};
+                restored_flags = cfp_private(&reference, 0x167b8, restore, NELEM(restore), NULL);
+            }
+            const int restored_layer = cfp_private(&reference, 0x169c8, &previous, 1, NULL);
+            if (!found || !restored_flags || !restored_layer)
+                return 0;
+        }
+    }
+    call->words[0] = part;
+    return 1;
+}
+
+static int text_services_companion_new_service_window(ROMlib_carbon_ppc_frame* call, const char* name, uint32 code,
+                                                      uint32 constructor)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = text_services_companion_reference(name, code, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    uint32 output_address;
+    if (!call->stack || call->stack > UINT32_MAX - 0x38 || !cfp_get(call->stack + 0x38, &output_address))
+        return 0;
+    void* output = ROMlib_carbon_guest_memory(output_address, sizeof(uint32), 1);
+    if (!output)
+        return 0;
+
+    _Alignas(8) uint32 layer = 0;
+    const uint32 layer_address = US_TO_SYN68K(&layer);
+    uint32 error;
+    if (!cfp_private(&reference, 0x16968, &layer_address, 1, &error))
+        return 0;
+    uint32 window = 0;
+    if (!error) {
+        uint32 system_zone, previous_zone;
+        if (!cfp_private(&reference, 0x16980, NULL, 0, &system_zone) ||
+            !cfp_private(&reference, 0x82b8, &system_zone, 1, &previous_zone))
+            return 0;
+
+        const uint32 raw_layer = CL(layer);
+        uint32 previous_layer;
+        const int layer_swapped = cfp_private(&reference, 0x16998, &raw_layer, 1, &previous_layer);
+        int created = 0;
+        int restored_layer = 0;
+        if (layer_swapped) {
+            uint32 arguments[NELEM(call->words)];
+            memcpy(arguments, call->words, sizeof(arguments));
+            arguments[3] = (Byte)arguments[3];
+            arguments[4] = (int32)(int16)arguments[4];
+            arguments[6] = (Byte)arguments[6];
+            created = cfp_private(&reference, constructor, arguments, NELEM(arguments), &window);
+            if (created && window) {
+                const bool input_window = arguments[7] == 2;
+                const uint16 kind = CW(input_window ? 6 : 7);
+                void* kind_word = ROMlib_carbon_guest_memory(window + 0x6c, sizeof(kind), 1);
+                created = kind_word && cfp_write(window + 0x98, input_window ? 0 : arguments[7]);
+                if (created)
+                    memcpy(kind_word, &kind, sizeof(kind));
+            }
+            else if (created) {
+                created = cfp_private(&reference, 0x165d8, NULL, 0, &error);
+            }
+            restored_layer = cfp_private(&reference, 0x169c8, &previous_layer, 1, NULL);
+        }
+        const int restored_zone = cfp_private(&reference, 0x82b8, &previous_zone, 1, NULL);
+        if (!created || !restored_layer || !restored_zone)
+            return 0;
+    }
+    const uint32 raw_window = CL(window);
+    memcpy(output, &raw_window, sizeof(raw_window));
+    call->words[0] = error;
+    return 1;
+}
+
+static int carbon_text_services___NewServiceWindow(ROMlib_carbon_ppc_frame* call)
+{
+    return text_services_companion_new_service_window(call, "__NewServiceWindow", 0xb584, 0x169b0);
+}
+
+static int carbon_text_services___NewCServiceWindow(ROMlib_carbon_ppc_frame* call)
+{
+    return text_services_companion_new_service_window(call, "__NewCServiceWindow", 0xb698, 0x16a40);
+}
+
 #endif

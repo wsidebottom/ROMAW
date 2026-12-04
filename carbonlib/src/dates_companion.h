@@ -319,4 +319,133 @@ static int carbon_dates___IUDateString(ROMlib_carbon_ppc_frame* call)
     return dates_companion_format(&reference, call, true, false, true);
 }
 
+static int dates_companion_floor_divide(int value, int positive_divisor)
+{
+    return value / positive_divisor - (value % positive_divisor < 0);
+}
+
+static bool dates_companion_gregorian_leap(int year)
+{
+    return year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+}
+
+static int dates_companion_days_before_year(int year)
+{
+    const int previous = year - 1;
+    const int leaps = dates_companion_floor_divide(previous, 4) - dates_companion_floor_divide(previous, 100) +
+                      dates_companion_floor_divide(previous, 400);
+    return 365 * previous + leaps - (2000 * 365 + 485);
+}
+
+static int dates_companion_month_length(int year, int month)
+{
+    static const uint8 lengths[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    return lengths[month] + (month == 1 && dates_companion_gregorian_leap(year));
+}
+
+enum {
+    dates_companion_days_to_2001 = 35430,
+    dates_companion_seconds_in_day = 86400,
+};
+
+static int carbon_dates___LongDateToSeconds(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = dates_companion_reference("__LongDateToSeconds", 0xb84, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const LongDateRec* input = ROMlib_carbon_guest_memory(call->words[0], sizeof(*input), 0);
+    void* output = ROMlib_carbon_guest_memory(call->words[1], 2 * sizeof(uint32), 1);
+    if (!input || !output)
+        return 0;
+    const int era = (int16)CW(input->era);
+    int year = (int16)CW(input->year);
+    if (era < 0)
+        year = 1 - year;
+
+    const int day = (int16)CW(input->day);
+    const int day_of_year = (int16)CW(input->dayOfYear);
+    int month = (int16)CW(input->month);
+    if (month || day || !day_of_year)
+        --month;
+    const int year_offset = dates_companion_floor_divide(month, 12);
+    year += year_offset;
+    month -= year_offset * 12;
+
+    int days = dates_companion_days_before_year(year);
+    for (int index = 0; index < month; ++index)
+        days += dates_companion_month_length(year, index);
+    if (day)
+        days += day;
+    else if (day_of_year)
+        days += day_of_year;
+    else {
+        const int start = days - 1;
+        const int weekday = start - 7 * dates_companion_floor_divide(start, 7);
+        days += 7 * (int16)CW(input->weekOfYear) - weekday + (int16)CW(input->dayOfWeek) - 6;
+    }
+
+    const int time = (int16)CW(input->hour) * 3600 + (int16)CW(input->minute) * 60 + (int16)CW(input->second);
+    const uint64 seconds =
+        (uint64)((int64_t)(days + dates_companion_days_to_2001 - 1) * dates_companion_seconds_in_day + time);
+    const uint32 result[] = {CL((uint32)(seconds >> 32)), CL((uint32)seconds)};
+    memcpy(output, result, sizeof(result));
+    return 1;
+}
+
+static int carbon_dates___LongSecondsToDate(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = dates_companion_reference("__LongSecondsToDate", 0xe84, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const void* input = ROMlib_carbon_guest_memory(call->words[0], 2 * sizeof(uint32), 0);
+    void* output = ROMlib_carbon_guest_memory(call->words[1], offsetof(LongDateRec, res3), 1);
+    if (!input || !output)
+        return 0;
+    uint32 raw[2];
+    memcpy(raw, input, sizeof(raw));
+    const int32 high = (int32)CL(raw[0]);
+    const int64_t seconds = high >= 206 || high < -235 ? 0 : (int64_t)high * INT64_C(0x100000000) + CL(raw[1]);
+    int days = (int)(seconds / dates_companion_seconds_in_day);
+    int time = (int)(seconds % dates_companion_seconds_in_day);
+    if (time < 0) {
+        --days;
+        time += dates_companion_seconds_in_day;
+    }
+
+    const int weekday_base = days + 5;
+    const int weekday = weekday_base - 7 * dates_companion_floor_divide(weekday_base, 7) + 1;
+    const int since_2001 = days - dates_companion_days_to_2001;
+    const int cycle = dates_companion_floor_divide(since_2001, 146097);
+    int year = 2001 + 400 * cycle;
+    int day_of_year = since_2001 - 146097 * cycle;
+    while (day_of_year >= 365 + dates_companion_gregorian_leap(year)) {
+        day_of_year -= 365 + dates_companion_gregorian_leap(year);
+        ++year;
+    }
+
+    int month = 0;
+    int day = day_of_year;
+    for (int length = dates_companion_month_length(year, month); day >= length;
+         length = dates_companion_month_length(year, ++month))
+        day -= length;
+    const int week = day_of_year / 7 + 1 + (day_of_year % 7 >= weekday);
+    const uint16 fields[] = {CW(year > 0 ? 0 : UINT16_MAX),
+                             CW(year > 0 ? year : 1 - year),
+                             CW(month + 1),
+                             CW(day + 1),
+                             CW(time / 3600),
+                             CW(time / 60 % 60),
+                             CW(time % 60),
+                             CW(weekday),
+                             CW(day_of_year + 1),
+                             CW(week),
+                             CW(time >= 43200),
+                             0,
+                             0};
+    memcpy(output, fields, sizeof(fields));
+    return 1;
+}
+
 #endif

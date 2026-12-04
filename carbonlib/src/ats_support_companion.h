@@ -224,30 +224,6 @@ static int carbon_ats_support_ATSMagnitude(ROMlib_carbon_ppc_frame* call)
     return ROMlib_carbon_fixmath_wide(call, fixmath_root);
 }
 
-static int carbon_ats_support_M3x3Flags(ROMlib_carbon_ppc_frame* call)
-{
-    ROMlib_carbon_reference reference;
-    const int disposition = ats_support_companion_reference("M3x3Flags", 0x8fc, call, &reference);
-    if (disposition != 1)
-        return disposition == 2;
-    const Byte* matrix = ROMlib_carbon_guest_memory(call->words[0], 36, 0);
-    if (!matrix)
-        return 0;
-    const int32 homogeneous = (int32)font_read32(matrix + 32);
-    if (font_read32(matrix + 8) || font_read32(matrix + 20) || homogeneous != 0x40000000) {
-        call->words[0] = font_read32(matrix + 8) || font_read32(matrix + 20) || homogeneous > 0 ? 6 : 7;
-        return 1;
-    }
-    const bool translated = font_read32(matrix + 24) || font_read32(matrix + 28);
-    if (font_read32(matrix + 4) || font_read32(matrix + 12))
-        call->words[0] = 4 + translated;
-    else if (font_read32(matrix) != 0x10000 || font_read32(matrix + 16) != 0x10000)
-        call->words[0] = 2 + translated;
-    else
-        call->words[0] = translated;
-    return 1;
-}
-
 static int carbon_ats_support_M3x3Copy(ROMlib_carbon_ppc_frame* call)
 {
     ROMlib_carbon_reference reference;
@@ -464,6 +440,342 @@ static int carbon_ats_support_ATSCleanupClient(ROMlib_carbon_ppc_frame* call)
             return 0;
     }
     return 0;
+}
+
+typedef struct {
+    int32 values[9];
+} ats_support_matrix;
+
+static bool ats_support_matrix_read(uint32 address, ats_support_matrix* matrix)
+{
+    const Byte* bytes = ROMlib_carbon_guest_memory(address, sizeof(*matrix), 0);
+    if (!bytes)
+        return false;
+    for (size_t index = 0; index < NELEM(matrix->values); ++index)
+        matrix->values[index] = (int32)font_read32(bytes + index * sizeof(uint32));
+    return true;
+}
+
+static bool ats_support_matrix_write(uint32 address, const ats_support_matrix* matrix)
+{
+    uint32 output[NELEM(matrix->values)];
+    void* bytes = ROMlib_carbon_guest_memory(address, sizeof(output), 1);
+    if (!bytes)
+        return false;
+    for (size_t index = 0; index < NELEM(output); ++index)
+        output[index] = CL((uint32)matrix->values[index]);
+    memcpy(bytes, output, sizeof(output));
+    return true;
+}
+
+static int ats_support_matrix_kind(const ats_support_matrix* matrix)
+{
+    const int32* m = matrix->values;
+    if (m[2] || m[5] || m[8] != 0x40000000)
+        return m[2] || m[5] || m[8] > 0 ? 6 : 7;
+    const int translation = m[6] || m[7];
+    if (m[1] || m[3])
+        return 4 + translation;
+    return (m[0] != 0x10000 || m[4] != 0x10000 ? 2 : 0) + translation;
+}
+
+static int carbon_ats_support_M3x3Flags(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_support_companion_reference("M3x3Flags", 0x8fc, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    ats_support_matrix matrix;
+    if (!ats_support_matrix_read(call->words[0], &matrix))
+        return 0;
+    call->words[0] = ats_support_matrix_kind(&matrix);
+    return 1;
+}
+
+static bool ats_support_fixed_store(int64_t value, int32* result)
+{
+    if (value < INT32_MIN || value > INT32_MAX)
+        return false;
+    *result = (int32)value;
+    return true;
+}
+
+static int64_t ats_support_round_fixed(int64_t value)
+{
+    // WideShift rounds at bit 15, including negative half-way results.
+    const int64_t quotient = value / 0x10000;
+    const int64_t remainder = value % 0x10000;
+    return quotient + (remainder >= 0x8000) - (remainder < -0x8000);
+}
+
+static int64_t ats_support_fixed_product(int32 left, int32 right)
+{
+    return ats_support_round_fixed((int64_t)left * right);
+}
+
+static int64_t ats_support_wide_quotient(int64_t dividend, int32 divisor)
+{
+    const int64_t quotient = dividend / divisor;
+    const int64_t remainder = dividend % divisor;
+    const int64_t magnitude = remainder < 0 ? -remainder : remainder;
+    const int64_t denominator = divisor < 0 ? -(int64_t)divisor : divisor;
+    if (magnitude * 2 < denominator)
+        return quotient;
+    return quotient + ((dividend < 0) == (divisor < 0) ? 1 : -1);
+}
+
+static bool ats_support_matrix_inverse(ats_support_matrix* matrix, int kind)
+{
+    int32* m = matrix->values;
+    if (kind <= 1) {
+        if (kind) {
+            m[6] = (int32)(0U - (uint32)m[6]);
+            m[7] = (int32)(0U - (uint32)m[7]);
+        }
+        return true;
+    }
+    if (!m[0] || !m[4])
+        return false;
+    const int64_t x_inverse = ats_support_wide_quotient(INT64_C(0x100000000), m[0]);
+    const int64_t y_inverse = ats_support_wide_quotient(INT64_C(0x100000000), m[4]);
+    const int64_t x_offset = (kind & 1) ? -ats_support_wide_quotient((int64_t)m[6] * 0x10000, m[0]) : m[6];
+    const int64_t y_offset = (kind & 1) ? -ats_support_wide_quotient((int64_t)m[7] * 0x10000, m[4]) : m[7];
+    if (x_inverse == INT32_MIN || y_inverse == INT32_MIN || x_offset == -(int64_t)INT32_MIN ||
+        y_offset == -(int64_t)INT32_MIN)
+        return false;
+    return ats_support_fixed_store(x_inverse, m) && ats_support_fixed_store(y_inverse, m + 4) &&
+           ats_support_fixed_store(x_offset, m + 6) && ats_support_fixed_store(y_offset, m + 7);
+}
+
+static int carbon_ats_support_M3x3Inverse(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_support_companion_reference("M3x3Inverse", 0x119c, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const int kind = (int16)call->words[1];
+    if (kind < 0 || kind > 3)
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+    if (!kind) {
+        if (!ats_support_copy_matrix(call->words[0], call->words[2]))
+            return 0;
+    }
+    else {
+        ats_support_matrix matrix;
+        if (!ats_support_matrix_read(call->words[0], &matrix))
+            return 0;
+        if (ats_support_matrix_kind(&matrix) != kind || !ats_support_matrix_inverse(&matrix, kind))
+            return ROMlib_carbon_invoke_frame(reference.function, call);
+        if (!ats_support_matrix_write(call->words[2], &matrix))
+            return 0;
+    }
+    call->words[0] = 0;
+    return 1;
+}
+
+static int carbon_ats_support_InvertMapping3x3(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_support_companion_reference("InvertMapping3x3", 0x28e4, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    ats_support_matrix matrix;
+    if (!ats_support_matrix_read(call->words[1], &matrix))
+        return 0;
+    const int kind = ats_support_matrix_kind(&matrix);
+    if (kind > 3 || !ats_support_matrix_inverse(&matrix, kind))
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+    return ats_support_matrix_write(call->words[0], &matrix);
+}
+
+static int ats_support_map_points(ROMlib_carbon_ppc_frame* call, const ROMlib_carbon_reference* reference,
+                                  uint32 point_address, uint32 count, int kind)
+{
+    if (kind < 0 || kind > 5 || count > UINT32_MAX / 8)
+        return ROMlib_carbon_invoke_frame(reference->function, call);
+    if (!count || !kind) {
+        call->words[0] = 0;
+        return 1;
+    }
+    ats_support_matrix matrix;
+    if (!ats_support_matrix_read(call->words[0], &matrix))
+        return 0;
+    if (ats_support_matrix_kind(&matrix) != kind)
+        return ROMlib_carbon_invoke_frame(reference->function, call);
+    const size_t length = (size_t)count * 8;
+    Byte* points = ROMlib_carbon_guest_memory(point_address, length, 1);
+    if (!points)
+        return 0;
+    const int32* m = matrix.values;
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        for (size_t offset = 0; offset < length; offset += 8) {
+            const int32 x = (int32)font_read32(points + offset);
+            const int32 y = (int32)font_read32(points + offset + 4);
+            const int64_t xx = (int64_t)x * m[0];
+            const int64_t yx = (int64_t)y * m[3];
+            const int64_t xy = (int64_t)x * m[1];
+            const int64_t yy = (int64_t)y * m[4];
+            int64_t sum_x, sum_y;
+            if (__builtin_add_overflow(xx, yx, &sum_x) || __builtin_add_overflow(xy, yy, &sum_y))
+                return ROMlib_carbon_invoke_frame(reference->function, call);
+            const int64_t scaled_x = ats_support_round_fixed(sum_x);
+            const int64_t scaled_y = ats_support_round_fixed(sum_y);
+            int32 mapped_x, mapped_y;
+            if (!ats_support_fixed_store(scaled_x + m[6], &mapped_x) ||
+                !ats_support_fixed_store(scaled_y + m[7], &mapped_y))
+                return ROMlib_carbon_invoke_frame(reference->function, call);
+            if (pass) {
+                const uint32 result[] = {CL((uint32)mapped_x), CL((uint32)mapped_y)};
+                memcpy(points + offset, result, sizeof(result));
+            }
+        }
+    }
+    call->words[0] = 0;
+    return 1;
+}
+
+static int carbon_ats_support_M3x3Mul(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_support_companion_reference("M3x3Mul", 0x19a0, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return ats_support_map_points(call, &reference, call->words[2], call->words[3], (int16)call->words[1]);
+}
+
+static int carbon_ats_support_MapPoints3x3(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_support_companion_reference("MapPoints3x3", 0x2970, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    ats_support_matrix matrix;
+    if (!ats_support_matrix_read(call->words[0], &matrix))
+        return 0;
+    return ats_support_map_points(call, &reference, call->words[2], call->words[1], ats_support_matrix_kind(&matrix));
+}
+
+static int ats_support_concat_matrices(ROMlib_carbon_ppc_frame* call, const ROMlib_carbon_reference* reference,
+                                       uint32 left_address, int left_kind, uint32 right_address, int right_kind,
+                                       bool mapping)
+{
+    ats_support_matrix left, right;
+    if (!ats_support_matrix_read(left_address, &left) || !ats_support_matrix_read(right_address, &right))
+        return 0;
+    if (left_kind == -1)
+        left_kind = ats_support_matrix_kind(&left);
+    if (right_kind == -1)
+        right_kind = ats_support_matrix_kind(&right);
+    if (left_kind < 0 || left_kind > 5 || right_kind < 0 || right_kind > 5)
+        return ROMlib_carbon_invoke_frame(reference->function, call);
+    if (left_kind == 1 && right_kind != 0) {
+        if (!ats_support_fixed_store((int64_t)right.values[6] + left.values[6], right.values + 6) ||
+            !ats_support_fixed_store((int64_t)right.values[7] + left.values[7], right.values + 7))
+            return ROMlib_carbon_invoke_frame(reference->function, call);
+    }
+    else if (left_kind != 0 && right_kind != 0) {
+        const bool overlap = left_address >= right_address ? left_address - right_address < sizeof(left)
+                                                           : right_address - left_address < sizeof(left);
+        if (overlap || left_kind != ats_support_matrix_kind(&left) || right_kind != ats_support_matrix_kind(&right))
+            return ROMlib_carbon_invoke_frame(reference->function, call);
+        const ats_support_matrix original = right;
+        for (size_t row = 0; row < 9; row += 3) {
+            for (size_t axis = 0; axis < 2; ++axis) {
+                int32 diagonal, mixed;
+                if (!ats_support_fixed_store(
+                        ats_support_fixed_product(original.values[row + axis], left.values[axis * 4]), &diagonal) ||
+                    !ats_support_fixed_store(
+                        (int64_t)diagonal +
+                            ats_support_fixed_product(original.values[row + (1 - axis)], left.values[axis ? 1 : 3]),
+                        &mixed) ||
+                    !ats_support_fixed_store((int64_t)mixed + (row == 6 ? left.values[row + axis] : 0),
+                                             right.values + row + axis))
+                    return ROMlib_carbon_invoke_frame(reference->function, call);
+            }
+        }
+    }
+    if (left_kind && !ats_support_matrix_write(right_address, right_kind ? &right : &left))
+        return 0;
+    call->words[0] = mapping ? right_address : 0;
+    return 1;
+}
+
+static int carbon_ats_support_M3x3Concat(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_support_companion_reference("M3x3Concat", 0x1d40, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return ats_support_concat_matrices(call, &reference, call->words[0], (int16)call->words[1], call->words[2],
+                                       (int16)call->words[3], false);
+}
+
+static int carbon_ats_support_MapMapping3x3(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_support_companion_reference("MapMapping3x3", 0x2854, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    return ats_support_concat_matrices(call, &reference, call->words[1], -1, call->words[0], -1, true);
+}
+
+static int carbon_ats_support_ScaleMapping3x3(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_support_companion_reference("ScaleMapping3x3", 0x277c, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    ats_support_matrix matrix;
+    if (!ats_support_matrix_read(call->words[0], &matrix))
+        return 0;
+    if (ats_support_matrix_kind(&matrix) > 5)
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+
+    const int32 scale[] = {(int32)call->words[1], (int32)call->words[2]};
+    const int32 origin[] = {(int32)call->words[3], (int32)call->words[4]};
+    for (size_t axis = 0; axis < 2; ++axis) {
+        int32* m = matrix.values + axis;
+        int32 relative, scaled;
+        if (origin[axis] == INT32_MIN || !ats_support_fixed_store((int64_t)m[6] - origin[axis], &relative) ||
+            !ats_support_fixed_store(ats_support_fixed_product(relative, scale[axis]), &scaled) ||
+            !ats_support_fixed_store((int64_t)scaled + origin[axis], m + 6) ||
+            !ats_support_fixed_store(ats_support_fixed_product(m[0], scale[axis]), m) ||
+            !ats_support_fixed_store(ats_support_fixed_product(m[3], scale[axis]), m + 3))
+            return ROMlib_carbon_invoke_frame(reference.function, call);
+    }
+    return ats_support_matrix_write(call->words[0], &matrix);
+}
+
+static int carbon_ats_support_M3x3Normalize(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = ats_support_companion_reference("M3x3Normalize", 0x9b8, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    ats_support_matrix matrix;
+    if (!ats_support_matrix_read(call->words[0], &matrix))
+        return 0;
+    const int kind = ats_support_matrix_kind(&matrix);
+    if (kind != 6) {
+        call->words[0] = kind == 7;
+        return 1;
+    }
+    const int32 homogeneous = matrix.values[8];
+    if (matrix.values[2] || matrix.values[5] || homogeneous <= 0 || (homogeneous & (homogeneous - 1)))
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+    // With a dominant power-of-two denominator the reference left-shifts the matrix.
+    const int32 factor = 0x40000000 / homogeneous;
+    for (size_t index = 0; index < 8; ++index) {
+        const int32 value = matrix.values[index];
+        if (value <= -homogeneous || value >= homogeneous)
+            return ROMlib_carbon_invoke_frame(reference.function, call);
+        matrix.values[index] = value * factor;
+    }
+    matrix.values[8] = 0x40000000;
+    if (!ats_support_matrix_write(call->words[0], &matrix))
+        return 0;
+    call->words[0] = 0;
+    return 1;
 }
 
 #endif

@@ -528,4 +528,94 @@ static int carbon_memory___HSetStateQ(ROMlib_carbon_ppc_frame* call)
     return memory_companion_complete();
 }
 
+typedef struct {
+    uint32 bytes;
+    bool process_manager;
+} memory_companion_system_reserve;
+
+static int memory_companion_get_system_reserve(memory_companion_system_reserve* policy)
+{
+    uint32 expand, size;
+    uint16 process_manager;
+    if (!MR(SysZone) || !cfp_get(0x2b6, &expand) || !expand || !cfp_get(expand + 2, &size) || size < 0x1b2 ||
+        !toolbox_utils_read_half(expand + 0x128, &process_manager) || !cfp_get(expand + 0x1ae, &policy->bytes))
+        return 0;
+    policy->process_manager = process_manager != 0;
+    return 1;
+}
+
+static bool memory_companion_has_system_reserve(const memory_companion_system_reserve* policy)
+{
+    if (policy->process_manager)
+        return ROMlib_system_high_free_bytes() >= policy->bytes;
+
+    Size total, contiguous;
+    _PurgeSpace_flags(&total, &contiguous, TRUE);
+    return contiguous >= (int32)policy->bytes;
+}
+
+static int carbon_memory___EnoughSystemHeapSlop(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = memory_companion_reference("__EnoughSystemHeapSlop", 0xa98, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    memory_companion_system_reserve policy;
+    if (!memory_companion_get_system_reserve(&policy))
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+    call->words[0] = memory_companion_has_system_reserve(&policy);
+    return 1;
+}
+
+static int carbon_memory___NewHandleSystemSafe(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = memory_companion_reference("__NewHandleSystemSafe", 0xa50, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    memory_companion_system_reserve policy;
+    if (!memory_companion_get_system_reserve(&policy))
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+    Handle handle = _NewHandle_flags((Size)call->words[1], TRUE, FALSE);
+    if (handle && !memory_companion_has_system_reserve(&policy)) {
+        DisposHandle(handle);
+        MemErr = CWC(memFullErr);
+        handle = NULL;
+    }
+    call->words[0] = US_TO_SYN68K_CHECK0(handle);
+    return memory_companion_complete();
+}
+
+static int carbon_memory___NewPtrSystemSafe(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = memory_companion_reference("__NewPtrSystemSafe", 0xabc, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    memory_companion_system_reserve policy;
+    if (!memory_companion_get_system_reserve(&policy))
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+    Ptr pointer = _NewPtr_flags((Size)call->words[1], TRUE, FALSE);
+    if (pointer && !memory_companion_has_system_reserve(&policy)) {
+        DisposPtr(pointer);
+        MemErr = CWC(memFullErr);
+        pointer = NULL;
+    }
+    call->words[0] = US_TO_SYN68K_CHECK0(pointer);
+    return memory_companion_complete();
+}
+
+static int carbon_memory___GetSystemHiFreeBytes(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = memory_companion_reference("__GetSystemHiFreeBytes", 0xd50, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    if (!MR(SysZone))
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+    call->words[0] = ROMlib_system_high_free_bytes();
+    MemErr = CWC(noErr);
+    return memory_companion_complete();
+}
+
 #endif

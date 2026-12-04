@@ -688,21 +688,23 @@ static int carbon_script___FindCharInSet(ROMlib_carbon_ppc_frame* call)
     return 1;
 }
 
+struct script_companion_field {
+    Byte offset;
+    Byte size;
+};
+
+static const struct script_companion_field script_companion_manager_fields[] = {
+    {0, 2},    {2, 2},    {4, 1},    {5, 1},    {6, 1},    {7, 1},    {8, 1},
+    {9, 1},    {0x16, 4}, {0x26, 2}, {0x28, 2}, {0x2a, 2}, {0x34, 2}, {0x3c, 2},
+    {0x36, 4}, {0xa, 4},  {0xe, 4},  {0x3a, 2}, {0x5a, 1}, {0, 0},    {0x5c, 2},
+};
+
 static int carbon_script___GetScriptManagerVariable(ROMlib_carbon_ppc_frame* call)
 {
     ROMlib_carbon_reference reference;
     const int disposition = script_companion_reference("__GetScriptManagerVariable", 0x2548, call, &reference);
     if (disposition != 1)
         return disposition == 2;
-
-    static const struct {
-        Byte offset;
-        Byte size;
-    } fields[] = {
-        {0, 2},    {2, 2},    {4, 1},    {5, 1},    {6, 1},    {7, 1},    {8, 1},
-        {9, 1},    {0x16, 4}, {0x26, 2}, {0x28, 2}, {0x2a, 2}, {0x34, 2}, {0x3c, 2},
-        {0x36, 4}, {0xa, 4},  {0xe, 4},  {0x3a, 2}, {0x5a, 1}, {0, 0},    {0x5c, 2},
-    };
 
     const uint16 selector = call->words[0];
     call->words[0] = 0;
@@ -717,10 +719,10 @@ static int carbon_script___GetScriptManagerVariable(ROMlib_carbon_ppc_frame* cal
     uint32 globals;
     if (!cfp_get(0xba0, &globals) || !globals)
         return 0;
-    const uint32 index = selector / 2, address = globals + fields[index].offset;
-    if (fields[index].size == 4)
+    const uint32 index = selector / 2, address = globals + script_companion_manager_fields[index].offset;
+    if (script_companion_manager_fields[index].size == 4)
         return cfp_get(address, &call->words[0]);
-    if (fields[index].size == 2) {
+    if (script_companion_manager_fields[index].size == 2) {
         uint16 value;
         if (!toolbox_utils_read_half(address, &value))
             return 0;
@@ -731,6 +733,569 @@ static int carbon_script___GetScriptManagerVariable(ROMlib_carbon_ppc_frame* cal
         if (!toolbox_utils_read_byte(address, &value))
             return 0;
         call->words[0] = value;
+    }
+    return 1;
+}
+
+static bool script_companion_write_field(uint32 base, struct script_companion_field field, uint32 value)
+{
+    if (field.size == 4)
+        return cfp_write(base + field.offset, value);
+    if (field.size == 2)
+        return toolbox_utils_write_half(base + field.offset, (uint16)value);
+    Byte* output = ROMlib_carbon_guest_memory(base + field.offset, 1, 1);
+    if (!output)
+        return false;
+    *output = (Byte)value;
+    return true;
+}
+
+static int carbon_script___SetScriptManagerVariable(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = script_companion_reference("__SetScriptManagerVariable", 0x2770, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    uint32 globals;
+    if (!cfp_get(0xba0, &globals) || !globals)
+        return 0;
+    const uint16 selector = call->words[0];
+    const uint32 value = call->words[1];
+    if ((selector & 1) || selector > 0x2a) {
+        call->words[0] = (uint32)-1;
+        return 1;
+    }
+
+    uint32 process = 0;
+    if (selector == 0x26 && (!cfp_get(0x2b6, &process) || !process))
+        return 0;
+    uint16 generation;
+    if (!toolbox_utils_read_half(globals + 2, &generation) || !toolbox_utils_write_half(globals + 2, generation + 1))
+        return 0;
+    if (selector == 0x2a) {
+        call->words[0] = (uint32)-1;
+        return 1;
+    }
+    if (selector == 0x26) {
+        if (!cfp_write(process + 0xe, value))
+            return 0;
+    }
+    else if (!script_companion_write_field(globals, script_companion_manager_fields[selector / 2], value))
+        return 0;
+    call->words[0] = 0;
+    return 1;
+}
+
+static int script_companion_variable(ROMlib_carbon_ppc_frame* call, bool write)
+{
+    const char* name = write ? "__SetScriptVariable" : "__GetScriptVariable";
+    ROMlib_carbon_reference reference;
+    const int disposition = script_companion_reference(name, write ? 0x3568 : 0x3104, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+
+    _Alignas(8) uint16 script = CW((uint16)call->words[0]);
+    _Alignas(8) uint32 record = 0, globals = 0;
+    const uint32 lookup[] = {US_TO_SYN68K(&script), US_TO_SYN68K(&record), US_TO_SYN68K(&globals)};
+    uint32 found;
+    if (!cfp_private(&reference, 0x293c, lookup, NELEM(lookup), &found))
+        return 0;
+    if (!found) {
+        call->words[0] = write ? (uint32)-2 : 0;
+        return 1;
+    }
+
+    const int selector = (int16)call->words[1];
+    if (selector < 0 || (selector >= 0x2e && selector <= 0x4c)) {
+        _Alignas(8) uint32 callback = 0, context = 0;
+        const uint32 locate[] = {(int32)(int16)CW(script), write ? 0x8208000e : 0x8404000c, US_TO_SYN68K(&callback),
+                                 US_TO_SYN68K(&context)};
+        if (!cfp_private(&reference, 0x1678, locate, NELEM(locate), NULL))
+            return 0;
+        call->words[0] = 0;
+        if (CL(callback)) {
+            uint32 arguments[] = {CL(callback),    write ? 0x3ea0 : 0xeb0, locate[0],
+                                  (int32)selector, call->words[2],         CL(context)};
+            if (!write)
+                arguments[4] = CL(context);
+            uint32 result;
+            if (!cfp_private(&reference, 0x106e8, arguments, write ? 6 : 5, &result))
+                return 0;
+            call->words[0] = write ? (int32)(int16)result : result;
+        }
+        return 1;
+    }
+
+    static const struct script_companion_field fields[] = {
+        [0x00 / 2] = {0, 2},    [0x02 / 2] = {2, 2},    [0x04 / 2] = {4, 1},    [0x06 / 2] = {5, 1},
+        [0x08 / 2] = {6, 1},    [0x0a / 2] = {7, 1},    [0x0c / 2] = {8, 2},    [0x0e / 2] = {0xa, 2},
+        [0x10 / 2] = {0xc, 2},  [0x12 / 2] = {0xe, 2},  [0x14 / 2] = {0x10, 2}, [0x16 / 2] = {0x12, 2},
+        [0x18 / 2] = {0x14, 2}, [0x1a / 2] = {0x16, 2}, [0x1c / 2] = {0x18, 2}, [0x1e / 2] = {0x1a, 2},
+        [0x20 / 2] = {0x1c, 2}, [0x22 / 2] = {0x1e, 2}, [0x24 / 2] = {0x20, 4}, [0x26 / 2] = {0x24, 4},
+        [0x28 / 2] = {0x28, 4}, [0x2a / 2] = {0x2c, 4}, [0x2c / 2] = {0x30, 4}, [0x4e / 2] = {0x48, 4},
+        [0x50 / 2] = {0x4c, 4}, [0x52 / 2] = {0x50, 4}, [0x54 / 2] = {0x54, 4}, [0x56 / 2] = {0x58, 4},
+        [0x58 / 2] = {0x5c, 4}, [0x5a / 2] = {0x62, 1}, [0x5c / 2] = {0x63, 1},
+    };
+    const uint32 base = CL(record);
+    if (!write && selector == 0x64) {
+        const uint32 arguments[] = {CL(globals), base};
+        return cfp_private(&reference, 0x2a30, arguments, NELEM(arguments), &call->words[0]);
+    }
+    if (selector & 1 || (size_t)selector / 2 >= NELEM(fields) || !fields[selector / 2].size) {
+        call->words[0] = write ? (uint32)-1 : 0;
+        return 1;
+    }
+    const struct script_companion_field field = fields[selector / 2];
+    if (write) {
+        if (!script_companion_write_field(base, field, call->words[2]))
+            return 0;
+        call->words[0] = 0;
+        return 1;
+    }
+    if (field.size == 4)
+        return cfp_get(base + field.offset, &call->words[0]);
+    if (field.size == 2) {
+        uint16 value;
+        if (!toolbox_utils_read_half(base + field.offset, &value))
+            return 0;
+        call->words[0] = value;
+    }
+    else {
+        Byte value;
+        if (!toolbox_utils_read_byte(base + field.offset, &value))
+            return 0;
+        call->words[0] = value;
+    }
+    return 1;
+}
+
+static int carbon_script___GetScriptVariable(ROMlib_carbon_ppc_frame* call)
+{
+    return script_companion_variable(call, false);
+}
+
+static int carbon_script___SetScriptVariable(ROMlib_carbon_ppc_frame* call)
+{
+    return script_companion_variable(call, true);
+}
+
+static int script_companion_match_key(const ROMlib_carbon_reference* reference, const uint16* key_codes, size_t count,
+                                      Byte character, uint32* match)
+{
+    const uint32 selector = 0x26;
+    *match = 0;
+    for (size_t index = 0; index < count && !*match; ++index) {
+        uint32 layout;
+        if (!cfp_private(reference, 0x10790, &selector, 1, &layout))
+            return 0;
+        _Alignas(8) uint32 dead_key = 0;
+        const uint32 arguments[] = {layout, key_codes[index], US_TO_SYN68K(&dead_key)};
+        uint32 translated;
+        if (!cfp_private(reference, 0x107c0, arguments, NELEM(arguments), &translated))
+            return 0;
+        *match = (Byte)translated == character;
+    }
+    return 1;
+}
+
+static int carbon_script___TestLetter(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = script_companion_reference("__TestLetter", 0x47c4, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    _Alignas(8) Byte keys[16] = {0};
+    const uint32 map_address = US_TO_SYN68K(keys);
+    if (!cfp_private(&reference, 0x10d48, &map_address, 1, NULL))
+        return 0;
+    keys[6] &= 0x7f;
+    keys[7] &= 0x80;
+    for (unsigned index = 0; index < 8; ++index) {
+        unsigned bits = keys[index];
+        if (bits) {
+            unsigned key = index * 8;
+            while ((bits >>= 1) != 0)
+                ++key;
+            const uint16 codes[] = {(uint16)key, (uint16)(key | 0x100)};
+            return script_companion_match_key(&reference, codes, NELEM(codes), (Byte)call->words[0], &call->words[0]);
+        }
+    }
+    call->words[0] = 0;
+    return 1;
+}
+
+static int carbon_script___IsCmdChar(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = script_companion_reference("__IsCmdChar", 0x4860, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    uint32 message;
+    uint16 modifiers;
+    if (!cfp_get(call->words[0] + 2, &message) || !toolbox_utils_read_half(call->words[0] + 14, &modifiers))
+        return 0;
+    const uint16 actual = (modifiers & 0xff00) | ((message >> 8) & 0xff);
+    const uint16 uncommanded = actual & ~0x100;
+    const uint16 toggled_shift = uncommanded ^ 0x200;
+    const uint16 codes[] = {actual, uncommanded, toggled_shift, (uint16)(toggled_shift | 0x100)};
+    return script_companion_match_key(&reference, codes, NELEM(codes), (Byte)call->words[1], &call->words[0]);
+}
+
+static int carbon_script___GetFormatOrder(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = script_companion_reference("__GetFormatOrder", 0x4e58, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const int first = (int16)call->words[1], last = (int16)call->words[2];
+    if (first < 0 || last < first)
+        return 1;
+    if (last == INT16_MAX)
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+    const bool right_to_left = (Byte)call->words[3] != 0;
+    const unsigned count = last - first + 1;
+    Byte* order = ROMlib_carbon_guest_memory(call->words[0], count * sizeof(uint16), 1);
+    if (!order)
+        return 0;
+    unsigned run = 0;
+    bool in_run = false;
+    for (unsigned index = 0; index < count; ++index) {
+        const uint16 item = CW((uint16)(first + index));
+        const unsigned destination = right_to_left ? count - 1 - index : index;
+        memcpy(order + destination * sizeof(item), &item, sizeof(item));
+        const uint32 arguments[] = {call->words[4], 0x390, first + index, call->words[5]};
+        uint32 direction;
+        if (!cfp_private(&reference, 0x106e8, arguments, NELEM(arguments), &direction))
+            return 0;
+        if ((Byte)direction != (Byte)call->words[3]) {
+            if (!in_run)
+                run = index;
+            in_run = true;
+        }
+        if (in_run && ((Byte)direction == (Byte)call->words[3] || index + 1 == count)) {
+            unsigned end = (Byte)direction == (Byte)call->words[3] ? index - 1 : index;
+            // The array grows in the base direction. Reverse each opposite-direction run.
+            for (unsigned begin = run; begin < end; ++begin, --end) {
+                const unsigned left = right_to_left ? count - 1 - begin : begin;
+                const unsigned right = right_to_left ? count - 1 - end : end;
+                uint16 temp;
+                memcpy(&temp, order + left * sizeof(temp), sizeof(temp));
+                memcpy(order + left * sizeof(temp), order + right * sizeof(temp), sizeof(temp));
+                memcpy(order + right * sizeof(temp), &temp, sizeof(temp));
+            }
+            in_run = false;
+        }
+    }
+    return 1;
+}
+
+static bool script_companion_run_half(uint32 address, uint16* value)
+{
+    const Byte* bytes = ROMlib_carbon_try_guest_memory(address, 2, 0);
+    if (!bytes)
+        return false;
+    *value = (uint16)((bytes[0] << 8) | bytes[1]);
+    return true;
+}
+
+static bool script_companion_run_byte(uint32 address, int* value)
+{
+    const Byte* bytes = ROMlib_carbon_try_guest_memory(address, 1, 0);
+    if (!bytes)
+        return false;
+    *value = (int8_t)*bytes;
+    return true;
+}
+
+static bool script_companion_run_class(const Byte* text, uint32 length, uint32* cursor, uint32 classes,
+                                       uint32 auxiliary, int16 auxiliary_default, int* category)
+{
+    *category = 0;
+    if (*cursor == length)
+        return true;
+    if (!script_companion_run_byte(classes + text[(*cursor)++], category))
+        return false;
+    if (*category >= 0)
+        return true;
+    if (*cursor == length) {
+        *category = 0;
+        return true;
+    }
+
+    const unsigned lead = -*category;
+    const Byte trail = text[(*cursor)++];
+    uint16 offset;
+    if (!(lead & 1))
+        return script_companion_run_half(auxiliary + lead, &offset) &&
+               script_companion_run_byte(auxiliary + offset + trail, category);
+    *category = auxiliary_default;
+    if (auxiliary_default < 0) {
+        if (!script_companion_run_half(auxiliary - auxiliary_default + lead - 1, &offset))
+            return false;
+        *category = (int16)offset;
+    }
+    return true;
+}
+
+static int carbon_script___NFindScriptRun(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = script_companion_reference("__NFindScriptRun", 0x1e44, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const uint32 table = call->words[3];
+    if (!table) {
+        call->words[0] = 0;
+        return 1;
+    }
+    uint16 offsets[4], auxiliary_default;
+    for (unsigned index = 0; index < NELEM(offsets); ++index) {
+        if (!script_companion_run_half(table + 6 + 2 * index, &offsets[index]))
+            return ROMlib_carbon_invoke_frame(reference.function, call);
+    }
+    const uint32 classes = table + (int16)offsets[0], auxiliary = table + (int16)offsets[1];
+    const uint32 states = table + (int16)offsets[2], results = table + (int16)offsets[3];
+    if (!script_companion_run_half(auxiliary, &auxiliary_default))
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+
+    const uint32 length = (int32)call->words[1] > 0 ? call->words[1] : 0;
+    const Byte* text = length ? ROMlib_carbon_try_guest_memory(call->words[0], length, 0) : NULL;
+    if (length && !text)
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+    uint32 cursor = 0, mark = 0;
+    unsigned state = 0;
+    bool marked = false, end_states[64] = {false};
+    for (;;) {
+        const uint32 start = cursor;
+        if (cursor == length) {
+            if (end_states[state / 2])
+                return ROMlib_carbon_report_failure("Script run table has no terminating transition");
+            end_states[state / 2] = true;
+        }
+        int category, transition;
+        uint16 row;
+        if (!script_companion_run_class(text, length, &cursor, classes, auxiliary, (int16)auxiliary_default,
+                                        &category) ||
+            !script_companion_run_half(states + state, &row) ||
+            !script_companion_run_byte(states + row + category, &transition))
+            return ROMlib_carbon_invoke_frame(reference.function, call);
+        if (transition < 0) {
+            mark = start;
+            marked = true;
+        }
+        state = (Byte)((Byte)transition << 1);
+        if (state & 0x80)
+            break;
+    }
+    uint16 script;
+    if (!marked || !script_companion_run_half(results + (state & 0x7f), &script))
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+    if (!cfp_write(call->words[2], (int32)(int16)mark))
+        return 0;
+    call->words[0] = (int32)(int16)script;
+    return 1;
+}
+
+static int carbon_script___InitScriptApp(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = script_companion_reference("__InitScriptApp", 0xcc7c, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    uint32 process, template_address;
+    if (!cfp_get(0x2b6, &process) || !process || !cfp_get(process + 0x160, &template_address))
+        return 0;
+    call->words[0] = 0;
+    if (!template_address)
+        return 1;
+    uint32 bytes;
+    if (!cfp_private(&reference, 0x10928, &template_address, 1, &bytes))
+        return 0;
+    if (!bytes)
+        return 1;
+    if (bytes > INT32_MAX - 0x30)
+        return 0;
+    const void* source = ROMlib_carbon_guest_memory(template_address, bytes, 0);
+    void* slot = ROMlib_carbon_guest_memory(process + 0x178, sizeof(uint32), 1);
+    if (!source || !slot)
+        return 0;
+
+    const uint32 size = bytes + 0x30;
+    uint32 handle;
+    if (!cfp_private(&reference, 0x109b8, &size, 1, &handle))
+        return 0;
+    if (!handle)
+        return 1;
+    uint32 data;
+    if (!cfp_get(handle, &data))
+        return 0;
+    Byte* state = ROMlib_carbon_guest_memory(data, size, 1);
+    if (!state)
+        return 0;
+    const uint32 raw_handle = CL(handle);
+    memcpy(slot, &raw_handle, sizeof(raw_handle));
+    memmove(state + 0x30, source, bytes);
+    memset(state + 0x24, 0xff, sizeof(uint32));
+    return 1;
+}
+
+static int carbon_script___AddScriptFonts(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = script_companion_reference("__AddScriptFonts", 0xcbe0, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    uint32 process, globals, scripts;
+    uint16 count;
+    if (!cfp_get(0x2b6, &process) || !process || !cfp_get(process + 0x160, &scripts) ||
+        !toolbox_utils_read_half(scripts, &count) || !cfp_get(0xba0, &globals) || !globals)
+        return 0;
+    for (unsigned index = 0; index < count; ++index) {
+        uint16 script;
+        uint32 record, callback;
+        if (!toolbox_utils_read_half(scripts + 2 + index * 14, &script) ||
+            !cfp_get(globals + 0x72 + (int32)(int16)script * 4, &record) || !record ||
+            !cfp_get(record + 0x6c, &callback))
+            return 0;
+        if (callback) {
+            const uint32 arguments[] = {callback, 0x80};
+            if (!cfp_private(&reference, 0x106e8, arguments, NELEM(arguments), NULL))
+                return 0;
+        }
+    }
+    call->words[0] = 0;
+    return 1;
+}
+
+static uint32 script_companion_script_bit(uint16 script)
+{
+    const unsigned shift = script & 63;
+    return shift < 32 ? UINT32_C(1) << shift : 0;
+}
+
+static int carbon_script___KeyScriptEnable(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = script_companion_reference("__KeyScriptEnable", 0xb224, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    const int count = (int16)call->words[0];
+    const uint32 scripts = call->words[1];
+    _Alignas(8) uint32 allowed = 1;
+    _Alignas(8) Byte allow_unicode = 0;
+    for (int index = 0; index < count; ++index) {
+        uint16 script;
+        if (!toolbox_utils_read_half(scripts + index * 2, &script))
+            return 0;
+        if (script == 0x7e) {
+            const uint32 arguments[] = {0x7e, 4};
+            uint32 enabled;
+            if (!cfp_private(&reference, 0x10898, arguments, NELEM(arguments), &enabled))
+                return 0;
+            allow_unicode |= enabled != 0;
+        }
+        else
+            allowed |= script_companion_script_bit(script);
+    }
+    uint32 process, handle;
+    if (!cfp_get(0x2b6, &process) || !process || !cfp_get(process + 0x178, &handle))
+        return 0;
+    if (!handle || handle == UINT32_MAX)
+        return 1;
+    uint32 state;
+    if (!cfp_get(handle, &state))
+        return 0;
+    Byte* restriction = ROMlib_carbon_guest_memory(state + 0x20, 8, 1);
+    if (!restriction)
+        return 0;
+    allowed = CL(allowed);
+    restriction[0] = 2;
+    restriction[3] = allow_unicode;
+    memcpy(restriction + 4, &allowed, sizeof(allowed));
+
+    uint32 globals;
+    if (!cfp_get(0xba0, &globals) || !globals)
+        return 0;
+    const uint32 update_menu[] = {2, US_TO_SYN68K(&allowed), US_TO_SYN68K(&allow_unicode)};
+    if (!cfp_private(&reference, 0xa7c4, update_menu, NELEM(update_menu), NULL))
+        return 0;
+    uint16 keyboard;
+    if (!cfp_get(0xba0, &globals) || !globals || !toolbox_utils_read_half(globals + 0x2a, &keyboard))
+        return 0;
+    if (keyboard == 0x7e ? allow_unicode : (CL(allowed) & script_companion_script_bit(keyboard)) != 0)
+        return 1;
+
+    uint16 preferred;
+    if (!toolbox_utils_read_half(globals + 0x26, &preferred))
+        return 0;
+    const uint32 select_keyboard[] = {
+        (CL(allowed) & script_companion_script_bit(preferred)) ? (int32)(int16)preferred : 0, 0};
+    return cfp_private(&reference, 0xa258, select_keyboard, NELEM(select_keyboard), NULL);
+}
+
+static int carbon_script_KeyEventMatchesMenuItem(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference reference;
+    const int disposition = script_companion_reference("KeyEventMatchesMenuItem", 0x43dc, call, &reference);
+    if (disposition != 1)
+        return disposition == 2;
+    uint32 script = call->words[0];
+    const uint32 menu_key = call->words[1];
+    const uint32 required = call->words[2] & ~UINT32_C(0xff);
+    const uint16 key = call->words[3];
+    _Alignas(8) uint32 event_key = CL(call->words[4]);
+    const uint32 actual = call->words[5] & ~UINT32_C(0xff);
+
+    uint32 selector;
+    if (script == UINT32_MAX) {
+        selector = 0x12;
+        if (!cfp_private(&reference, 0x10790, &selector, 1, &script))
+            return 0;
+    }
+    call->words[0] = 0;
+    if ((actual & required) != required)
+        return 1;
+    if (menu_key > 0x7f) {
+        uint32 keyboard_script;
+        selector = 0x16;
+        if (!cfp_private(&reference, 0x10790, &selector, 1, &keyboard_script))
+            return 0;
+        if (script != keyboard_script)
+            return 1;
+    }
+    const uint32 lowercase[] = {US_TO_SYN68K(&event_key), sizeof(event_key), (int32)(int16)script};
+    if (!cfp_private(&reference, 0x107a8, lowercase, NELEM(lowercase), NULL))
+        return 0;
+    const uint32 lowered = CL(event_key);
+    if (lowered == menu_key && required == actual) {
+        call->words[0] = 1;
+        return 1;
+    }
+    if (lowered < 0x20 || lowered == 0x7f || key > 0x7f)
+        return 1;
+
+    uint32 layout;
+    uint16 version;
+    selector = 0x26;
+    if (!cfp_private(&reference, 0x10790, &selector, 1, &layout) || !toolbox_utils_read_half(layout, &version))
+        return 0;
+    const bool command = (required & 0x100) != 0, shift = (required & 0x200) != 0;
+    const bool standard_command_layout = (version & 0xff00) == 0xe00;
+    const uint16 variants[] = {(uint16)(key | (actual & ~UINT32_C(0x100))), (uint16)(key | (actual & ~UINT32_C(0x200))),
+                               (uint16)(key | (actual & ~required))};
+    const bool enabled[] = {command && !standard_command_layout, shift, !command || !standard_command_layout};
+    for (unsigned index = 0; index < NELEM(variants); ++index) {
+        if (enabled[index]) {
+            _Alignas(8) uint32 dead_key = 0;
+            const uint32 arguments[] = {layout, variants[index], US_TO_SYN68K(&dead_key)};
+            uint32 translated;
+            if (!cfp_private(&reference, 0x107c0, arguments, NELEM(arguments), &translated))
+                return 0;
+            if ((uint16)translated == menu_key) {
+                call->words[0] = 1;
+                return 1;
+            }
+        }
     }
     return 1;
 }

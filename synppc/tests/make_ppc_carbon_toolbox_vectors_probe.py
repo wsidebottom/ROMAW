@@ -19,7 +19,7 @@
 #              sound_converter_operations, power_activity_operations, code_fragment_operations, navigation_operations,
 #              fixmath_wide_operations, fixed_decimal_operations,
 #              classic_utility_accessors, font_script_queries, script_utility_operations,
-#              geometry_operations, application_operations, window_metadata_operations, window_queue_operations,
+#              companion_arithmetic_operations, companion_script_operations, classic_textension_state_operations, geometry_operations, application_operations, window_metadata_operations, window_queue_operations,
 #              window_proxy_operations,
 #              collection_manager_operations, component_operations, menu_manager_operations, help_manager_operations,
 #              control_manager_operations,
@@ -20801,6 +20801,237 @@ def appearance_state_operations(probe):
     probe.call("UseResFile", [slot(fixture + 12)])
 
 
+ADDITIONAL_COMPANION_IMPORTS = {
+    "ATSSupport": (
+        "M3x3Normalize",
+        "M3x3Inverse",
+        "M3x3Mul",
+        "M3x3Concat",
+        "ScaleMapping3x3",
+        "MapMapping3x3",
+        "InvertMapping3x3",
+        "MapPoints3x3",
+    ),
+    "DateTimeUtils": ("__LongDateToSeconds", "__LongSecondsToDate"),
+    "ScriptUtils": ("__NFindScriptRun", "__GetScriptVariable", "__SetScriptVariable"),
+    "Textension": (
+        "TXNIsObjectAttachedToWindow",
+        "TXNDataSize",
+        "TXNGetChangeCount",
+        "TXNGetLineCount",
+        "TXNIsSelectionEmpty",
+        "TXNGetSelection",
+        "TXNCanRedo",
+        "TXNSetDataFilter",
+        "TXNGetDataFilter",
+        "TXNCountRunsInRange",
+        "TXNGetIndexedRunInfoFromRange",
+        "TXNGetData",
+        "TXNGetDataEncoded",
+    ),
+}
+
+
+def fixture_pointer_and_offset(probe, data):
+    # Keep these records beyond the signed TOC area reserved by the older checks.
+    offset = (max(len(probe.p.data), 0x8000) + 3) & ~3
+    probe.p.data.extend(bytes(offset - len(probe.p.data)))
+    probe.p.data.extend(data)
+    return probe.ptr(offset), offset
+
+
+def companion_arithmetic_operations(probe):
+    p = probe.p
+
+    def raw(data):
+        return fixture_pointer_and_offset(probe, data)
+
+    def dispatch(library, name, *arguments):
+        probe.arguments(arguments, 0)
+        p.call(name, library=library)
+
+    def expect_words(offset, words, label):
+        for index, word in enumerate(words):
+            probe.arguments((probe.slot(offset + index * 4),), 0)
+            p.expect(word, f"{label}, word {index}")
+
+    def matrix(*values):
+        return raw(struct.pack(">9i", *values))
+
+    def ats(name, *arguments):
+        dispatch("ATSSupport", name, *arguments)
+
+    def dates(name, *arguments):
+        dispatch("DateTimeUtils", name, *arguments)
+
+    unit = 1 << 16
+    homogeneous = 1 << 30
+    translated, _ = matrix(unit, 0, 0, 0, unit, 0, 2 * unit, -3 * unit, homogeneous)
+    inversion, inversion_base = raw(bytes(36))
+    ats("M3x3Inverse", translated, 1, inversion)
+    p.expect(0, "invert a translated matrix")
+    expect_words(inversion_base + 24, (-2 * unit, 3 * unit), "inverse translation")
+    ats("InvertMapping3x3", inversion, translated)
+    expect_words(inversion_base + 24, (-2 * unit, 3 * unit), "inverse mapping translation")
+
+    scaled, scaled_base = matrix(unit, 0, 0, 0, unit, 0, 2 * unit, -3 * unit, homogeneous)
+    ats("ScaleMapping3x3", scaled, 2 * unit, unit // 2, unit, -unit)
+    expect_words(scaled_base, (2 * unit, 0, 0, 0, unit // 2, 0, 3 * unit, -2 * unit, homogeneous), "scale about origin")
+
+    points, points_base = raw(struct.pack(">4i", unit, 2 * unit, -unit, -2 * unit))
+    ats("M3x3Mul", translated, 1, points, 2)
+    p.expect(0, "multiply two points by a translation")
+    expect_words(points_base, (3 * unit, -unit, unit, -5 * unit), "translated points")
+    ats("MapPoints3x3", inversion, 2, points)
+    p.expect(0, "reverse translation for two points")
+    expect_words(points_base, (unit, 2 * unit, -unit, -2 * unit), "original points after inverse")
+
+    ats("M3x3Concat", translated, -1, inversion, -1)
+    p.expect(0, "concatenate inverse translations")
+    expect_words(inversion_base + 24, (0, 0), "cancel translation")
+    ats("MapMapping3x3", inversion, scaled)
+    expect_words(inversion_base, (2 * unit, 0, 0, 0, unit // 2, 0, 3 * unit, -2 * unit, homogeneous), "mapping order")
+
+    normalize, normalize_base = matrix(unit // 2, 0, 0, 0, unit // 2, 0, 0, 0, homogeneous // 2)
+    ats("M3x3Normalize", normalize)
+    p.expect(0, "normalize a power-of-two homogeneous denominator")
+    expect_words(normalize_base, (unit, 0, 0, 0, unit, 0, 0, 0, homogeneous), "normalized affine matrix")
+
+    epoch, _ = raw(struct.pack(">q", -1))
+    record, record_base = raw(bytes(26) + b"\x12\x34")
+    seconds, seconds_base = raw(bytes(8))
+    dates("__LongSecondsToDate", epoch, record)
+    expect_words(
+        record_base,
+        (1903, 0x000C001F, 0x0017003B, 0x003B0005, 0x016D0035, 0x00010000, 0x00001234),
+        "one second before the Mac epoch and untouched reserved field",
+    )
+    dates("__LongDateToSeconds", record, seconds)
+    expect_words(seconds_base, (-1, -1), "signed seconds before the Mac epoch")
+
+    leap_day, _ = raw(struct.pack(">14h", 0, 2400, 2, 29, 12, 34, 56, 0, 0, 0, 0, 0, 0, 0))
+    dates("__LongDateToSeconds", leap_day, seconds)
+    dates("__LongSecondsToDate", seconds, record)
+    expect_words(record_base, (2400, 0x0002001D, 0x000C0022, 0x00380003), "Gregorian leap-century round trip")
+
+
+def companion_script_operations(probe):
+    p = probe.p
+
+    def raw(data):
+        return fixture_pointer_and_offset(probe, data)
+
+    def call(name, *arguments):
+        probe.arguments(arguments, 0)
+        p.call(name, library="ScriptUtils")
+
+    data = bytearray(0x118)
+    struct.pack_into(">4H", data, 6, 0x10, 0x110, 0x112, 0x116)
+    data[0x10 + ord("A")] = 1
+    struct.pack_into(">H", data, 0x112, 2)
+    data[0x114:0x116] = b"\xc0\x00"
+    struct.pack_into(">h", data, 0x116, -2)
+    table, _ = raw(data)
+    characters, _ = raw(b"AA")
+    consumed, offset = raw(struct.pack(">i", 123))
+    call("__NFindScriptRun", characters, 2, consumed, table)
+    p.expect(-2, "script run returns the signed result-table value")
+    probe.arguments((probe.slot(offset),), 0)
+    p.expect(2, "script run consumes both bytes before the terminating transition")
+    call("__NFindScriptRun", characters, 2, consumed, 0)
+    p.expect(0, "script run accepts a missing table")
+    probe.arguments((probe.slot(offset),), 0)
+    p.expect(2, "the missing table leaves the consumed-byte output untouched")
+
+    call("__GetScriptVariable", -1, 0x0E)
+    p.emit(0x7C651B78)
+    probe.arguments((probe.ptr(offset),), 0)
+    p.emit(0x90A30000)
+    call("__SetScriptVariable", -1, 0x0E, 0x12348001)
+    p.expect(0, "script variable setter accepts a 32-bit parameter for a short field")
+    call("__GetScriptVariable", -1, 0x0E)
+    p.expect(0x8001, "script variable getter zero-extends the stored short")
+    call("__SetScriptVariable", -1, 0x0E, probe.slot(offset))
+    p.expect(0, "restore the original date resource selector")
+
+
+def classic_textension_state_operations(probe):
+    p = probe.p
+
+    def raw(data):
+        return fixture_pointer_and_offset(probe, data)
+
+    def call(name, *arguments):
+        probe.arguments(arguments, 0)
+        p.call(name, library="Textension")
+
+    def store_pointer(address, pointer):
+        probe.arguments((pointer, probe.ptr(address)), 0)
+        p.emit(0x90640000)
+
+    def expect_word(address, value, label):
+        probe.arguments((probe.slot(address),), 0)
+        p.expect(value, label)
+
+    object_data = bytearray(0x134)
+    struct.pack_into(">I", object_data, 0x0A, 1)
+    struct.pack_into(">I", object_data, 0xF6, 17)
+    text_object, object_offset = raw(object_data)
+    document, document_offset = raw(bytes(0x64))
+    selection_data = bytearray(0x54)
+    struct.pack_into(">I", selection_data, 0x48, 2)
+    struct.pack_into(">I", selection_data, 0x4E, 9)
+    editor, _ = raw(selection_data)
+    storage, _ = raw(struct.pack(">6xI", 42))
+    line_layout, _ = raw(struct.pack(">42xI", 4))
+    output, out_offset = raw(bytes(12))
+    store_pointer(object_offset + 2, document)
+    store_pointer(document_offset + 0x0C, storage)
+    store_pointer(document_offset + 0x22, editor)
+    store_pointer(document_offset + 0x26, line_layout)
+
+    call("TXNIsObjectAttachedToWindow", text_object)
+    p.expect(1, "classic Textension reads the window attachment field")
+    call("TXNDataSize", text_object)
+    p.expect(42, "classic Textension reads the document byte size")
+    call("TXNGetChangeCount", text_object)
+    p.expect(17, "classic Textension reads the earlier edit counter layout")
+    call("TXNGetLineCount", text_object, output)
+    p.expect(0, "classic Textension returns the line count through its output")
+    expect_word(out_offset, 5, "classic Textension counts the final line")
+    call("TXNIsSelectionEmpty", text_object)
+    p.expect(0, "classic Textension reads both selection positions")
+    call("TXNGetSelection", text_object, output, probe.ptr(out_offset + 4))
+    expect_word(out_offset, 2, "classic Textension selection start")
+    expect_word(out_offset + 4, 9, "classic Textension selection end")
+    call("TXNCanRedo", text_object, output)
+    p.expect(0, "classic Textension reports an empty redo chain")
+    expect_word(out_offset, 0x400, "classic Textension initializes the undo action output")
+    call("TXNSetDataFilter", text_object, 0x12345678, 2)
+    p.expect(0, "classic Textension installs a filter and its context")
+    call("TXNGetDataFilter", text_object, output, probe.ptr(out_offset + 4))
+    p.expect(0, "classic Textension reads back the filter")
+    expect_word(out_offset, 0x12345678, "classic Textension filter callback")
+    expect_word(out_offset + 4, 2, "classic Textension filter context")
+    call("TXNSetDataFilter", text_object, 0, 0)
+    p.expect(0, "classic Textension clears the filter")
+    call("TXNGetDataFilter", text_object, output, probe.ptr(out_offset + 4))
+    p.expect(0, "classic Textension reads back a cleared filter")
+    expect_word(out_offset, 0, "classic Textension cleared callback")
+    expect_word(out_offset + 4, 0, "classic Textension cleared context")
+    call("TXNCountRunsInRange", text_object, 0, 9, output)
+    p.expect(0, "classic Textension queries an empty style table")
+    expect_word(out_offset, 0, "classic Textension reports zero style runs")
+    call("TXNCountRunsInRange", text_object, 9, 2, output)
+    p.expect(-50, "classic Textension rejects a reversed style range")
+    call("TXNGetIndexedRunInfoFromRange", text_object, 0, 9, 2, 0, 0, output)
+    p.expect(-50, "classic Textension rejects a reversed indexed range")
+    call("TXNGetData", text_object, 9, 2, output)
+    p.expect(-50, "classic Textension rejects a reversed data range")
+    call("TXNGetDataEncoded", text_object, 0, 9, 0, 0x54455854)
+    p.expect(-50, "classic Textension requires a data handle output")
+
+
 def nqd_native_operations(probe):
     p = probe.p
     _, base = probe.raw(bytes(16))
@@ -21905,8 +22136,7 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
             [
                 row
                 for row in rows
-                if row["name"] not in MENU_ITEM_VECTORS
-                and row["name"] not in UNAVAILABLE_VECTOR_ORACLES
+                if row["name"] not in MENU_ITEM_VECTORS and row["name"] not in UNAVAILABLE_VECTOR_ORACLES
             ]
             + [row for row in registers if row["name"] not in UNAVAILABLE_VECTOR_ORACLES]
             + upp_rows
@@ -21924,7 +22154,8 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
                     {"name": name, "original_library": "StdCLibOracle" if library == "StdCLib" else library}
                     for name, library in COMPANION_TOOLBOX_LIBRARIES.items()
                 ]
-                if file_entries and not text_only else []
+                if file_entries and not text_only
+                else []
             )
             + (
                 [
@@ -22208,24 +22439,33 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
             support_names=TEXTENSION_SUPPORT if file_entries else (),
             sections=("Script Manager type selection", "QuickDraw ports and Textension objects") if text_only else (),
             companion_imports=(
-                nqd_imports
-                + (
-                    ("NSLPPCLib", "GetNSLErrorStringsResHandle", 2),
-                    ("NSLPPCLib", "GetNSLErrorStringsFromHandle", 2),
+                (
+                    nqd_imports
+                    + (
+                        ("NSLPPCLib", "GetNSLErrorStringsResHandle", 2),
+                        ("NSLPPCLib", "GetNSLErrorStringsFromHandle", 2),
+                    )
+                    if nqd_imports
+                    else ()
                 )
-                if nqd_imports
-                else ()
+                + tuple(
+                    (library, name, 2)
+                    for library, symbols in (
+                        ("FontObjects", FONT_OBJECT_IMPORTS),
+                        ("AttributeGroup", ATTRIBUTE_GROUP_IMPORTS),
+                        ("AtomicV0Lib", ALIGNED_ATOMIC_IMPORTS),
+                        ("Collections", COLLECTION_COMPANION_IMPORTS),
+                    )
+                    for name in symbols
+                )
+                if file_entries and not text_only and not original_only
+                else nqd_imports
             )
-            + tuple(
-                (library, name, 2)
-                for library, symbols in (
-                    ("FontObjects", FONT_OBJECT_IMPORTS),
-                    ("AttributeGroup", ATTRIBUTE_GROUP_IMPORTS),
-                    ("AtomicV0Lib", ALIGNED_ATOMIC_IMPORTS),
-                    ("Collections", COLLECTION_COMPANION_IMPORTS),
-                )
-                for name in symbols
-            ) if file_entries and not text_only and not original_only else nqd_imports,
+            + (
+                tuple((library, name, 2) for library, names in ADDITIONAL_COMPANION_IMPORTS.items() for name in names)
+                if nqd_imports and not original_only
+                else ()
+            ),
         )
     if not math_only:
         probe.p.imports.append(("NQD", "RSect", 2))
@@ -22284,6 +22524,10 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
             lambda: locale_operations(probe),
         )
         probe.section("NQD original QuickDraw traps", lambda: nqd_native_operations(probe))
+        if not original_only:
+            probe.section("ATS matrices and signed long dates", lambda: companion_arithmetic_operations(probe))
+            probe.section("Script variables and script runs", lambda: companion_script_operations(probe))
+            probe.section("Classic Textension object state", lambda: classic_textension_state_operations(probe))
     if file_entries:
         probe.section("File Manager parameter-block trap dispatch", lambda: file_parameter_blocks(probe, file_entries))
         probe.section("File Manager operations and async completion", lambda: file_operations(probe))
