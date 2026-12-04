@@ -625,6 +625,60 @@ static void tagged_exponent_replay(void)
         }
 }
 
+static void tagged_zero_compare_replay(void)
+{
+    const unsigned images[] = {3, 5, 7};
+    const unsigned exponents[] = {0x7fff, 0x7fc2}; /* Normalized internal exponents -1 and -62. */
+    for (unsigned config = 0; config < 4; ++config)
+        for (unsigned page = 0; page < 2; ++page)
+            for (unsigned image = 0; image < sizeof images / sizeof *images; ++image)
+                for (unsigned exponent = 0; exponent < sizeof exponents / sizeof *exponents; ++exponent)
+                    for (unsigned signs = 0; signs < 4; ++signs)
+                        for (unsigned tiny_target = 0; tiny_target < 2; ++tiny_target) {
+                            unsigned kind = images[image], size = kind == 3 ? 52 : 100;
+                            unsigned frame = 0x20000 + (page ? 8192 : 4096) - 48;
+                            unsigned tiny = frame + size - (tiny_target ? 24 : 12);
+                            unsigned zero = frame + size - (tiny_target ? 12 : 24);
+                            unsigned tiny_sign = signs & 1 ? 0x8000 : 0;
+                            unsigned zero_sign = signs & 2 ? 0x8000 : 0;
+                            int less = tiny_target ? !!tiny_sign : !tiny_sign;
+                            Syn68kMappedCPU cpu = setup(config, page, kind, frame, 1, 0, 0);
+                            if (kind == 7)
+                                ram[physical(frame + size - 28)] = 0; /* Stage-free FPSP continuation. */
+                            ram[physical(frame + size - 40)] = tiny_target ? 0x30 : 0x10;
+                            ram[physical(frame + size - 32)] = tiny_target ? 0x10 : 0x30;
+                            put32(physical(frame + size - 36), 0x00380000); /* FCMP. */
+                            put32(physical(tiny), (tiny_sign | exponents[exponent]) << 16);
+                            put32(physical(tiny + 4), 0x80000000);
+                            put32(physical(tiny + 8), 0);
+                            put32(physical(zero), zero_sign << 16);
+                            put32(physical(zero + 4), 0);
+                            put32(physical(zero + 8), 0);
+                            code_word(0x10002, 0xf284); /* FBOLT.W. */
+                            code_word(0x10004, 8);
+                            code_word(0x10006, 0x4e71);
+                            code_word(0x1000c, 0x4e71);
+                            CPUState before = cpu_state;
+#ifdef VERIFY_NATIVE_RESTORE_IMAGE
+                            expect_direct_restore = config & 1;
+#endif
+                            Syn68kMappedRun run;
+                            assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+#ifdef VERIFY_NATIVE_RESTORE_IMAGE
+                            expect_direct_restore = 0;
+#endif
+                            assert(run.reason == SYN68K_MAPPED_BUDGET && cpu.pc == 0x10002);
+                            assert(!cpu_state.fpu.frame_size && !cpu_state.fpu.pending_vector);
+                            assert(!memcmp(cpu_state.fpu.regs, before.fpu.regs, sizeof before.fpu.regs));
+                            assert((cpu_state.fpu.fpsr & 0x0f000000) == (less ? 0x08000000u : 0));
+                            expect_registers(&before, frame, size, 1);
+                            expect_once(size / 4);
+                            assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+                            assert(run.reason == SYN68K_MAPPED_BUDGET && cpu.pc == (less ? 0x1000cu : 0x10006u));
+                            ++cases;
+                        }
+}
+
 /* FPSP res_func marks a continuation with CU_SAVEPC=$fe and clears E1.
    FPSR can still report the instruction that preceded this frame. */
 static void stage_free_conversion_replay(void)
@@ -1119,6 +1173,7 @@ int CAPTURE_TEST_ENTRY(int argc, char** argv)
     arithmetic_replay_operations();
     combined_stage_rounding();
     tagged_exponent_replay();
+    tagged_zero_compare_replay();
     stage_free_conversion_replay();
     reposted_numeric_guest_roundtrips();
     writeback_overflow_bit();

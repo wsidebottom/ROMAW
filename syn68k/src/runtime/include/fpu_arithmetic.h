@@ -174,12 +174,15 @@ static inline void fpu_e1_frame(uint8* frame, unsigned capacity, unsigned comman
    condition-code table keeps the sign of the destination. */
 static inline floatx80 fpu_compare_ordered(floatx80 target, floatx80 source, int te, int se)
 {
-    int both_zero = !((target.high | source.high) & 0x7fff) && !(target.low | source.low);
+    int target_zero = !(target.high & 0x7fff) && !target.low;
+    int source_zero = !(source.high & 0x7fff) && !source.low;
+    int both_zero = target_zero && source_zero;
     int equal = te == se && target.high == source.high && (target.low == source.low || te == 0x7fff);
     if (both_zero || equal)
         return (floatx80){both_zero || te == 0x7fff ? target.high & 0x8000 : 0, 0};
 
-    int less = te < se || (te == se && target.low < source.low);
+    /* A normalized tiny operand can have a negative internal exponent. */
+    int less = target_zero || source_zero ? target_zero : te < se || (te == se && target.low < source.low);
     if ((target.high ^ source.high) & 0x8000)
         less = !!(target.high & 0x8000);
     else if (target.high & 0x8000)
