@@ -1,3 +1,12 @@
+/*+===================================================================
+  File:      mapped-fpu-restore-capture-test.c
+
+  Summary:   Verify captured 68040 FRESTORE images, resumed operations, bus faults, and guest recovery.
+  Classes:   This C source declares no classes.
+  Functions: CAPTURE_TEST_ENTRY runs the grouped restore fixture; __wrap_syn68k_fpu_finish_frame verifies native exits.
+  Origin:    ROMAW mapped FPU fixtures and the bundled Motorola FPSP continuation layout.
+  Copyright and Legal notices: See the original SPDX notice below.
+===================================================================+*/
 /* SPDX-License-Identifier: MIT */
 /* FRESTORE consumes a captured frame image; resumption must not sample it again. */
 #define main unused_mmu_fpu_fixture
@@ -13,11 +22,11 @@
 static unsigned complete_captures;
 static int expect_direct_restore;
 int __real_syn68k_fpu_finish_frame(const Syn68kFPUFrame*, Syn68kMMU040Memory*, Syn68kFPUStep*);
+
 int __wrap_syn68k_fpu_finish_frame(const Syn68kFPUFrame* captured, Syn68kMMU040Memory* memory, Syn68kFPUStep* result)
 {
     assert(!expect_direct_restore);
-    if ((captured->opcode & 0xffc0) == 0xf340 &&
-        (captured->header == 0x41300000 || captured->header == 0x41600000)) {
+    if ((captured->opcode & 0xffc0) == 0xf340 && (captured->header == 0x41300000 || captured->header == 0x41600000)) {
         unsigned expected = captured->header == 0x41300000 ? 52 : 100;
         assert(captured->image && captured->image_size == expected);
         ++complete_captures;
@@ -452,21 +461,25 @@ static void pending_arithmetic_frames(void)
 
 static void arithmetic_replay_operations(void)
 {
-    const unsigned operations[] = {0, 4, 5, 0x18, 0x1a, 0x20, 0x22, 0x23, 0x24, 0x27, 0x28, 0x38, 0x3a,
-                                   0x40, 0x44, 0x41, 0x45, 0x58, 0x5c, 0x5a, 0x5e, 0x60, 0x64, 0x62, 0x66,
-                                   0x63, 0x67, 0x68, 0x6c};
+    const unsigned operations[] = {0,    4,    5,    0x18, 0x1a, 0x20, 0x22, 0x23, 0x24, 0x27,
+                                   0x28, 0x38, 0x3a, 0x40, 0x44, 0x41, 0x45, 0x58, 0x5c, 0x5a,
+                                   0x5e, 0x60, 0x64, 0x62, 0x66, 0x63, 0x67, 0x68, 0x6c};
     for (unsigned i = 0; i < sizeof operations / sizeof *operations; ++i)
         for (unsigned variant = 0; variant < 16; ++variant) {
             unsigned frame = 0x20040;
             int divide_inexact = (variant == 2 || variant == 4) && (operations[i] == 0x20 || operations[i] == 0x24);
-            int negative_sqrt = variant == 15 &&
-                                (operations[i] == 4 || operations[i] == 5 || (operations[i] & ~4u) == 0x41);
+            int negative_sqrt =
+                variant == 15 && (operations[i] == 4 || operations[i] == 5 || (operations[i] & ~4u) == 0x41);
             int divide = operations[i] == 0x20 || operations[i] == 0x24 || (operations[i] & ~4u) == 0x60;
-            int exceptional = negative_sqrt || (variant == 4 && divide_inexact) || variant == 13 || (variant == 14 && divide);
+            int exceptional =
+                negative_sqrt || (variant == 4 && divide_inexact) || variant == 13 || (variant == 14 && divide);
             Syn68kFPUState expected;
             for (unsigned config = 0; config < 2; ++config) {
-                unsigned fpcr = variant == 4 ? 0x0200 : variant == 13 ? 0x4000 : variant == 14 ? 0x0400
-                                                                      : variant == 15 ? 0x2000 : 0;
+                unsigned fpcr = variant == 4    ? 0x0200
+                                : variant == 13 ? 0x4000
+                                : variant == 14 ? 0x0400
+                                : variant == 15 ? 0x2000
+                                                : 0;
                 Syn68kMappedCPU cpu = setup(config, 0, 6, frame, 1, 0, fpcr);
                 ram[physical(frame + 0x41)] = operations[i] | 0x80; /* FP1 differs from the older E3 FP0. */
                 if (variant == 1 || variant == 15)
@@ -546,7 +559,7 @@ static void combined_stage_rounding(void)
                         unsigned fpcr = precision << 6 | rounding << 4;
                         Syn68kMappedCPU cpu = setup(config, page, 6, frame, 1, 0, fpcr);
                         ram[physical(frame + 0x41)] = destination << 7 | 0x20; /* E1 FDIV. */
-                        ram[physical(frame + 0x3d)] = 0x80; /* E3 has a sticky rounding bit. */
+                        ram[physical(frame + 0x3d)] = 0x80;                    /* E3 has a sticky rounding bit. */
                         ram[physical(frame + 0x58)] = 0x40;
                         ram[physical(frame + 0x59)] = 0;
                         ram[physical(frame + 0x5c)] = 0xc0; /* ETEMP = 3, FPTEMP = 2. */
@@ -609,6 +622,44 @@ static void tagged_exponent_replay(void)
         }
 }
 
+/* FPSP res_func marks a continuation with CU_SAVEPC=$fe and clears E1.
+   FPSR can still report the instruction that preceded this frame. */
+static void stage_free_conversion_replay(void)
+{
+    static const unsigned status[] = {0x4000, 0x2000, 0x0400, 0x1000, 0x0800, 0x0200};
+    static const unsigned vectors[] = {54, 52, 50, 53, 51, 49};
+    for (unsigned page = 0; page < 2; ++page)
+        for (unsigned stage = 0; stage <= 4; stage += 2)
+            for (unsigned i = 0; i < sizeof status / sizeof *status; ++i)
+                for (unsigned config = 0; config < 4; ++config) {
+                    unsigned frame = 0x20000 + (page ? 8192 : 4096) - 48;
+                    Syn68kMappedCPU cpu = setup(config, page, 7, frame, 1, 0, status[i]);
+                    ram[physical(frame + 0x48)] = stage;
+                    cpu_state.fpu.fpsr = status[i] | 0x00000008;
+#ifdef VERIFY_NATIVE_RESTORE_IMAGE
+                    expect_direct_restore = config & 1;
+#endif
+                    Syn68kMappedRun run;
+                    assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+#ifdef VERIFY_NATIVE_RESTORE_IMAGE
+                    expect_direct_restore = 0;
+#endif
+                    assert(run.reason == SYN68K_MAPPED_BUDGET && cpu.pc == 0x10002 && EM_A0 == frame + 100);
+                    if (stage == 4 || (stage == 2 && (status[i] & 0x1a00))) {
+                        assert(cpu_state.fpu.frame_size == 100 && cpu_state.fpu.pending_vector == vectors[i]);
+                        assert(cpu_state.fpu.fpsr == (status[i] | 8));
+                    }
+                    else {
+                        assert(!cpu_state.fpu.frame_size && !cpu_state.fpu.pending_vector);
+                        assert(cpu_state.fpu.regs[0].exponent == 0x4000);
+                        assert(cpu_state.fpu.regs[0].significand == UINT64_C(0xc000000000000000)); /* 2 + 1. */
+                        assert(cpu_state.fpu.fpsr == 8 && cpu_state.fpu.fpiar == 0x13572468);
+                    }
+                    expect_once(25);
+                    ++cases;
+                }
+}
+
 static void malformed_frame_exits(void)
 {
     const uint32_t headers[] = {0x40000000, 0x41000001, 0x41100000, 0x41300000};
@@ -628,8 +679,8 @@ static void malformed_frame_exits(void)
 #ifdef VERIFY_NATIVE_RESTORE_IMAGE
             expect_direct_restore = 0;
 #endif
-            assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.step.vector == 14 &&
-                   run.step.exception_pc == 0x10000 && run.step.format == 0 && !run.step.fault_address);
+            assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.step.vector == 14 && run.step.exception_pc == 0x10000 &&
+                   run.step.format == 0 && !run.step.fault_address);
             assert(!memcmp(&cpu_state.fpu, &before.fpu, sizeof before.fpu));
             expect_registers(&before, frame, 0, 0);
             expect_once(i == 3 ? 13 : 1);
@@ -654,6 +705,7 @@ int CAPTURE_TEST_ENTRY(int argc, char** argv)
     arithmetic_replay_operations();
     combined_stage_rounding();
     tagged_exponent_replay();
+    stage_free_conversion_replay();
     malformed_frame_exits();
     uint64_t emitted = syn68k_native_compile_count() - compiled, loaded = syn68k_aot_hit_count() - hits;
     if (argc == 3)

@@ -162,7 +162,7 @@ static void restore_writeback(Syn68kNative040Restore* packet)
     if (moveout && (format == 0 || format == 4 || format == 6))
         nonmaskable |= 0x6000; // Integer move-outs also retain SNAN and OPERR.
     Syn68kFPUState* fpu = &packet->cpu->fpu;
-    unsigned pending = fpu_exception_vector(fpu->fpsr & (fpu->fpcr | nonmaskable));
+    unsigned pending = stages ? fpu_exception_vector(fpu->fpsr & (fpu->fpcr | nonmaskable)) : 0;
 
     if (unsupported)
         pending = 55;
@@ -186,7 +186,9 @@ static void restore_writeback(Syn68kNative040Restore* packet)
             writeback = fpu_frame_writeback(image, operation, native_fpu->precision);
             writeback_reg = command3 >> 7 & 7;
             stages &= ~2u;
-            if ((stages & 4) && software && !unsupported && !software_completed)
+            if (!stages)
+                pending = 0;
+            else if (software && !unsupported && !software_completed)
                 pending = 11;
         }
     }

@@ -935,7 +935,8 @@ static void state_frame(FPUContext* context)
              exception; its command need not be a hardware operation. */
             int software_completed = recognized && (restored[flags_offset] & 1) && (restored[flags_offset + 1] & 0x80);
             int software_instruction = size == 52 && recognized && !software_completed;
-            unsigned pending = fpu_exception_vector(cpu_state.fpu.fpsr & (cpu_state.fpu.fpcr | nonmaskable));
+            unsigned pending =
+                stages ? fpu_exception_vector(cpu_state.fpu.fpsr & (cpu_state.fpu.fpcr | nonmaskable)) : 0;
             if (move_out && stages == 4 && pending != 50)
                 recognized = 1;
             int unsupported = syn68k_fpu_restore_unsupported(restored, size, stages, command);
@@ -976,8 +977,9 @@ static void state_frame(FPUContext* context)
                        fpu_frame_writeback(restored, writeback_operation, floatx80_rounding_precision));
                 stages &= ~2u;
                 cpu_state.fpu.frame[0x48] &= ~2u;
-                pending = unsupported ? 55
-                          : (stages && !valid_arithmetic && !move_out && !software_completed)
+                pending = !stages       ? 0
+                          : unsupported ? 55
+                          : (!valid_arithmetic && !move_out && !software_completed)
                               ? 11
                               : fpu_exception_vector(cpu_state.fpu.fpsr & (cpu_state.fpu.fpcr | nonmaskable));
                 cpu_state.fpu.frame_size = stages ? size : 0;
