@@ -258,17 +258,31 @@ static int abort_delivery_descriptor(void* opaque, uint32_t address, uint32_t* v
     return read_table(opaque, address, value);
 }
 
+static int fail_delivery_descriptor(void* opaque, uint32_t address, uint32_t* value)
+{
+    if (address == fail_at)
+        return 0;
+    return read_table(opaque, address, value);
+}
+
 static void ordinary_delivery_translation(unsigned mode)
 {
+    const enum Syn68kMMU040Fault faults[] = {MMU040_INVALID, MMU040_TABLE_BUS_ERROR,
+                                             MMU040_WRITE_PROTECTED, MMU040_PHYSICAL_ABORT};
     const unsigned stack = 0x9ff4, vector = 5, vector_base = 0xc000, vector_address = vector_base + vector * 4;
     for (unsigned page8k = 0; page8k < 2; ++page8k)
         for (unsigned stacking = 0; stacking < 2; ++stacking)
-            for (unsigned physical_abort = 0; physical_abort < 2; ++physical_abort) {
+            for (unsigned i = 0; i < sizeof faults / sizeof *faults; ++i) {
+                enum Syn68kMMU040Fault fault = faults[i];
+                if (fault == MMU040_WRITE_PROTECTED && !stacking)
+                    continue;
                 Syn68kMappedCPU cpu = odd_stack_setup(mode, 0x2015, stack + 12);
                 mmu.itt[0] = mmu.dtt[0] = 0;
                 mmu.tc = page8k ? 0xc000 : 0x8000;
                 mmu.srp = 0x1000;
-                memory.tables = (Syn68kMMU040Bus){ram, abort_delivery_descriptor, update_table};
+                memory.tables = (Syn68kMMU040Bus){
+                    ram, fault == MMU040_TABLE_BUS_ERROR ? fail_delivery_descriptor : abort_delivery_descriptor,
+                    update_table};
                 unsigned sr = COMPUTE_SR_FROM_CPU_STATE();
                 cpu_state.vbr = vector_base;
                 unsigned shift = page8k ? 13 : 12;
@@ -280,26 +294,28 @@ static void ordinary_delivery_translation(unsigned mode)
                 put(stack_pte, 4, (stack & ~((1u << shift) - 1)) | 0x19);
                 put(vector_pte, 4, 0x10019);
                 memset(ram + stack, 0xa5, 12);
-                fail_at = physical_abort ? fault_pte : ~0u;
-                if (!physical_abort)
+                fail_at = ~0u;
+                if (fault == MMU040_INVALID)
                     put(fault_pte, 4, 0);
+                else if (fault == MMU040_WRITE_PROTECTED)
+                    put(fault_pte, 4, get(fault_pte, 4) | 4);
+                else
+                    fail_at = fault_pte;
 
                 Syn68kIntegerStep record = {
                     .vector = vector, .format = 2, .exception_pc = 0x12345678, .fault_address = 0x10203040};
                 Syn68kMappedDelivery delivery;
                 assert(syn68k_mapped_exception_enter(&cpu, &record, 0, &delivery));
-                assert(delivery.reason == (physical_abort ? SYN68K_DELIVERY_DOUBLE_FAULT : SYN68K_DELIVERY_ACCESS_FAULT));
-                assert(cpu.halted == (physical_abort ? SYN68K_HALT_DOUBLE_FAULT : SYN68K_HALT_NONE));
+                assert(delivery.reason == SYN68K_DELIVERY_DOUBLE_FAULT && cpu.halted == SYN68K_HALT_DOUBLE_FAULT);
                 assert(cpu.pc == 0x8000 && EM_A7 == stack && delivery.stacking == stacking);
-                assert(delivery.access.translation.fault == (physical_abort ? MMU040_PHYSICAL_ABORT : MMU040_INVALID));
+                assert(delivery.access.translation.fault == fault);
                 assert(delivery.access.translation.descriptor_address == fault_pte);
                 assert(delivery.access.request == (stacking ? stack : vector_address) && delivery.access.fc == 5 &&
                        delivery.access.writing == stacking && !delivery.access.completed);
                 assert(get(stack, 4) == (stacking ? 0xa5a5a5a5u : (sr << 16) | 0x1234u));
                 assert(get(stack + 4, 4) == (stacking ? 0xa5a5a5a5u : 0x56782014u));
                 assert(get(stack + 8, 4) == (stacking ? 0xa5a5a5a5u : 0x10203040u));
-                if (physical_abort)
-                    frozen(&cpu);
+                frozen(&cpu);
                 ++cases;
             }
 }
@@ -700,7 +716,7 @@ static void odd_exception_stacks(unsigned mode)
                 }
 }
 
-static void exception_stack_translation(unsigned mode, int aligned)
+static void exception_stack_translation(unsigned mode, int aligned, unsigned vector)
 {
     const unsigned boundary = 0xa000, prefix = aligned ? 4 : 3, stack = boundary - prefix;
     for (unsigned page8k = 0; page8k < 2; ++page8k)
@@ -726,7 +742,7 @@ static void exception_stack_translation(unsigned mode, int aligned)
                 memset(ram + 0x10000, 0xa5, 12 - prefix);
                 fail_at = ~0u;
 
-                Syn68kIntegerStep record = {.vector = 2, .format = 2, .exception_pc = 0x12345678};
+                Syn68kIntegerStep record = {.vector = vector, .format = 2, .exception_pc = 0x12345678};
                 Syn68kMappedDelivery delivery;
                 assert(syn68k_mapped_exception_enter(&cpu, &record, 0, &delivery));
                 assert(cpu.halted == SYN68K_HALT_DOUBLE_FAULT && cpu.pc == 0x8000 && EM_A7 == stack);
@@ -1302,8 +1318,10 @@ int main(int argc, char** argv)
         paged_fsave_restart(mode);
         aligned_rte_header_faults(mode);
         odd_exception_stacks(mode);
-        exception_stack_translation(mode, 0);
-        exception_stack_translation(mode, 1);
+        exception_stack_translation(mode, 0, 2);
+        exception_stack_translation(mode, 1, 2);
+        exception_stack_translation(mode, 0, 5);
+        exception_stack_translation(mode, 1, 5);
         odd_access_restart(mode);
         error_handler_prefetch(mode);
         ordinary_handler_prefetch(mode);

@@ -99,7 +99,7 @@ int syn68k_mapped_cpu_run(Syn68kMappedCPU* cpu, unsigned budget, Syn68kMappedRun
 
 enum Syn68kMappedDeliveryStop {
     SYN68K_DELIVERY_COMPLETE,
-    SYN68K_DELIVERY_ACCESS_FAULT,
+    SYN68K_DELIVERY_ACCESS_FAULT, /* Legacy delivery result value. */
     SYN68K_DELIVERY_DOUBLE_FAULT,
     SYN68K_DELIVERY_UNSUPPORTED,
     SYN68K_DELIVERY_BAD_REQUEST,
@@ -136,9 +136,9 @@ int syn68k_mapped_cpu_reset(Syn68kMappedCPU* cpu, Syn68kMappedDelivery* result);
    With aligned transfers enabled, a longword-aligned stack writes the
    frame header as two longwords. The failing transfer reports its own
    aligned request and size, including the combined SR/PC and PC/format.
-   Access failures retain completed writes and report the failing transfer;
-   descriptor lockup latches the CPU halt and reports HALTED. A double fault
-   retains DOUBLE_FAULT and latches the halt as well. For an odd handler PC
+   Frame-write and vector-read failures retain completed writes, report the
+   failing transfer, and latch the double-bus-fault halt. A descriptor lockup
+   latches its own halt reason and reports HALTED. For an odd handler PC
    during access/address-error delivery, access describes the rejected prefetch
    without a completed bus cycle. The stream runner prefetches four aligned
    longwords before executing a handler or reporting a pending interrupt.

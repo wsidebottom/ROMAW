@@ -1191,17 +1191,16 @@ double_fault:
     return 1;
 }
 
-static int delivery_fault(Syn68kMappedCPU* cpu, Syn68kMappedDelivery* result, Syn68kMMU040Access access, int stacking,
-                          int error_delivery)
+static int delivery_fault(Syn68kMappedCPU* cpu, Syn68kMappedDelivery* result, Syn68kMMU040Access access, int stacking)
 {
-    int double_fault = error_delivery || physical_access_fault(&access);
-    result->reason = double_fault ? SYN68K_DELIVERY_DOUBLE_FAULT : SYN68K_DELIVERY_ACCESS_FAULT;
     if (descriptor_lockup(&access)) {
         halt_cpu(cpu, SYN68K_HALT_DESCRIPTOR_LOCKUP);
         result->reason = SYN68K_DELIVERY_HALTED;
     }
-    else if (result->reason == SYN68K_DELIVERY_DOUBLE_FAULT)
+    else {
         halt_cpu(cpu, SYN68K_HALT_DOUBLE_FAULT);
+        result->reason = SYN68K_DELIVERY_DOUBLE_FAULT;
+    }
     result->stacking = stacking;
     result->access = access;
     return 0;
@@ -1227,7 +1226,7 @@ static Syn68kMMU040Access exception_access(Syn68kMappedCPU* cpu, uint32 address,
 }
 
 static int push_frame(Syn68kMappedCPU* cpu, const Syn68kIntegerStep* record, uint16 sr, unsigned format,
-                      Syn68kMappedDelivery* result, int error_delivery)
+                      Syn68kMappedDelivery* result)
 {
     unsigned length = format <= 1 ? 8 : format == 7 ? 60 : 12;
     EM_A7 -= length;
@@ -1250,7 +1249,7 @@ static int push_frame(Syn68kMappedCPU* cpu, const Syn68kIntegerStep* record, uin
         uint32 value = values[i];
         Syn68kMMU040Access access = exception_access(cpu, EM_A7 + offsets[i], sizes[i], 1, &value);
         if (access.translation.fault != MMU040_OK || access.bus_error)
-            return delivery_fault(cpu, result, access, 1, error_delivery);
+            return delivery_fault(cpu, result, access, 1);
     }
     if (format == 7) {
         uint16 ssw = 0;
@@ -1350,7 +1349,7 @@ static int push_frame(Syn68kMappedCPU* cpu, const Syn68kIntegerStep* record, uin
             }
             Syn68kMMU040Access access = exception_access(cpu, EM_A7 + offset, 4, 1, &value);
             if (access.translation.fault != MMU040_OK || access.bus_error)
-                return delivery_fault(cpu, result, access, 1, error_delivery);
+                return delivery_fault(cpu, result, access, 1);
         }
     }
     return 1;
@@ -1429,7 +1428,6 @@ int syn68k_mapped_exception_enter(Syn68kMappedCPU* cpu, const Syn68kIntegerStep*
     cpu->handler_vector = 0;
     cpu->handler_interrupt = 0;
     cpu->stopped = 0; // Accepted exception entry resumes a stopped processor.
-    int error_delivery = interrupt_level || record->vector == 2 || record->vector == 3;
     uint16 old_sr = COMPUTE_SR_FROM_CPU_STATE();
     uint16 next_sr = (old_sr & 0x3FFF) | SR_SUPERVISOR_BIT;
     if (interrupt_level)
@@ -1439,7 +1437,7 @@ int syn68k_mapped_exception_enter(Syn68kMappedCPU* cpu, const Syn68kIntegerStep*
     unsigned format = record->format;
     if (interrupt_level) {
         if ((old_sr & 0x3000) == 0x3000) {
-            if (!push_frame(cpu, record, old_sr, 0, result, error_delivery))
+            if (!push_frame(cpu, record, old_sr, 0, result))
                 return 1;
             format = 1;
         }
@@ -1449,19 +1447,19 @@ int syn68k_mapped_exception_enter(Syn68kMappedCPU* cpu, const Syn68kIntegerStep*
         SWITCH_A7(previous_sr, next_sr);
     }
     uint16 stacked_sr = record->rte_user_trace ? old_sr | SR_SUPERVISOR_BIT : old_sr;
-    if (!push_frame(cpu, record, stacked_sr, format, result, error_delivery))
+    if (!push_frame(cpu, record, stacked_sr, format, result))
         return 1;
     uint32 target = 0;
     Syn68kMMU040Access access = exception_access(cpu, cpu_state.vbr + record->vector * 4, 4, 0, &target);
     if (access.translation.fault != MMU040_OK || access.bus_error) {
-        delivery_fault(cpu, result, access, 0, error_delivery);
+        delivery_fault(cpu, result, access, 0);
         return 1;
     }
-    if ((target & 1) && error_delivery) {
+    if ((target & 1) && (interrupt_level || record->vector == 2 || record->vector == 3)) {
         /* The first handler prefetch would raise an address error during
            access/address-error delivery. No instruction bus cycle occurs. */
         Syn68kMMU040Access odd = {.logical = target, .request = target, .size = 2, .fc = 6};
-        delivery_fault(cpu, result, odd, 0, error_delivery);
+        delivery_fault(cpu, result, odd, 0);
         return 1;
     }
     cpu->pc = target;
