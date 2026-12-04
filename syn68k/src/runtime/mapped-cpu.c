@@ -571,8 +571,7 @@ static unsigned prefetch_index(const Syn68kMappedCPU* cpu, unsigned count, uint3
 static void retain_prefetch(Syn68kMappedCPU* cpu, unsigned count, unsigned index)
 {
     cpu->prefetch_valid = count - index;
-    memmove(cpu->prefetch_access, cpu->prefetch_access + index,
-            cpu->prefetch_valid * sizeof cpu->prefetch_access[0]);
+    memmove(cpu->prefetch_access, cpu->prefetch_access + index, cpu->prefetch_valid * sizeof cpu->prefetch_access[0]);
 }
 
 int syn68k_mapped_cpu_run(Syn68kMappedCPU* cpu, unsigned budget, Syn68kMappedRun* result)
@@ -700,8 +699,8 @@ int syn68k_mapped_cpu_run(Syn68kMappedCPU* cpu, unsigned budget, Syn68kMappedRun
             uint16 ssw;
             if (first_handler_fetch && syn68k_mmu040_access_ssw(&context.access, &ssw))
                 result->step.restartable_read = 1;
-            if (!cpu->movem_pending && syn68k_mmu040_cache_push_ssw(&context.access, &ssw) &&
-                !bus.write_attempted && !bus.callback_state_changed && unchanged_results(&before, 0, 16)) {
+            if (!cpu->movem_pending && syn68k_mmu040_cache_push_ssw(&context.access, &ssw) && !bus.write_attempted &&
+                !bus.callback_state_changed && unchanged_results(&before, 0, 16)) {
                 result->step.next = cpu->pc;
                 result->step.cache_restart = 1;
             }
@@ -864,6 +863,8 @@ int syn68k_mapped_cpu_run(Syn68kMappedCPU* cpu, unsigned budget, Syn68kMappedRun
             result->step.format = 2;
             result->step.exception_pc = cpu->pc;
             result->step.fault_address = reference & ~1u;
+            result->step.rte_user_trace =
+                opcode == 0x4e73 && !(cpu_state.sr & SR_SUPERVISOR_BIT) && (cpu_state.sr & 0xc000);
         }
         if (!result->step.vector && trace_scope && instruction_traced(before.sr, trace_flow)) {
             result->step.vector = 9;
@@ -1256,6 +1257,11 @@ int syn68k_mapped_exception_enter(Syn68kMappedCPU* cpu, const Syn68kIntegerStep*
         result->reason = SYN68K_DELIVERY_HALTED;
         return 1;
     }
+    if (record->rte_user_trace &&
+        (record->rte_user_trace != 1 || record->vector != 3 || record->format != 2 || record->forced_trace)) {
+        result->reason = SYN68K_DELIVERY_UNSUPPORTED;
+        return 1;
+    }
     if ((!record->forced_trace && record->forced_trace_pc) ||
         (record->forced_trace &&
          (record->forced_trace != 1 || (record->forced_trace_pc & 1) || !forced_exception(record) ||
@@ -1298,7 +1304,8 @@ int syn68k_mapped_exception_enter(Syn68kMappedCPU* cpu, const Syn68kIntegerStep*
         cpu_state.sr = next_sr & ~31;
         SWITCH_A7(previous_sr, next_sr);
     }
-    if (!push_frame(cpu, record, old_sr, format, result))
+    uint16 stacked_sr = record->rte_user_trace ? old_sr | SR_SUPERVISOR_BIT : old_sr;
+    if (!push_frame(cpu, record, stacked_sr, format, result))
         return 1;
     uint32 target = 0;
     Syn68kMMU040Access access = exception_access(cpu, cpu_state.vbr + record->vector * 4, 4, 0, &target);

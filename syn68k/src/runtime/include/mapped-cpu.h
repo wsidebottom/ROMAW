@@ -31,6 +31,7 @@ enum Syn68kMappedStop {
 };
 
 enum Syn68kMappedHalt { SYN68K_HALT_NONE, SYN68K_HALT_DESCRIPTOR_LOCKUP, SYN68K_HALT_DOUBLE_FAULT };
+
 enum { SYN68K_MAPPED_PREFETCH_WORDS = 8 };
 
 typedef struct {
@@ -118,6 +119,9 @@ typedef struct {
    The trace frame retains the forced handler PC and original instruction EA;
    guest RTE returns through both frames. Access/address, illegal, privilege,
    format and FPU numeric/preinstruction exceptions do not use this marker.
+   An odd RTE target with restored user trace stacks the address error with
+   the supervisor bit set. Live SR and stack-bank selection still follow the
+   restored status and normal exception entry.
    Access failures retain completed writes and report the failing transfer;
    descriptor lockup latches the CPU halt and reports HALTED. A double fault
    retains DOUBLE_FAULT and latches the halt as well. For an odd handler PC

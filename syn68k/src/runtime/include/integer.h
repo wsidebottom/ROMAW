@@ -90,6 +90,8 @@ typedef struct {
        that exception first, then trace, before its handler executes. */
     unsigned forced_trace;
     uint32_t forced_trace_pc;
+    /* Odd RTE target with restored user trace sets S in the stacked SR. */
+    unsigned rte_user_trace;
 } Syn68kIntegerStep;
 
 /* Internal MULU/MULS/DIVU/DIVS, MOVEM/MOVES/MOVEP, JSR/JMP/LEA/PEA and
@@ -105,12 +107,13 @@ typedef struct {
 int syn68k_integer_step(uint32_t pc, Syn68kMMU040Memory* memory, Syn68kIntegerStep* result);
 /* Same dispatch after an opcode fetched by the mapped stream romaw. */
 int syn68k_integer_step_decoded(uint32_t pc, unsigned opcode, Syn68kMMU040Memory* memory, Syn68kIntegerStep* result);
+
 static inline int status040_opcode(unsigned opcode)
 {
     unsigned family = opcode & 0xffc0;
     return (opcode & 0xfff0) == 0x4e60 || family == 0x40c0 || family == 0x42c0 || family == 0x44c0 ||
-           family == 0x46c0 || opcode == 0x027c || opcode == 0x007c || opcode == 0x0a7c ||
-           opcode == 0x023c || opcode == 0x003c || opcode == 0x0a3c;
+           family == 0x46c0 || opcode == 0x027c || opcode == 0x007c || opcode == 0x0a7c || opcode == 0x023c ||
+           opcode == 0x003c || opcode == 0x0a3c;
 }
 
 static inline int muldiv040_opcode(unsigned opcode)
@@ -143,8 +146,8 @@ static inline int branch040_opcode(unsigned opcode)
 
 static inline int stack040_opcode(unsigned opcode)
 {
-    return (opcode & 0xfff0) == 0x4e50 || (opcode & 0xfff8) == 0x4808 ||
-           opcode == 0x4e74 || opcode == 0x4e75 || opcode == 0x4e77;
+    return (opcode & 0xfff0) == 0x4e50 || (opcode & 0xfff8) == 0x4808 || opcode == 0x4e74 || opcode == 0x4e75 ||
+           opcode == 0x4e77;
 }
 
 static inline int moves040_opcode(unsigned opcode)

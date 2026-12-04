@@ -1,3 +1,17 @@
+/*+===================================================================
+  File:      mapped-rte-user-test.c
+
+  Summary:   Exercises mapped RTE stack-bank transitions, access-error recovery, and address errors.
+
+  Classes:   None.
+
+  Functions: main (test entry point); __wrap_syn68k_integer_step_decoded (native-path guard).
+
+  Origin:    Syn68k regression suite.
+
+  Copyright and Legal notices: MIT license identifier below.
+===================================================================+*/
+
 /* SPDX-License-Identifier: MIT */
 /* RTE format-1 progress across user/supervisor stacks and later access faults.
  */
@@ -13,6 +27,7 @@ int __wrap_syn68k_integer_step_decoded(uint32 pc, unsigned op, Syn68kMMU040Memor
     assert(op != 0x4e73 || !require_native_rte);
     return __real_syn68k_integer_step_decoded(pc, op, bus, step);
 }
+
 static uint32_t invalidate_ssw = UINT32_MAX, invalidate_pte, invalidate_page;
 
 static int invalidate_after_ssw(void* opaque, uint32_t address, unsigned char* bytes, unsigned size,
@@ -32,8 +47,7 @@ static unsigned header_faults(void)
 {
     const struct {
         unsigned offset, size, partial, internal;
-    } fields[] = {{0, 2, 0, 0}, {2, 4, 0, 0}, {6, 2, 0, 0}, {12, 2, 0, 0},
-                  {2, 4, 2, 0}, {8, 4, 0, 1}, {8, 4, 2, 1}};
+    } fields[] = {{0, 2, 0, 0}, {2, 4, 0, 0}, {6, 2, 0, 0}, {12, 2, 0, 0}, {2, 4, 2, 0}, {8, 4, 0, 1}, {8, 4, 2, 1}};
 
     unsigned passed = 0;
     for (unsigned config = 0; config < 4; ++config)
@@ -311,6 +325,78 @@ static unsigned cache_faults(void)
     return passed;
 }
 
+static unsigned odd_traced_targets(void)
+{
+    const unsigned formats[] = {0, 2, 3, 7};
+    unsigned passed = 0;
+    for (unsigned config = 0; config < 4; ++config)
+        for (unsigned page = 0; page < 2; ++page)
+            for (unsigned master = 0; master < 2; ++master)
+                for (unsigned trace = 0; trace < 4; ++trace)
+                    for (unsigned f = 0; f < sizeof formats / sizeof *formats; ++f)
+                        for (unsigned odd = 0; odd < 2; ++odd) {
+                            const unsigned format = formats[f], length = format == 7 ? 60 : format ? 12 : 8;
+                            const unsigned initial_sp = 0x20180, user_sp = 0x30080, entry = 0x10000;
+                            const unsigned saved_sr = (trace << 14) | 0x513;
+                            const unsigned target = 0x100c0, handler = 0x10040;
+                            memory.native = NULL;
+                            memory.cache = NULL;
+                            fixture(page, 1);
+                            memory.aligned_transfers = 1;
+                            supervisor = 0;
+                            put32(pte(0x10000), 0xc001);
+                            supervisor = 1;
+                            set_status((master ? 0x3000 : 0x2000) | 7);
+                            EM_A7 = initial_sp;
+                            cpu_state.isp = master ? 0x20100 : initial_sp;
+                            cpu_state.msp = master ? initial_sp : 0x20100;
+                            cpu_state.usp = user_sp;
+                            cpu_state.vbr = 0x20000;
+                            code_word(entry, 0x4e73);
+                            put32(physical(cpu_state.vbr + 12), handler);
+                            code_word(handler, 0x4e73);
+                            code_word(initial_sp, saved_sr);
+                            put32(physical(initial_sp + 2), target | odd);
+                            code_word(initial_sp + 6, format << 12);
+                            put32(physical(initial_sp + 8), 0);
+                            code_word(initial_sp + 12, 0);
+                            Syn68kMMU040Native native;
+                            if (config & 2)
+                                assert(syn68k_native040_memory(&memory, &native, (Syn68kNative040RAM){0}));
+                            require_native_rte = config & 1;
+                            Syn68kMappedCPU cpu = {.pc = entry, .memory = &memory, .native = config & 1};
+                            Syn68kMappedRun run;
+                            assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+                            assert(EM_A7 == user_sp && status() == saved_sr);
+                            assert((master ? cpu_state.msp : cpu_state.isp) == initial_sp + length);
+                            if (!odd) {
+                                assert(run.reason == SYN68K_MAPPED_BUDGET && run.completed == 1 && cpu.pc == target);
+                                ++passed;
+                                continue;
+                            }
+                            assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.step.vector == 3 && !run.completed);
+                            assert(run.step.format == 2 && run.step.exception_pc == entry &&
+                                   run.step.fault_address == target);
+                            Syn68kMappedDelivery delivery;
+                            assert(syn68k_mapped_exception_enter(&cpu, &run.step, 0, &delivery));
+                            assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == handler);
+                            const unsigned frame = (master ? 0x20100 : initial_sp + length) - 12;
+                            assert(EM_A7 == frame && cpu_state.usp == user_sp);
+                            assert(mapped_value(frame, 2) == (saved_sr | (trace ? 0x2000 : 0)));
+                            assert(mapped_value(frame + 2, 4) == entry && mapped_value(frame + 6, 2) == 0x200c &&
+                                   mapped_value(frame + 8, 4) == target);
+                            put32(physical(frame + 2), target);
+                            assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+                            assert(run.reason == SYN68K_MAPPED_BUDGET && run.completed == 1 && cpu.pc == target);
+                            assert(status() == (saved_sr | (trace ? 0x2000 : 0)) &&
+                                   EM_A7 == (trace ? frame + 12 : user_sp));
+                            ++passed;
+                        }
+    memory.native = NULL;
+    memory.aligned_transfers = 0;
+    return passed;
+}
+
 int main(int argc, char** argv)
 {
     assert(argc == 1 || argc == 2 || argc == 3);
@@ -318,6 +404,7 @@ int main(int argc, char** argv)
     uint64_t compiled = syn68k_native_compile_count(), hits = syn68k_aot_hit_count();
     unsigned count = cache_faults();
     count += header_faults();
+    count += odd_traced_targets();
     uint64_t emitted = syn68k_native_compile_count() - compiled, loaded = syn68k_aot_hit_count() - hits;
     if (argc == 3)
         assert(atoi(argv[2]) ? !emitted && loaded : emitted);
