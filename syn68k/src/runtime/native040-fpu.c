@@ -135,7 +135,9 @@ static void restore_writeback(Syn68kNative040Restore* packet)
     int unsupported = syn68k_fpu_restore_unsupported(image, size, stages, command);
     int software_completed = software && (image[size - 28] & 1) && (image[size - 27] & 0x80);
     int conversion = size == 100 && image[8] == 0xfe;
-    if ((!stages && (!conversion || !arithmetic)) || ((stages & 4) && !moveout && !arithmetic && !software && !unsupported) ||
+    /* A stale conversion marker without an arithmetic command leaves a
+       stage-free frame quiescent, just like the checked restore. */
+    if ((!stages && !conversion) || ((stages & 4) && !moveout && !arithmetic && !software && !unsupported) ||
         ((stages & 2) && size != 100))
         return;
     unsigned format = command >> 10 & 7;
