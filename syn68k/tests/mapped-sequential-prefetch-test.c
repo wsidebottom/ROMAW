@@ -110,6 +110,36 @@ static void partial_prefetch_restart(unsigned mode)
     assert(run.completed == 1 && cpu.pc == 0x8014 && EM_D0 == 1 && EM_D1 == 2);
 }
 
+static void pending_snan_before_extension_fault(unsigned mode)
+{
+    Syn68kMappedCPU cpu = setup(mode);
+    cpu.pc = 0x800c;
+    cpu_state.cacr = 0;
+    memory.cache = NULL;
+    memory.read = fetch_record;
+    Syn68kMMU040Native split = memory.native ? *memory.native : (Syn68kMMU040Native){0};
+    original_native = split;
+    split.read = partial_fetch;
+    memory.native = &split;
+    reads = partial_fetches = 0;
+
+    cpu_state.fpu.regs[0] = (Syn68kFP80){0x7fff, UINT64_C(0x8123456789abcdef)};
+    cpu_state.fpu.fpcr = 0x4000;
+    EM_D0 = 0x12345678;
+    put(0x800c, 2, 0xf200);
+    put(0x800e, 2, 0x6400); /* FMOVE.S FP0,D0 posts SNAN. */
+    put(0x8010, 2, 0xf280); /* FNOP opcode survives the speculative fault. */
+    put(0x8012, 2, 0);
+
+    Syn68kMappedRun run;
+    assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+    assert(run.completed == 1 && cpu.pc == 0x8010 && EM_D0 == 0x12345678 && partial_fetches == 1);
+    assert(cpu_state.fpu.pending_vector == 54 && cpu.prefetch_valid == 2 && cpu.prefetch_access[1].bus_error);
+    assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+    assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.completed == 0 && run.step.vector == 54 &&
+           run.step.format == 0 && run.step.exception_pc == 0x8010 && partial_fetches == 1);
+}
+
 static int byte_immediate_fault;
 static unsigned byte_immediate_cycles;
 
@@ -303,6 +333,8 @@ int main(int argc, char** argv)
     for (unsigned mode = 0; mode < 3; ++mode)
         partial_prefetch_restart(mode);
     for (unsigned mode = 0; mode < 3; ++mode)
+        pending_snan_before_extension_fault(mode);
+    for (unsigned mode = 0; mode < 3; ++mode)
         for (int fault = 0; fault < 2; ++fault)
             byte_immediate(mode, fault);
     for (unsigned mode = 0; mode < 3; ++mode) {
@@ -310,6 +342,6 @@ int main(int argc, char** argv)
         status_discards_fault(mode);
     }
     printf(
-        "43 guest FPU, retained opcode, split branch, partial fetch and SR refill cases passed; emitted=%llu hits=%llu\n",
+        "46 guest FPU, retained opcode, split branch, partial fetch and SR refill cases passed; emitted=%llu hits=%llu\n",
         (unsigned long long)syn68k_native_compile_count(), (unsigned long long)syn68k_aot_hit_count());
 }
