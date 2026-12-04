@@ -126,10 +126,11 @@ static void rte_checks(void)
 {
     Syn68kNative040Entry entry = syn68k_native040_entry(NATIVE040_RTE);
     assert(entry);
+    const unsigned fault_offsets[] = {99, 8, 12, 6};
     for (unsigned continuation = 0; continuation < 2; ++continuation)
-        for (unsigned fault = 0; fault < 3; ++fault) {
+        for (unsigned fault = 0; fault < sizeof fault_offsets / sizeof *fault_offsets; ++fault) {
             RTEMemory stack = {.frame = {0x20, 0x15, 0, 0, 0x30, 0, 0x70, 8, 0x12, 0x34, 0x56, 0x78},
-                               .failed_offset = fault == 1 ? 8 : fault == 2 ? 12 : 99};
+                               .failed_offset = fault_offsets[fault]};
             stack.frame[12] = continuation ? 0x10 : 0;
             Syn68kMMU040 mmu = {0};
             Syn68kMMU040Memory memory = {.mmu = &mmu, .opaque = &stack, .read = rte_stack_read};
@@ -138,16 +139,18 @@ static void rte_checks(void)
             Syn68kNative040MMU bus = {.memory = &memory};
             Syn68kNative040RTE packet = {.cpu = &cpu, .memory = &bus, .pc = 0x2000};
             entry(&packet);
-            assert(stack.calls == (continuation && fault != 2 ? 5u : 4u));
+            assert(stack.calls == (fault == 3 ? 3u : continuation && fault != 2 ? 5u : 4u));
             assert(stack.addresses[0] == 0x1000 && stack.addresses[1] == 0x1002 &&
-                   stack.addresses[2] == 0x1006 && stack.addresses[3] == 0x100c);
+                   stack.addresses[2] == 0x1006);
+            if (stack.calls >= 4)
+                assert(stack.addresses[3] == 0x100c);
             if (stack.calls == 5)
                 assert(stack.addresses[4] == 0x1008);
-            if (fault == 2 || (fault == 1 && continuation)) {
+            if (fault >= 2 || (fault == 1 && continuation)) {
                 assert(packet.step.vector == 2 && packet.step.format == 7 && packet.step.next == 0x2000 &&
                        packet.step.fault_address == 0x1000 + stack.failed_offset && packet.step.access.bus_error);
-                assert(packet.step.rte_internal_fault == (fault == 1) &&
-                       packet.step.restartable_read == (fault == 2) && cpu.regs[15].ul.n == 0x1000);
+                assert(packet.step.rte_internal_fault == (fault != 3) &&
+                       packet.step.restartable_read == (fault == 3) && cpu.regs[15].ul.n == 0x1000);
             }
             else {
                 assert(!packet.step.vector && packet.step.next == 0x3000 && cpu.regs[15].ul.n == 0x103c &&
@@ -157,7 +160,7 @@ static void rte_checks(void)
                     assert(packet.step.movem_ea == 0x12345678);
             }
         }
-    puts("6 emitted RTE frame-order, continuation and double-fault cases passed");
+    puts("8 emitted RTE frame-order, continuation and double-fault cases passed");
 }
 int main(void)
 {

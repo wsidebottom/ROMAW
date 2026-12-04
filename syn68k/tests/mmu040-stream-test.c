@@ -5334,11 +5334,19 @@ static void guest_rte_progress_restarts(void)
                         Syn68kMappedRun run;
                         Syn68kMappedDelivery delivery;
                         assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
-                        assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.step.vector == 2 &&
-                               run.step.restartable_read && EM_A7 == next && status() == prefix_sr);
+                        assert(run.step.vector == 2 && EM_A7 == next && status() == prefix_sr);
                         if (master)
                             assert(cpu_state.isp == first + 8);
                         fail_physical = UINT32_MAX;
+                        if (offsets[at] == 12 && physical_fault) {
+                            assert(run.reason == SYN68K_MAPPED_HALTED && cpu.halted == SYN68K_HALT_DOUBLE_FAULT &&
+                                   run.step.rte_internal_fault && !run.step.restartable_read);
+                            assert(!run.completed && cpu.pc == 0x10000 && run.step.access.bus_error &&
+                                   run.step.access.request == fault && !memcmp(&expected, &cpu_state.fpu, sizeof expected));
+                            ++cases;
+                            continue;
+                        }
+                        assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.step.restartable_read);
                         assert(syn68k_mapped_exception_enter(&cpu, &run.step, 0, &delivery));
                         assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && EM_A7 == next - 60);
                         assert(syn68k_mapped_cpu_run(&cpu, 3, &run));
@@ -5416,7 +5424,7 @@ static void rte_callback_restarts(void)
         code_word(0x10040, 0x4e73);
         cpu_state.vbr = 0x20000;
         put32(physical(cpu_state.vbr + 8), 0x10040);
-        fail_physical = physical(frame + 12);
+        fail_physical = physical(frame + 6);
         fault_fpu_mutation = mutation;
         Syn68kMappedCPU cpu = {.pc = 0x10000, .memory = &memory, .native = native_execution};
         Syn68kMappedRun run;
@@ -5458,7 +5466,7 @@ static void rte_address_callback_restarts(void)
             cpu_state.vbr = 0x20000;
             put32(physical(cpu_state.vbr + 8), 0x10040);
             unsigned original = EM_AREG(reg);
-            fail_physical = read_callback_address = physical(frame + 12);
+            fail_physical = read_callback_address = physical(frame + 6);
             read_callback_kind = 1;
             read_callback_register = reg;
             read_callback_mask = 0x200;
