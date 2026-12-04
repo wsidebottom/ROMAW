@@ -25,6 +25,29 @@ static int fetch_record(void* o, uint32_t addr, unsigned char* bytes, unsigned s
     return physical_read(o, addr, bytes, size, attrs, fc);
 }
 
+static void retained_opcode(unsigned mode)
+{
+    Syn68kMappedCPU cpu = setup(mode);
+    cpu.pc = 0x800e;
+    cpu_state.cacr = 0;
+    memory.cache = NULL;
+    memory.read = fetch_record;
+    if (mode == 2)
+        native.ram = (Syn68kNative040RAM){0};
+    reads = 0;
+    put(0x800e, 2, 0x4e71); /* NOP */
+    put(0x8010, 2, 0x4e71); /* NOP */
+    put(0x8012, 2, 0x7002); /* MOVEQ #2,D0 */
+    Syn68kMappedRun run;
+    assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+    assert(run.completed == 1 && cpu.pc == 0x8010 && reads == 1);
+    put(0x8012, 2, 0x7003);
+    assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+    assert(run.completed == 1 && cpu.pc == 0x8012 && reads == 1);
+    assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
+    assert(run.completed == 1 && cpu.pc == 0x8014 && EM_D0 == 2 && reads == 1);
+}
+
 int main(int argc, char** argv)
 {
     assert(argc <= 2);
@@ -69,6 +92,8 @@ int main(int argc, char** argv)
         assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
         assert(run.completed == 1 && EM_D0 == 2);
     }
-    printf("4 guest FPU and split branch prefetch cases passed; emitted=%llu hits=%llu\n",
+    for (unsigned mode = 0; mode < 3; ++mode)
+        retained_opcode(mode);
+    printf("7 guest FPU, retained opcode and split branch prefetch cases passed; emitted=%llu hits=%llu\n",
            (unsigned long long)syn68k_native_compile_count(), (unsigned long long)syn68k_aot_hit_count());
 }
