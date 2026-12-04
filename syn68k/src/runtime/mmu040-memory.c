@@ -5,7 +5,8 @@
 
   Classes:   None.
 
-  Functions: syn68k_mmu040_access_ssw, syn68k_mmu040_read, syn68k_mmu040_write, syn68k_mmu040_write_rmw
+  Functions: syn68k_mmu040_access_ssw, syn68k_mmu040_read, syn68k_mmu040_write, syn68k_mmu040_write_rmw,
+             syn68k_mmu040_move16 and syn68k_mmu040_move16_pair.
 
   Origin:    Existing repository source in syn68k/src/runtime; original attribution and provenance comments are
              preserved below.
@@ -17,6 +18,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Logical operand access over the separate physical operand/descriptor buses. */
 #include "mmu040-memory.h"
+#include <stddef.h>
 #if defined(SYN68K_NATIVE040_TEMPLATE)
 #include "native040-flat.h"
 #endif

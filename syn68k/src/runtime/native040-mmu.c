@@ -6,7 +6,7 @@
   Classes:   None.
 
   Functions: Build-time native040_bind_memory, packet read/write/write_rmw/span/translate/ptest/flush/control/reset roots
-             and typed native040_bus_read/write/write_rmw roots.
+             and typed native040_bus_read/write/write_rmw/move16/move16_pair roots.
 
   Origin:    Original ARDI Executor direct 68040 lowering; uses maintained MMU and floating arithmetic.
 
