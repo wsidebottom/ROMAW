@@ -1,3 +1,13 @@
+/*+===================================================================
+  File:      mapped-locked-unaligned-test.c
+
+  Summary:   Exercise mapped 68040 unaligned locked transfers, access frames, and guest writeback recovery.
+  Classes:   None.
+  Functions: main (grouped regression entry point).
+  Origin:    ROMAW mapped 68040 regression suite.
+  Copyright and Legal notices: MIT license identifier below.
+===================================================================+*/
+
 /* SPDX-License-Identifier: MIT */
 /* Full scalar writebacks survive unaligned locked bus and second-page faults. */
 #define main cached_cpu_probe_unused
@@ -6,6 +16,10 @@
 
 static unsigned model_calls, layout, nbytes, pair, first, second, capture, rmw_reads, expected_reads, deny_reads;
 static unsigned fail_bus, fail_skip, fail_at, protect_at, protected_pte, protected_value, repair_value;
+
+enum DescriptorAbort { NO_DESCRIPTOR_ABORT, DESCRIPTOR_READ_ABORT, DESCRIPTOR_UPDATE_ABORT };
+static enum DescriptorAbort descriptor_abort;
+static unsigned descriptor_aborts;
 static Syn68kCache040Bus physical;
 Syn68kMMU040Result __real_syn68k_mmu040_translate(Syn68kMMU040*, const Syn68kMMU040Bus*, uint32_t, unsigned, int);
 
@@ -147,6 +161,10 @@ static int cycle_write(void* opaque, uint32_t a, const unsigned char* bytes, uns
 static int table_read(void* opaque, uint32_t a, uint32_t* v)
 {
     assert(opaque == ram);
+    if (capture && !protect_at && descriptor_abort == DESCRIPTOR_READ_ABORT && a == protected_pte) {
+        ++descriptor_aborts;
+        return -1;
+    }
     *v = get(a, 4);
     return 1;
 }
@@ -154,6 +172,11 @@ static int table_read(void* opaque, uint32_t a, uint32_t* v)
 static int table_update(void* opaque, uint32_t a, uint32_t v, int locked)
 {
     assert(opaque == ram);
+    if (capture && !protect_at && descriptor_abort == DESCRIPTOR_UPDATE_ABORT && a == protected_pte) {
+        assert(!locked);
+        ++descriptor_aborts;
+        return -1;
+    }
     put(a, 4, locked ? get(a, 4) | v : v);
     return 1;
 }
@@ -207,6 +230,8 @@ static Syn68kMappedCPU fixture(unsigned mode, unsigned enabled, unsigned hit, un
             }
     capture = 1;
     rmw_reads = deny_reads = fail_bus = fail_skip = protect_at = 0;
+    descriptor_abort = NO_DESCRIPTOR_ABORT;
+    descriptor_aborts = 0;
     expected_reads = beats(first) + page_replay_reads(first) + (pair ? beats(second) + page_replay_reads(second) : 0);
     cpu_state.vbr = 0x7000;
     put(0x7008, 4, 0x8100);
@@ -395,7 +420,7 @@ static void exercise(unsigned mode)
                         for (unsigned which = 0; which < ((pair && !condition) ? 2u : 1u); ++which) {
                             unsigned target = pair && (condition || which) ? second : first;
                             unsigned tail = pair && !condition && !which;
-                            for (unsigned fault = 0; fault < 3; ++fault) {
+                            for (unsigned fault = 0; fault < 5; ++fault) {
                                 if (fault && layout != 1)
                                     continue;
                                 for (unsigned at = 0; at < (fault ? 2u : beats(target)); ++at)
@@ -442,7 +467,15 @@ static void exercise(unsigned mode)
                                                             (target & 0xff000000) == 0x04000000 ? 0x3000 : 0x3400;
                                                         protected_pte = base + (at ? 4 : 0);
                                                         repair_value = get(protected_pte, 4);
-                                                        protected_value = fault == 1 ? repair_value | 4 : 0;
+                                                        protected_value = fault == 1   ? repair_value | 4
+                                                                          : fault == 2 ? 0
+                                                                          : fault == 3 ? repair_value
+                                                                                       : repair_value & ~0x10u;
+                                                        if (fault >= 3) {
+                                                            descriptor_abort = fault == 3 ? DESCRIPTOR_READ_ABORT
+                                                                                          : DESCRIPTOR_UPDATE_ABORT;
+                                                            mmu.mmusr = 0x12345678;
+                                                        }
                                                         protect_at = expected_reads;
                                                     }
                                                     unsigned value =
@@ -480,6 +513,22 @@ static void exercise(unsigned mode)
                                                            run.step.access.logical == (uint32_t)(target + prefix));
                                                     assert(run.step.access.value == value && run.step.access.rmw &&
                                                            run.step.store_tail_valid == (tail ? 2u : 0u));
+                                                    if (fault >= 3) {
+                                                        const Syn68kMMU040Access* access = &run.step.access;
+                                                        assert(descriptor_aborts == 1 && mmu.mmusr == 0x12345678);
+                                                        assert(access->translation.fault == MMU040_PHYSICAL_ABORT &&
+                                                               access->translation.descriptor_address == protected_pte);
+                                                        assert(!access->bus_error && access->cache_table &&
+                                                               access->cache_exception &&
+                                                               access->cache.fault == CACHE040_OPERAND_FAULT);
+                                                        unsigned page = (target + prefix) >> 12;
+                                                        for (unsigned way = 0; way < 4; ++way) {
+                                                            const Syn68kMMU040Entry* entry =
+                                                                &mmu.atc[0][page & 15][way];
+                                                            assert(!entry->valid || entry->logical_page != page ||
+                                                                   entry->supervisor == user);
+                                                        }
+                                                    }
                                                     unsigned next = pair ? 0x8006 : 0x8004;
                                                     assert(cpu.pc == next && flags() == expected &&
                                                            EM_A0 == first + (!pair && form == 3 ? nbytes : 0));

@@ -1,3 +1,13 @@
+/*+===================================================================
+  File:      mmu040-cache-test.c
+
+  Summary:   Validate 68040 cached descriptor traffic, operand faults and native memory parity.
+  Classes:   None.
+  Functions: main (grouped regression entry point).
+  Origin:    ROMAW mapped 68040 regression suite.
+  Copyright and Legal notices: MIT license identifier below.
+===================================================================+*/
+
 /* SPDX-License-Identifier: MIT */
 /* Original cache-aware MMU operand/table-bus regressions, MC68040UM 3/4. */
 #include "mmu040-memory.h"
@@ -93,6 +103,21 @@ static int write_cycle(void* opaque, uint32_t address, const unsigned char* byte
     }
     memcpy(ram + address, bytes, size);
     return 1;
+}
+
+static int uncached_read(void* opaque, uint32_t address, unsigned char* bytes, unsigned size, uint32_t attributes,
+                         unsigned fc)
+{
+    Syn68kCache040Cycle cycle = {.attributes = attributes, .fc = fc};
+    unsigned inhibit;
+    return read_cycle(opaque, address, bytes, size, &cycle, &inhibit);
+}
+
+static int uncached_write(void* opaque, uint32_t address, const unsigned char* bytes, unsigned size,
+                          uint32_t attributes, unsigned fc)
+{
+    Syn68kCache040Cycle cycle = {.attributes = attributes, .fc = fc};
+    return write_cycle(opaque, address, bytes, size, &cycle);
 }
 
 static Syn68kCache040Bus physical = {.opaque = ram, .read_cycle = read_cycle, .write_cycle = write_cycle};
@@ -422,6 +447,50 @@ static void physical_table_aborts(void)
                 assert(!mmu.atc[0][4][way].valid);
             ++cases;
         }
+    memory.opaque = ram;
+    memory.read = uncached_read;
+    memory.write = uncached_write;
+    for (unsigned cached = 0; cached < 2; ++cached)
+        for (unsigned fault = 0; fault < 3; ++fault) {
+            fixture();
+            map_page(1);
+            memory.cache = cached ? &binding : NULL;
+            unsigned writing = fault == 2;
+            if (fault)
+                fail_table_write = 0x3010;
+            else
+                fail_table_read = 0x1000;
+            abort_table = 1;
+            mmu.mmusr = 0x12345678;
+            uint32_t value = 0xdeadbeef;
+            Syn68kMMU040Access access = access_memory(0x4000, 5, 4, writing, 0, &value);
+            assert(access.translation.fault == MMU040_PHYSICAL_ABORT && !access.bus_error && access.cache_exception);
+            assert(access.cache_table == cached && !access.completed && value == 0xdeadbeef);
+            assert(mmu.mmusr == 0x12345678 && !reads && !writes);
+            for (unsigned way = 0; way < 4; ++way)
+                assert(!mmu.atc[0][4][way].valid);
+            uint16_t ssw;
+            assert(syn68k_mmu040_access_ssw(&access, &ssw) && ssw == (writing ? 0x405 : 0x505));
+            Syn68kMMU040Access forged = access;
+            forged.cache_exception = 0;
+            assert(!syn68k_mmu040_access_ssw(&forged, &ssw));
+            forged = access;
+            forged.translation.descriptor_address ^= cached ? 4u : 2u;
+            assert(!syn68k_mmu040_access_ssw(&forged, &ssw));
+            forged = access;
+            forged.cache_table = 1;
+            forged.cache.fault = CACHE040_DESCRIPTOR_LOCKUP;
+            assert(!syn68k_mmu040_access_ssw(&forged, &ssw));
+            if (cached) {
+                forged = access;
+                forged.cache.cycle.traffic = CACHE040_NORMAL;
+                assert(!syn68k_mmu040_access_ssw(&forged, &ssw));
+            }
+            ++cases;
+        }
+    memory.opaque = NULL;
+    memory.read = NULL;
+    memory.write = NULL;
     memory.cache = &binding;
 }
 

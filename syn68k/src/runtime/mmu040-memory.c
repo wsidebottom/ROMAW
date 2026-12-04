@@ -564,6 +564,27 @@ int syn68k_mmu040_cache_push_ssw(const Syn68kMMU040Access* access, uint16_t* ssw
     return 1;
 }
 
+static int descriptor_bus_abort(const Syn68kMMU040Access* access)
+{
+    const Syn68kCache040Access* cache = &access->cache;
+    const Syn68kCache040Cycle* cycle = &cache->cycle;
+    unsigned descriptor = access->translation.descriptor_address;
+    if (access->cache_exception != 1 || access->bus_error || access->translation.status ||
+        access->translation.transparent || (descriptor & 3) || access->writing > 1 || access->rmw > 1 ||
+        access->logical != (uint32_t)(access->request + access->completed) ||
+        (access->fc != 1 && access->fc != 2 && access->fc != 5 && access->fc != 6) || cache->completed ||
+        cache->interrupt_level || cache->push_size)
+        return 0;
+    if (!access->cache_table)
+        return cache->fault == CACHE040_OK;
+    if (access->cache_table != 1 || cache->fault != CACHE040_OPERAND_FAULT || cache->bus_address != descriptor ||
+        cycle->kind != CACHE040_OPERAND || cycle->fc != 5 || cycle->burst || cycle->beat || cycle->way > 3)
+        return 0;
+    return (cycle->traffic == CACHE040_DESCRIPTOR && !cycle->attributes && !cycle->locked && !cycle->lock_end) ||
+           (cycle->traffic == CACHE040_LOCKED && cycle->attributes == 0x40 && cycle->locked == 1 &&
+            cycle->lock_end == 1);
+}
+
 int syn68k_mmu040_access_ssw(const Syn68kMMU040Access* access, uint16_t* ssw)
 {
     if (!access || !ssw || access->fc > 7 || (access->size != 1 && access->size != 2 && access->size != 4) ||
@@ -606,6 +627,14 @@ int syn68k_mmu040_access_ssw(const Syn68kMMU040Access* access, uint16_t* ssw)
     case MMU040_TABLE_BUS_ERROR:
     case MMU040_WRITE_PROTECTED:
     case MMU040_SUPERVISOR_ONLY:
+        atc = 1;
+        break;
+    case MMU040_PHYSICAL_ABORT:
+        /* A failed descriptor cycle keeps its physical diagnostic and skips
+           ATC publication. The guest frame describes the untranslated operand
+           (UM 8.4.6.2), including any completed first-page prefix. */
+        if (!descriptor_bus_abort(access))
+            return 0;
         atc = 1;
         break;
     default:
