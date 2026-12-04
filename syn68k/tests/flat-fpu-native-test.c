@@ -528,8 +528,8 @@ int main(int argc, char** argv)
         uint64 emissions = syn68k_native_compile_count() - emitted_before;
         uint64 hits = syn68k_aot_hit_count() - hits_before;
         unsigned expected_emissions = warm ? 0 : flat_compiled ? 20 : 10;
-        /* Three frame opcodes share a mapped-code slot and reload on the second pass. */
-        unsigned expected_hits = flat_compiled ? warm ? 117 : 97 : warm ? 13 : 3;
+        /* The mapped frame entries stay resident across both passes. */
+        unsigned expected_hits = flat_compiled ? warm ? 114 : 94 : warm ? 10 : 0;
         if (emissions != expected_emissions || hits != expected_hits)
             fprintf(stderr, "Flat AOT compiled=%u warm=%u emissions=%llu/%u hits=%llu/%u\n", flat_compiled, warm,
                     (unsigned long long)emissions, expected_emissions, (unsigned long long)hits, expected_hits);
