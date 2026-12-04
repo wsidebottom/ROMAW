@@ -405,6 +405,38 @@ static void live_sources(void)
     paging = bank = direct_ram = warm = 0;
 }
 
+static void source_operation_encodings(void)
+{
+    enum { RESERVED, HARDWARE, FPSP };
+
+    /* Register-result operation fields from the Motorola instruction tables. */
+    static const unsigned char encoding[128] = {
+        [0x00] = HARDWARE, [0x04] = HARDWARE, [0x18] = HARDWARE, [0x1a] = HARDWARE, [0x20] = HARDWARE,
+        [0x22] = HARDWARE, [0x23] = HARDWARE, [0x24] = HARDWARE, [0x27] = HARDWARE, [0x28] = HARDWARE,
+        [0x38] = HARDWARE, [0x3a] = HARDWARE, [0x40] = HARDWARE, [0x41] = HARDWARE, [0x44] = HARDWARE,
+        [0x45] = HARDWARE, [0x58] = HARDWARE, [0x5a] = HARDWARE, [0x5c] = HARDWARE, [0x5e] = HARDWARE,
+        [0x60] = HARDWARE, [0x62] = HARDWARE, [0x63] = HARDWARE, [0x64] = HARDWARE, [0x66] = HARDWARE,
+        [0x67] = HARDWARE, [0x68] = HARDWARE, [0x6c] = HARDWARE, [0x01] = FPSP,     [0x02] = FPSP,
+        [0x03] = FPSP,     [0x06] = FPSP,     [0x08] = FPSP,     [0x09] = FPSP,     [0x0a] = FPSP,
+        [0x0c] = FPSP,     [0x0d] = FPSP,     [0x0e] = FPSP,     [0x0f] = FPSP,     [0x10] = FPSP,
+        [0x11] = FPSP,     [0x12] = FPSP,     [0x14] = FPSP,     [0x15] = FPSP,     [0x16] = FPSP,
+        [0x19] = FPSP,     [0x1c] = FPSP,     [0x1d] = FPSP,     [0x1e] = FPSP,     [0x1f] = FPSP,
+        [0x21] = FPSP,     [0x25] = FPSP,     [0x26] = FPSP,     [0x30] = FPSP,     [0x31] = FPSP,
+        [0x32] = FPSP,     [0x33] = FPSP,     [0x34] = FPSP,     [0x35] = FPSP,     [0x36] = FPSP,
+        [0x37] = FPSP,
+    };
+    for (unsigned op = 0; op < sizeof encoding; ++op) {
+        unsigned kind = encoding[op];
+        compare_source(24, 0x4400 | op, 1, kind != HARDWARE); /* Single (A0)+. */
+        assert(transfer_count == (kind == RESERVED ? 1u : 2u));
+        assert(EM_A0 == (kind == RESERVED ? 0x6000u : 0x6004u));
+        assert(cpu_state.fpu.null_state == (kind == RESERVED));
+        assert(cpu_state.fpu.frame_size == (kind == FPSP ? 52u : 0u));
+        assert(cpu_state.fpu.pending_vector == (kind == FPSP ? 11u : 0u));
+    }
+    puts("All 128 mapped FPU source opmodes classified with operand and frame checks.");
+}
+
 static void reserved_register_sources(void)
 {
     const unsigned formats[] = {0, 1, 2, 4, 5, 6};
@@ -430,6 +462,7 @@ int MAPPED_FPU_SOURCE_TEST_ENTRY(int argc, char** argv)
         divide_zero_sources();
         signaling_sources();
         signaling_source_callback();
+        source_operation_encodings();
         reserved_register_sources();
         assert(syn68k_aot_hit_count() == 9u * (unsigned)atoi(argv[2]));
         assert(syn68k_native_compile_count() == 9u * (unsigned)!atoi(argv[2]));
@@ -438,6 +471,7 @@ int MAPPED_FPU_SOURCE_TEST_ENTRY(int argc, char** argv)
         return 0;
     }
     reserved_register_sources();
+    source_operation_encodings();
     divide_zero_sources();
     signaling_sources();
     signaling_source_callback();
