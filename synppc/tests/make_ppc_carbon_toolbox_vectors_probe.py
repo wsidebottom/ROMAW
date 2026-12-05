@@ -21002,6 +21002,7 @@ ADDITIONAL_COMPANION_IMPORTS = {
         "MCIdle", "MediaSetActive", "MediaSetSoundBalance", "MediaSetGWorld", "MovieExportToFile",
         "GraphicsExportSetInputPtr", "TextMediaAddTextSample", "ClockStartStopChanged",
         "GetTrackDimensions", "GetNextImageDescriptionExtensionType",
+        "OpenMovieFile", "NewMovieFromFile", "GetMovieBox", "SetMovieBox", "QTGetPixMapPtrRowBytes",
         "GetMovieActive", "GetMovieDuration", "GetMovieTimeScale", "GoToEndOfMovie",
     ),
     "QuickTimeLib": (
@@ -22081,6 +22082,7 @@ def quicktime_movie_operations(probe):
     provider = "QuickTimeLib"
     for name, vector, args, selector, result in (
         ("GetTrackDimensions", 0x18A8, (0x11223344, 0x22334455, 0x33445566), 0x5D, 0),
+        ("QTGetPixMapPtrRowBytes", 0x188C, (0x11223344,), 0x4008D, 0xABCDEF87),
         ("GetNextImageDescriptionExtensionType", 0x188C, (0x11223344, 0x22334455), 0x8003C, -4217),
     ):
         p.emit(0x81600000 | vector, 0x917E1820, 0x397E1800, 0x91600000 | vector)
@@ -22112,16 +22114,28 @@ def quicktime_movie_operations(probe):
         p.expect(result, f"{name} returns the expected Movie Toolbox result")
 
     call(provider, "EnterMovies", (), 0)
-    call(provider, "OpenMovieFile", (probe.ptr(movie_file), probe.ptr(refnum), 1), 0)
+    call(multimedia, "OpenMovieFile", (probe.ptr(movie_file), probe.ptr(refnum), 1), 0)
     probe.arguments((probe.ptr(movie_slot), probe.ptr(refnum), 0, 0, 1, 0), 0)
     p.emit(0xA8840000)
-    p.call("NewMovieFromFile", library=provider)
+    p.call("NewMovieFromFile", library=multimedia)
     p.expect(0, "construct a native movie with a separate media timescale")
     probe.arguments((probe.ptr(refnum),), 0)
     p.emit(0xA8630000)
     p.call("CloseMovieFile", library=provider)
     p.expect(0, "close the source file before querying the native movie")
     movie = probe.slot(movie_slot)
+    box = probe.far_raw(struct.pack(">4h", 11, 21, 91, 121))
+    saved_box = probe.far_raw(bytes(8))
+    probe.arguments((movie, box), 0)
+    p.call("SetMovieBox", library=multimedia)
+    probe.arguments((movie, saved_box), 0)
+    p.call("GetMovieBox", library=multimedia)
+    probe.arguments((saved_box,), 0)
+    p.emit(0x80630000)
+    p.expect((11 << 16) | 21, "Movie Toolbox round-trips the updated box origin")
+    probe.arguments((saved_box,), 0)
+    p.emit(0x80630004)
+    p.expect((91 << 16) | 121, "Movie Toolbox round-trips the updated box bounds")
     call(multimedia, "GetMovieTimeScale", (movie,), 600)
     call(multimedia, "GetMovieDuration", (movie,), 900)
     call(multimedia, "GetMovieActive", (movie,), 1)
