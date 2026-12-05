@@ -13690,7 +13690,7 @@ LA_ENVIRONMENT_APIS = (
     "LADeleteCustomEnvironment", "LAOpenAnalysisContext", "LACloseAnalysisContext",
     "LAOpenDictionary", "LAOpenDictionaryPriv", "LACloseDictionary", "LAListAvailableDictionaries",
     "LAResetAnalysis", "LAContinuousMorphemeAnalysis", "LAGetMorphemes", "LAShiftMorphemes",
-    "LAReanalyzePartially",
+    "LAReanalyzePartially", "LAFeedbackPath", "LAConfirmMorpheme",
     "LAMorphemeAnalysis", "LATextToMorphemes", "LAAddNewWord",
 )
 
@@ -13887,6 +13887,50 @@ def dictionary_registry_operations(probe):
     call("AEDisposeDesc", [analysis_items])
     call("AEDisposeDesc", [partial])
     probe.call("DisposeRoutineDescriptor", [probe.slot(filter_upp[1])])
+    learning_path, pool, item, homographs, homograph, value = (
+        probe.far_raw(bytes.fromhex("6e756c6c00000000")) for _ in range(6)
+    )
+    learned_text = probe.far_raw("CATS".encode("utf-16-be"))
+    learned_range = probe.far_raw(struct.pack(">II", 0, 8))
+    call("AECreateList", [0, 0, 1, learning_path])
+    call("AECreateList", [0, 0, 0, pool])
+    call("AECreateList", [0, 0, 1, item])
+    call("AECreateList", [0, 0, 0, homographs])
+    call("AECreateList", [0, 0, 1, homograph])
+    call("AECreateDesc", [0x75747874, learned_text, 8, value])
+    call("AEPutParamDesc", [homograph, 0x6B747874, value])
+    call("AEDisposeDesc", [value])
+    call("AEPutDesc", [homographs, 0, homograph])
+    call("AEPutParamDesc", [item, 0x6C6D6668, homographs])
+    call("AECreateDesc", [0x6C616D74, learned_range, 8, value])
+    call("AEPutParamDesc", [item, 0x6C616D74, value])
+    call("AEDisposeDesc", [value])
+    call("AEPutDesc", [pool, 0, item])
+    call("AEPutParamDesc", [learning_path, 0x6C6D666E, pool])
+    for descriptor in (homograph, homographs, item, pool):
+        call("AEDisposeDesc", [descriptor])
+
+    def verify_word(expected):
+        call("LAReanalyzePartially", [context_id, 0, 8, 1, 0, 0, partial])
+        call("AEGetParamDesc", [partial, 0x6C6D666E, 0x6C697374, pool])
+        call("AEGetNthDesc", [pool, 1, 0x7265636F, count, item])
+        call("AEGetParamDesc", [item, 0x6C6D6668, 0x6C697374, homographs])
+        call("AEGetNthDesc", [homographs, 1, 0x7265636F, count, homograph])
+        call("AEGetParamDesc", [homograph, 0x6B747874, 0x75747874, value])
+        call("AEGetDescData", [value, filter_data, 8])
+        word(filter_data, expected, "partial analysis uses the confirmed spelling")
+        for descriptor in (value, homograph, homographs, item, pool, partial):
+            call("AEDisposeDesc", [descriptor])
+
+    call("LAFeedbackPath", [context_id, 1, 0, learning_path])
+    verify_word(0x00630061)
+    call("LAFeedbackPath", [context_id, 0, 0, learning_path])
+    call("LAConfirmMorpheme", [context_id, 8])
+    verify_word(0x00630061)
+    call("LAFeedbackPath", [context_id, 1, 0, learning_path])
+    call("LAConfirmMorpheme", [context_id, 8])
+    verify_word(0x00430041)
+    call("AEDisposeDesc", [learning_path])
     call("LAShiftMorphemes", [context_id, 1, analysis_path, shifted])
     word(shifted, 4, "shifting removes the first complete word")
     call("AEDisposeDesc", [analysis_path])

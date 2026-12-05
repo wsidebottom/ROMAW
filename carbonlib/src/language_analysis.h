@@ -31,9 +31,18 @@ typedef struct la_dictionary {
     int32_t weight;
 } la_dictionary;
 
+typedef struct la_learning_item {
+    struct la_learning_item* next;
+    uint32_t offset;
+    uint32_t reading_length;
+    uint32_t word_length;
+    uint16_t text[];
+} la_learning_item;
+
 typedef struct la_environment {
     struct la_environment* next;
     la_dictionary* dictionaries;
+    la_learning_item* learned;
     uint32_t token;
     size_t contexts;
     AERecord properties;
@@ -48,6 +57,7 @@ typedef struct {
 typedef struct la_context {
     struct la_context* next;
     la_environment* environment;
+    la_learning_item* feedback;
     uint32_t token;
     uint16_t* text;
     uint32_t length;
@@ -142,6 +152,15 @@ static int carbon_LAGetEnvironmentRef(ROMlib_carbon_ppc_frame* call)
     return font_result(call, noErr);
 }
 
+static void la_free_learning(la_learning_item* item)
+{
+    while (item) {
+        la_learning_item* next = item->next;
+        free(item);
+        item = next;
+    }
+}
+
 static void la_free_dictionaries(la_dictionary* list)
 {
     while (list) {
@@ -211,6 +230,7 @@ static int carbon_LADeleteCustomEnvironment(ROMlib_carbon_ppc_frame* call)
     if (HIDDEN_RAW(environment->properties.dataHandle))
         C_AEDisposeDesc(&environment->properties);
     la_free_dictionaries(environment->dictionaries);
+    la_free_learning(environment->learned);
     free(environment);
     return font_result(call, noErr);
 }
@@ -308,6 +328,7 @@ static int la_close_context(ROMlib_carbon_ppc_frame* call, const char* name)
     --context->environment->contexts;
     free(context->text);
     free(context->tokens);
+    la_free_learning(context->feedback);
     free(context);
     return font_result(call, noErr);
 }

@@ -971,6 +971,7 @@ static int carbon_TransliterateText(ROMlib_carbon_ppc_frame* call)
 #include "dictionary_access.h"
 #include "dictionary_records.h"
 #include "language_analysis.h"
+#include "language_learning.h"
 #include "language_morphemes.h"
 #include "url_access.h"
 #include "upp_entries.h"
@@ -8571,6 +8572,10 @@ static const ROMlib_carbon_export exports[] = {
     {"LAContinuousMorphemeAnalysis", carbon_LAContinuousMorphemeAnalysis, ROMLIB_CARBON_PPC_FRAME, 0x7ea, "LanguageAnalysisMgrLib",
      ROMLIB_CARBON_PPC_ONLY},
     {"LAContinuousMorphemeAnalysisPriv", carbon_LAContinuousMorphemeAnalysisPriv, ROMLIB_CARBON_PPC_FRAME, 0xa44, "LanguageAnalysisMgrLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"LAConfirmMorpheme", carbon_LAConfirmMorpheme, ROMLIB_CARBON_PPC_FRAME, 0xa46, "LanguageAnalysisMgrLib",
+     ROMLIB_CARBON_PPC_ONLY},
+    {"LAFeedbackPath", carbon_LAFeedbackPath, ROMLIB_CARBON_PPC_FRAME, 0xa45, "LanguageAnalysisMgrLib",
      ROMLIB_CARBON_PPC_ONLY},
     {"LAReanalyzePartially", carbon_LAReanalyzePartially, ROMLIB_CARBON_PPC_FRAME, 0xa40, "LanguageAnalysisMgrLib",
      ROMLIB_CARBON_PPC_ONLY},
