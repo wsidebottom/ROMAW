@@ -18193,6 +18193,12 @@ def component_operations(probe):
                                     0x70777063, 1, ptr(connection), 0, 0])
     p.expect(0, "open QTStreamLib for direct component dispatchers")
     for name, selector, arguments, expected in (
+        ("CGFileCacheClear", 2, (), ""),
+        ("CGSubscriptionSetInfo", 3, (0x12345678, 0x23456789), "2345678912345678"),
+        ("QTSTrackHinterGetInfo", 0x102, (0x12345678, 0x23456789), "2345678912345678"),
+        ("RTPRssmGetPacketDensityFromPacket", 0x507, (0x12345678, 0x23456789), "2345678912345678"),
+        ("RTPPayloadMapGetInfo", 0x507, (0x12345678, 0x23456789), "2345678912345678"),
+        ("SHSetGraphicsMode", 0x108, (0x1234fedc, 0x23456789), "23456789fedc"),
         ("QTSCondStart", 0x505, (0x12345678, 0x23456789), "2345678912345678"),
         ("QTSCondSetGraphicsMode", 0x708, (0x12345678, 0x1234fedc, 0x23456789), "23456789fedc12345678"),
         ("QTSCondSetPresenting", 0x51c, (0x12345678, 0x23456789), "890012345678"),
