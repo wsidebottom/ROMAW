@@ -203,6 +203,32 @@ static void compare(unsigned ea_code, unsigned format, unsigned operation, unsig
     ++cases;
 }
 
+static void captured_fp_register(void)
+{
+    const Syn68kFPUCaptured captured = {.pc = 0x1000,
+                                       .next = 0x1004,
+                                       .opcode = 0xf200,
+                                       .command = 0x0c00, /* FMOVE.X FP3,FP0 */
+                                       .source = {0xffff, UINT64_C(0x8123456789abcdef)},
+                                       .signaling = 1,
+                                       .original_null = 1};
+    memset(&cpu_state, 0, sizeof cpu_state);
+    cpu_state.fpu.null_state = 1;
+    cpu_state.fpu.fpcr = 0x4000;
+    cpu_state.fpu.regs[3] = (Syn68kFP80){0x3fff, UINT64_C(0x8000000000000000)};
+    Syn68kFPUStep step;
+    forbid_reads = 1;
+    assert(syn68k_fpu_finish_captured(&captured, &step));
+    assert(!step.vector && step.next == 0x1004 && cpu_state.fpu.fpiar == captured.pc);
+    assert(!cpu_state.fpu.null_state && cpu_state.fpu.pending_vector == 54 && cpu_state.fpu.frame_size == 52);
+    assert(cpu_state.fpu.frame[40] == 0xff && cpu_state.fpu.frame[41] == 0xff);
+    for (unsigned i = 0; i < 8; ++i)
+        assert(cpu_state.fpu.frame[44 + i] == (uint8_t)(captured.source.low >> (56 - 8 * i)));
+    assert(cpu_state.fpu.regs[3].exponent == 0x3fff &&
+           cpu_state.fpu.regs[3].significand == UINT64_C(0x8000000000000000));
+    ++cases;
+}
+
 static void invalid_packets(void)
 {
     Syn68kFPUCaptured valid = {.pc = 0x1000,
@@ -212,7 +238,7 @@ static void invalid_packets(void)
                                .source = {0x3fff, UINT64_C(0x8000000000000000)},
                                .access = {.size = 4, .completed = 4, .fc = 1}};
     forbid_reads = 1;
-    for (unsigned bad = 0; bad < 32; ++bad) {
+    for (unsigned bad = 0; bad < 33; ++bad) {
         Syn68kFPUCaptured packet = valid;
         memset(&cpu_state, 0, sizeof cpu_state);
         switch (bad) {
@@ -319,6 +345,11 @@ static void invalid_packets(void)
             packet.access = (Syn68kMMU040Access){0};
             packet.ea = 0x8000;
             break;
+        case 32:
+            packet.opcode = 0xf203; /* FP-register opclass requires an empty EA field. */
+            packet.command = 0x0c00;
+            packet.access = (Syn68kMMU040Access){0};
+            break;
         }
         CPUState before = cpu_state;
         Syn68kFPUStep result;
@@ -359,6 +390,7 @@ int main(void)
                         compare(eas[e], f, operations[op], sample, mode);
             }
     }
+    captured_fp_register();
     invalid_packets();
     printf("%u captured FPU arithmetic/frame/device-read/EA/invalid-packet cases passed without operand replay\n",
            cases);
