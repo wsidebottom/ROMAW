@@ -4843,7 +4843,7 @@ static void guest_fpu_read_restarts(void)
     for (unsigned page8k = 0; page8k < 2; ++page8k)
         for (unsigned privileged = 0; privileged < 2; ++privileged)
             for (unsigned f = 0; f < sizeof formats / sizeof *formats; ++f)
-                for (unsigned part = 0; part < (sizes[f] + 3) / 4; ++part)
+                for (unsigned part = 0; part < (sizes[f] + 3) / 4 + (sizes[f] > 1); ++part)
                     for (unsigned mode = 2; mode <= 4; ++mode)
                         for (unsigned physical_fault = 0; physical_fault < 2; ++physical_fault)
                             for (unsigned null = 0; null < 2; ++null) {
@@ -4852,7 +4852,8 @@ static void guest_fpu_read_restarts(void)
                                 cpu_state.fpu.null_state = null;
                                 unsigned pc = 0x10000;
                                 unsigned fault = 0x28000 + page_size;
-                                unsigned source = fault - part * 4;
+                                unsigned partial = part == (sizes[f] + 3) / 4;
+                                unsigned source = fault - (partial ? 1 : part * 4);
                                 unsigned fault_pte = pte(fault);
                                 put32(pte(0x28000), 0x10001);
                                 put32(fault_pte, 0x14001);
@@ -4901,9 +4902,10 @@ static void guest_fpu_read_restarts(void)
                                        run.step.restartable_read && !run.completed && EM_A0 == original_a0);
                                 unsigned scalar_size = sizes[f] < 4 ? sizes[f] : 4;
                                 unsigned fc = privileged ? 5 : 1;
-                                assert(run.step.access.request == fault && run.step.access.size == scalar_size &&
+                                unsigned request = partial ? source : fault;
+                                assert(run.step.access.request == request && run.step.access.size == scalar_size &&
                                        run.step.access.fc == fc && !run.step.access.writing &&
-                                       !run.step.access.completed);
+                                       run.step.access.logical == fault && run.step.access.completed == partial);
                                 assert(!memcmp(&expected, &cpu_state.fpu, sizeof expected));
                                 fail_physical = UINT32_MAX;
                                 assert(syn68k_mapped_exception_enter(&cpu, &run.step, 0, &delivery));
@@ -4911,8 +4913,8 @@ static void guest_fpu_read_restarts(void)
                                 unsigned frame = 0x20100 - 60;
                                 unsigned size_bits = scalar_size == 1 ? 0x20 : scalar_size == 2 ? 0x40 : 0;
                                 assert(mapped_value(frame + 12, 2) ==
-                                       ((physical_fault ? 0x100 : 0x500) | size_bits | fc));
-                                assert(mapped_value(frame + 20, 4) == fault);
+                                       ((physical_fault ? 0x100 : 0x500 | (partial ? 0x800 : 0)) | size_bits | fc));
+                                assert(mapped_value(frame + 20, 4) == request);
                                 for (unsigned i = 14; i < 20; i += 2)
                                     assert(!mapped_value(frame + i, 2));
                                 assert(syn68k_mapped_cpu_run(&cpu, 3, &run));
