@@ -425,16 +425,19 @@ static void source_operation_encodings(void)
         [0x32] = FPSP,     [0x33] = FPSP,     [0x34] = FPSP,     [0x35] = FPSP,     [0x36] = FPSP,
         [0x37] = FPSP,
     };
-    for (unsigned op = 0; op < sizeof encoding; ++op) {
-        unsigned kind = encoding[op];
-        compare_source(24, 0x4400 | op, 1, kind != HARDWARE); /* Single (A0)+. */
-        assert(transfer_count == (kind == RESERVED ? 1u : 2u));
-        assert(EM_A0 == (kind == RESERVED ? 0x6000u : 0x6004u));
-        assert(cpu_state.fpu.null_state == (kind == RESERVED));
-        assert(cpu_state.fpu.frame_size == (kind == FPSP ? 52u : 0u));
-        assert(cpu_state.fpu.pending_vector == (kind == FPSP ? 11u : 0u));
-    }
-    puts("All 128 mapped FPU source opmodes classified with operand and frame checks.");
+    const unsigned sources[] = {24, 60}; /* Single (A0)+ and immediate single. */
+    for (unsigned i = 0; i < sizeof sources / sizeof *sources; ++i)
+        for (unsigned op = 0; op < sizeof encoding; ++op) {
+            unsigned kind = encoding[op], ea = sources[i];
+            compare_source(ea, 0x4400 | op, 1, kind != HARDWARE);
+            assert(transfer_count == (kind == RESERVED ? 1u : 2u));
+            if (ea == 24)
+                assert(EM_A0 == (kind == RESERVED ? 0x6000u : 0x6004u));
+            assert(cpu_state.fpu.null_state == (kind == RESERVED));
+            assert(cpu_state.fpu.frame_size == (kind == FPSP ? 52u : 0u));
+            assert(cpu_state.fpu.pending_vector == (kind == FPSP ? 11u : 0u));
+        }
+    puts("All 128 mapped FPU source opmodes classified for postincrement and immediate operands.");
 }
 
 static void reserved_register_sources(void)
@@ -464,8 +467,8 @@ int MAPPED_FPU_SOURCE_TEST_ENTRY(int argc, char** argv)
         signaling_source_callback();
         source_operation_encodings();
         reserved_register_sources();
-        assert(syn68k_aot_hit_count() == 9u * (unsigned)atoi(argv[2]));
-        assert(syn68k_native_compile_count() == 9u * (unsigned)!atoi(argv[2]));
+        assert(syn68k_aot_hit_count() == 10u * (unsigned)atoi(argv[2]));
+        assert(syn68k_native_compile_count() == 10u * (unsigned)!atoi(argv[2]));
         syn68k_x64_mapped_clear();
         puts("Mapped FPU AOT consumed live memory formats, values and exceptional sources");
         return 0;
