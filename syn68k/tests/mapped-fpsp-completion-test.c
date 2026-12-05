@@ -209,7 +209,7 @@ static void software_writeback_case(unsigned config, unsigned page, unsigned pos
 enum IntegerMoveFault { MOVE_OK, MOVE_BUS_FAULT, MOVE_ATC_FAULT };
 
 static void integer_moveout_exception(unsigned config, unsigned page, unsigned width, enum IntegerMoveFault fault,
-                                      unsigned kind)
+                                      unsigned kind, unsigned nested)
 {
     memory.native = NULL;
     memory.cache = NULL;
@@ -270,7 +270,23 @@ static void integer_moveout_exception(unsigned config, unsigned page, unsigned w
         assert(ram[physical(EM_A7 + 12)] & 0x80); /* CP */
         unsigned slot = fault == MOVE_BUS_FAULT ? 18 : 16;
         assert(ram[physical(EM_A7 + slot + 1)] == (0x85 | (width == 8 ? 0x20 : width == 16 ? 0x40 : 0)));
-        assert(syn68k_mapped_cpu_run(&cpu, 5, &run));
+        if (nested) {
+            /* Fault once on the handler's WB1 store and use the same handler to drain the nested frame. */
+            fail_physical = physical(operand);
+            assert(syn68k_mapped_cpu_run(&cpu, 4, &run));
+            assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.step.vector == 2 && run.step.format == 7 &&
+                   run.step.store_state == 2 && run.step.exception_pc == access_handler + 12 && !run.step.fpu_vector &&
+                   cpu_state.fpu.pending_vector == vector && EM_A7 == stack - 60);
+            fail_physical = UINT32_MAX;
+            assert(syn68k_mapped_exception_enter(&cpu, &run.step, 0, &delivery));
+            assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == access_handler && EM_A7 == stack - 120);
+            assert(!(ram[physical(EM_A7 + 12)] & 0xf0));
+            assert(ram[physical(EM_A7 + 66)] == 0x70 && (ram[physical(EM_A7 + 72)] & 0x80));
+            assert(syn68k_mapped_cpu_run(&cpu, 5, &run));
+            assert(run.reason == SYN68K_MAPPED_BUDGET && cpu.pc == access_handler + 12 && EM_A7 == stack - 60 &&
+                   cpu_state.fpu.pending_vector == vector);
+        }
+        assert(syn68k_mapped_cpu_run(&cpu, nested ? 1 : 5, &run));
     }
     assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.step.vector == vector && run.step.format == 3 &&
            cpu.pc == next && run.step.exception_pc == next && run.step.fault_address == operand);
@@ -314,9 +330,15 @@ int main(int argc, char** argv)
             for (unsigned width = 8; width <= 32; width *= 2)
                 for (enum IntegerMoveFault fault = MOVE_OK; fault <= MOVE_ATC_FAULT; ++fault)
                     for (unsigned kind = 0; kind < 4; ++kind) {
-                        integer_moveout_exception(config, page, width, fault, kind);
+                        integer_moveout_exception(config, page, width, fault, kind, 0);
                         ++count;
                     }
+    for (unsigned config = 0; config < 4; ++config)
+        for (unsigned page = 0; page < 2; ++page)
+            for (unsigned width = 8; width <= 32; width *= 2) {
+                integer_moveout_exception(config, page, width, MOVE_BUS_FAULT, 2, 1);
+                ++count;
+            }
     for (unsigned config = 0; config < 4; ++config)
         for (unsigned page = 0; page < 2; ++page)
             for (unsigned busy = 0; busy < 6; ++busy)
