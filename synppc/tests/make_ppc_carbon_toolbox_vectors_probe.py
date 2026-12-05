@@ -21080,6 +21080,34 @@ ADDITIONAL_COMPANION_IMPORTS = {
         "SetIdentityMatrix", "CopyMatrix", "EqualMatrix", "CompSquareRoot", "MCDoAction", "NASetDefaultMIDIInput",
         "AddImageDescriptionExtension", "GetMediaSample",
         "QTVRSetViewCurrentTime", "QTVRGetCurrentNodeID", "QTVRGetAngularUnits", "QTVRSetAngularUnits",
+        "QTSMessageLength", "QTSStreamBufferDataInfo", "QTSStatHelperResetIter", "QTSNewPtr", "QTSNewHandle",
+        "QTSGetStreamPresentation", "QTSPresGetIndStream", "QTSPresGetNumStreams", "QTSPresGetTimeBase", "QTSPresGetTimeScale",
+        "QTSPresGetFlags", "QTSPresGetPreferredRate", "QTSPresGetNotificationProc", "QTSPresSetNotificationProc",
+        "QTSPresSetPlayHints", "QTSPresGetPlayHints", "QTSPresSetActiveSegment", "QTSPresGetActiveSegment",
+        "QTSPresGetPicture", "QTSPresAddSourcer", "QTSPresRemoveSourcer", "QTSPresGetNumSourcers",
+        "QTSPresGetIndSourcer", "QTSPresHasCharacteristic",
+        "QTSPresGetDimensions", "QTSPresGetMatrix", "QTSPresGetGWorld", "QTSPresGetGraphicsMode",
+        "QTSPresGetVolumes", "QTSPresGetEnable", "QTSPresGetPresenting", "QTSPresSetEnable", "QTSPresSetPresenting",
+        "QTSPresSetDimensions", "QTSPresSetMatrix", "QTSPresSetGWorld", "QTSPresSetGraphicsMode",
+        "QTSPresSetVolumes", "QTSPresSetFlags", "QTSPresSetPreferredRate",
+        "QTSPresPreroll", "QTSPresSkipTo", "QTSPresSkipTo64", "QTSDisposeStream", "QTSPresSettingsDialog",
+        "QTSNewStreamBuffer", "QTSFreeMessage", "QTSDuplicateMessage", "QTSDupMessage",
+        "QTSCopyMessage", "QTSFlattenMessage",
+        "QTSGetOrMakeStatAtomForStream", "QTSInsertStatistic", "QTSInsertStatisticName",
+        "QTSInsertStatisticUnits", "QTSNewStatHelper", "QTSDisposeStatHelper",
+        "QTSStatHelperGetStats", "QTSStatHelperGetNumStats", "QTSStatHelperNext",
+        "QTSFindMediaPacketizer", "QTSFindMediaPacketizerForPayloadID", "QTSFindMediaPacketizerForPayloadName",
+        "QTSFindReassemblerForPayloadID", "QTSFindReassemblerForPayloadName",
+        "QTSPresSetClip", "QTSPresGetClip", "QTSPresInvalidateRegion", "QTSDisposePresentation",
+        "QTSGetErrorString", "QTSGetNetworkAppName", "QTSSetNetworkAppName",
+        "QTSPrefsGetNoProxyURLs", "QTSPrefsSetNoProxyURLs", "QTSPrefsGetActiveConnection",
+        "QTSPrefsAddConnectionSetting", "QTSPrefsFindConnectionByType", "QTSPrefsAddProxySetting",
+        "QTSPrefsFindProxyByType", "InitializeQTS", "TerminateQTS",
+        "QTSPresGetSettings", "QTSPresSetSettings", "QTSNewSourcer",
+        "QTSNewPresentation", "QTSNewPresentationFromData", "QTSNewPresentationFromFile",
+        "QTSNewPresentationFromDataRef", "QTSPresGetInfo", "QTSPresSetInfo",
+        "QTSPresPreview", "QTSPresPreroll64", "QTSPresStart", "QTSPresStop", "QTSAllocMemPtr", "QTSReleaseMemPtr",
+        "QTSPresExport", "QTSFindMediaPacketizerForTrack",
         "GetMovieActive", "GetMovieDuration", "GetMovieTimeScale", "GoToEndOfMovie",
     ),
     "QuickTimeLib": (
@@ -22153,7 +22181,206 @@ def write_quicktime_movie_fixture(destination):
     (destination / QUICKTIME_MOVIE_FIXTURE.decode("ascii")).write_bytes(content)
 
 
+def quicktime_stream_record_operations(probe):
+    p = probe.p
+    multimedia = "Apple;Carbon;Multimedia"
+    first = probe.far_raw(struct.pack(">12I", 0, 0, 0, 0x100, 0x109, *([0] * 7)))
+    second = probe.far_raw(struct.pack(">5I", 0, 0, 0, 0x500, 0x521))
+    backing = probe.far_raw(struct.pack(">2I", 0x300, 0x380))
+    helper = probe.far_raw(b"\xa5" * 44)
+    output = probe.far_raw(bytes(8))
+
+    probe.arguments((first, second, backing), 0)
+    p.emit(0x90830008, 0x90A3002C)
+    p.call("QTSMessageLength", library=multimedia)
+    p.expect(42, "streaming message length spans both linked buffers")
+    probe.arguments((0,), 0)
+    p.call("QTSMessageLength", library=multimedia)
+    p.expect(0, "an empty streaming message has zero length")
+
+    probe.arguments((first, output, probe.ptr(output[1] + 4)), 0)
+    p.call("QTSStreamBufferDataInfo", library=multimedia)
+    probe.arguments((output,), 0)
+    p.emit(0x80630000)
+    p.expect(0x380, "stream buffer data info returns the backing range start")
+    probe.arguments((probe.ptr(output[1] + 4),), 0)
+    p.emit(0x80630000)
+    p.expect(0x80, "stream buffer data info returns the backing range capacity")
+
+    probe.arguments((helper,), 0)
+    p.call("QTSStatHelperResetIter", library=multimedia)
+    p.expect(0, "stream statistics iterator can be reset")
+    for offset, expected in ((24, 0xA5A50000), (28, 0), (32, 0), (36, 0), (40, 0x0000A5A5)):
+        probe.arguments((helper,), 0)
+        p.emit(0x80630000 | offset)
+        p.expect(expected, "iterator reset clears only its four packed fields")
+
+    for name, flags, dispose in (("QTSNewPtr", 9, "DisposePtr"), ("QTSNewHandle", 3, "DisposeHandle")):
+        probe.arguments((output,), 0)
+        p.emit(0x3880FFFF, 0x90830000)
+        probe.arguments((32, flags, output), 0)
+        p.call(name, library=multimedia)
+        p.nonzero(f"{name} allocates from the application heap")
+        p.emit(0x907E1910)
+        if name == "QTSNewHandle":
+            p.emit(0x80630000)
+        p.emit(0x8063001C)
+        p.expect(0, f"{name} clears the allocated memory")
+        probe.arguments((output,), 0)
+        p.emit(0x80630000)
+        p.expect(0, f"{name} reports application heap flags")
+        probe.call(dispose, [probe.slot(0x1910)])
+
+    probe.arguments((output,), 0)
+    p.emit(0x38801234, 0x90830000)
+    for name, trailing_args, expected in (
+        ("QTSGetStreamPresentation", (), 0),
+        ("QTSPresGetNumStreams", (), 0),
+        ("QTSPresGetIndStream", (1,), 0),
+        ("QTSPresGetTimeBase", (output,), -50),
+        ("QTSPresGetTimeScale", (output,), -50),
+        ("QTSPresGetFlags", (output,), -50),
+        ("QTSPresGetPreferredRate", (output,), -50),
+        ("QTSPresGetNotificationProc", (output, probe.ptr(output[1] + 4)), -50),
+        ("QTSPresSetNotificationProc", (0, 0), -50),
+        ("QTSPresSetPlayHints", (0, 1, 1), -50),
+        ("QTSPresGetPlayHints", (0, output), -50),
+        ("QTSPresSetActiveSegment", (0, 0, 0), -50),
+        ("QTSPresGetActiveSegment", (0, output, 0), -50),
+        ("QTSPresGetPicture", (0, output), -50),
+        ("QTSPresAddSourcer", (0, 0, 0), -50),
+        ("QTSPresRemoveSourcer", (0, 0, 0), -50),
+        ("QTSPresGetNumSourcers", (0,), 0),
+        ("QTSPresGetIndSourcer", (0, 1, output), -50),
+        ("QTSPresHasCharacteristic", (0, 0x70736374, output), -50),
+        ("QTSPresGetDimensions", (0, output, 0), -50),
+        ("QTSPresGetMatrix", (0, output), -50),
+        ("QTSPresGetGWorld", (0, output, 0), -50),
+        ("QTSPresGetGraphicsMode", (0, output, 0), -50),
+        ("QTSPresGetVolumes", (0, output, 0), -50),
+        ("QTSPresGetEnable", (0, output), -50),
+        ("QTSPresGetPresenting", (0, output), -50),
+        ("QTSPresSetEnable", (0, 1), -50),
+        ("QTSPresSetPresenting", (0, 1), -50),
+        ("QTSPresSetDimensions", (0, 320 << 16, 240 << 16), -50),
+        ("QTSPresSetMatrix", (0, 0), -50),
+        ("QTSPresSetGWorld", (0, 0, 0), -50),
+        ("QTSPresSetGraphicsMode", (0, 0, 0), -50),
+        ("QTSPresSetVolumes", (0, 0x100, 0x100), -50),
+        ("QTSPresSetFlags", (1, 1), -50),
+        ("QTSPresSetPreferredRate", (0x10000, 0), -50),
+        ("QTSPresPreroll", (0, 0xFFFFFFFF, 0x10000, 0), -50),
+        ("QTSPresSkipTo", (0xFFFFFFFF,), -50),
+        ("QTSPresSkipTo64", (0,), -50),
+        ("QTSDisposeStream", (0,), -50),
+        ("QTSPresSettingsDialog", (0, 0, 0, 0), -50),
+    ):
+        probe.arguments((0, *trailing_args), 0)
+        p.call(name, library=multimedia)
+        p.expect(expected, f"{name} handles a null stream or presentation reference")
+    probe.arguments((output,), 0)
+    p.emit(0x80630000)
+    p.expect(0x1234, "presentation lookups leave output untouched on an invalid reference")
+
+    for name, arguments, expected in (
+        ("QTSNewStreamBuffer", (32, 0, 0), -50),
+        ("QTSDuplicateMessage", (0, 0, 0), -50),
+        ("QTSDuplicateMessage", (0, 0, output), 0),
+        ("QTSDupMessage", (0,), 0),
+        ("QTSCopyMessage", (0,), 0),
+        ("QTSFlattenMessage", (0,), 0),
+    ):
+        probe.arguments(arguments, 0)
+        p.call(name, library=multimedia)
+        p.expect(expected, f"{name} handles an absent message or result pointer")
+    probe.arguments((0,), 0)
+    p.call("QTSFreeMessage", library=multimedia)
+    probe.arguments((0, 0), 0)
+    p.call("QTSReleaseMemPtr", library=multimedia)
+
+    for name, arguments, expected in (
+        ("QTSGetOrMakeStatAtomForStream", (0, 0, output), -50),
+        ("QTSInsertStatistic", (0, 0, 0, 0, 0, 0, 0), -50),
+        ("QTSInsertStatisticName", (0, 0, 0, 0, 0), -50),
+        ("QTSInsertStatisticUnits", (0, 0, 0, 0, 0, 0), -50),
+        ("QTSNewStatHelper", (0, 0, 0, 0, 0), -50),
+        ("QTSDisposeStatHelper", (0,), 0),
+        ("QTSStatHelperGetStats", (0,), -50),
+        ("QTSStatHelperGetNumStats", (0,), 0),
+        ("QTSStatHelperNext", (0, output), 0),
+        ("QTSFindMediaPacketizer", (0, 0, 0, 0), -50),
+        ("QTSFindMediaPacketizerForPayloadID", (0, 0, 0), -50),
+        ("QTSFindMediaPacketizerForPayloadName", (0, 0, 0), -50),
+        ("QTSFindReassemblerForPayloadID", (0, 0, 0), -50),
+        ("QTSFindReassemblerForPayloadName", (0, 0, 0), -50),
+        ("QTSPresSetClip", (0, 0, 0), -50),
+        ("QTSPresGetClip", (0, 0, output), -50),
+        ("QTSPresInvalidateRegion", (0,), -50),
+        ("QTSDisposePresentation", (0,), 0),
+        ("QTSGetErrorString", (-50, 0, 0, 0), 0),
+        ("QTSGetNetworkAppName", (0, 0), -50),
+        ("QTSSetNetworkAppName", (0, 1), -50),
+        ("QTSPrefsGetNoProxyURLs", (0,), -50),
+        ("QTSPrefsSetNoProxyURLs", (0, 0, 0), -50),
+        ("QTSPrefsGetActiveConnection", (0, 0), -50),
+        ("QTSPrefsAddConnectionSetting", (0, 0, 0, 0), -50),
+        ("QTSPrefsFindConnectionByType", (0, 0, 0, 0, 0), -50),
+        ("QTSPrefsAddProxySetting", (0, 0, 0, 0, 0), -50),
+        ("QTSPrefsFindProxyByType", (0, 0, 0, 0, 0), -50),
+        ("InitializeQTS", (), 0),
+        ("TerminateQTS", (), 0),
+        ("QTSPresGetSettings", (0, 0, 0), -0x151D),
+        ("QTSPresSetSettings", (0, 0, 0), -0x151D),
+        ("QTSNewSourcer", (0, 0, 0, 0, 0), -0x151D),
+        ("QTSPresPreview", (0, 0, 0, 0), -50),
+        ("QTSPresPreroll64", (0, 0, 0, 0), -50),
+        ("QTSPresStart", (0, 0), -50),
+        ("QTSPresStop", (0, 0), -50),
+        ("QTSAllocMemPtr", (0xFFFFFFFF, 0), 0),
+        ("QTSPresExport", (0, 0, 0), -50),
+        ("QTSFindMediaPacketizerForTrack", (0, 0, 0, output), -0x7D3),
+    ):
+        probe.arguments(arguments, 0)
+        p.call(name, library=multimedia)
+        p.expect(expected, f"{name} handles its documented status or missing input")
+
+    p.emit(0x816018A8, 0x917E1820, 0x397E1800, 0x916018A8)
+    probe.arguments((0x11223344, 0x55667788, output), 0)
+    p.call("QTSGetOrMakeStatAtomForStream", library=multimedia)
+    p.emit(0x817E1820, 0x916018A8)
+    p.expect(0, "an existing stream statistic atom does not need an insertion")
+    for index, expected in enumerate((0x21D, 0x11223344, 0, 0x7374726D, 0x55667788, 0)):
+        p.emit(0x807E0000 | (0x1910 + 4 * index))
+        p.expect(expected, "stream statistics look up a strm child by stream ID")
+    probe.arguments((output,), 0)
+    p.emit(0x80630000)
+    p.expect(0xABCDEF87, "stream statistic lookup returns the existing atom")
+
+    source = probe.far_raw(bytes(36))
+    options = probe.far_raw(bytes(28))
+    for name, arguments in (
+        ("QTSNewPresentation", (source, output)),
+        ("QTSNewPresentationFromData", (0, 0, 0, options, output)),
+        ("QTSNewPresentationFromFile", (0, options, output)),
+        ("QTSNewPresentationFromDataRef", (0, 0, options, output)),
+    ):
+        probe.arguments((output,), 0)
+        p.emit(0x38801234, 0x90830000)
+        probe.arguments(arguments, 0)
+        p.call(name, library=multimedia)
+        p.expect(-50, f"{name} requires a send or receive flag")
+        probe.arguments((output,), 0)
+        p.emit(0x80630000)
+        p.expect(0, f"{name} clears its presentation output on failure")
+    for name in ("QTSPresGetInfo", "QTSPresSetInfo"):
+        probe.arguments((0, 0, 0x656C7374, output), 0)
+        p.call(name, library=multimedia)
+        p.expect(-50, f"{name} rejects an invalid presentation")
+
+
+
 def quicktime_movie_operations(probe):
+    quicktime_stream_record_operations(probe)
     p = probe.p
     multimedia = "Apple;Carbon;Multimedia"
     provider = "QuickTimeLib"

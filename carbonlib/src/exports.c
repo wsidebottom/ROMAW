@@ -958,6 +958,12 @@ static int carbon_TransliterateText(ROMlib_carbon_ppc_frame* call)
 #include "private_low_memory.h"
 #include "companion_vectors.h"
 #include "interface_overlays.h"
+#include "quicktime_stream.h"
+#include "quicktime_stream_buffers.h"
+#include "quicktime_stream_statistics.h"
+#include "quicktime_stream_network.h"
+#include "quicktime_stream_preferences.h"
+#include "quicktime_stream_playback.h"
 #include "sound_plugins.h"
 #include "code_fragments.h"
 #include "navigation.h"
@@ -1958,6 +1964,7 @@ static int carbon_CFCopyHomeDirectoryURLForUser(ROMlib_carbon_ppc_frame* call)
 #include "keychain_create.h"
 #include "apple_help.h"
 #include "component_resource_list.h"
+#include "quicktime_stream_search.h"
 #include "color_worlds.h"
 #include "color_profile_search.h"
 #include "color_profile_defaults.h"
@@ -10479,6 +10486,99 @@ static const ROMlib_carbon_export exports[] = {
      ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_MULTIMEDIA_IMPORT},
 #include "quicktime_vr_entries.h"
 #undef CARBON_QTVR
+#define CARBON_QTS(name, offset, index)                                                                      \
+    {#name, carbon_##name, ROMLIB_CARBON_PPC_FRAME, offset, "QTStreamLib",                                     \
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},                                                   \
+    {#name, carbon_##name, ROMLIB_CARBON_PPC_FRAME, index, "Apple;Carbon;Multimedia",                          \
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_MULTIMEDIA_IMPORT},
+CARBON_QTS(QTSMessageLength, 0x13980, 0x69d)
+CARBON_QTS(QTSStreamBufferDataInfo, 0x139ac, 0x6e3)
+CARBON_QTS(QTSStatHelperResetIter, 0x6454, 0x6d3)
+CARBON_QTS(QTSNewPtr, 0x122c0, 0x65c)
+CARBON_QTS(QTSNewHandle, 0x12474, 0x6b0)
+CARBON_QTS(QTSGetStreamPresentation, 0xb1cc, 0x6ee)
+CARBON_QTS(QTSPresGetNumStreams, 0xb11c, 0x677)
+CARBON_QTS(QTSPresGetTimeBase, 0x92a4, 0x669)
+CARBON_QTS(QTSPresGetTimeScale, 0x92e8, 0x6cb)
+CARBON_QTS(QTSPresGetFlags, 0x9260, 0x6d0)
+CARBON_QTS(QTSPresGetPreferredRate, 0xb27c, 0x6c1)
+CARBON_QTS(QTSPresGetNotificationProc, 0x9758, 0x6a7)
+CARBON_QTS(QTSPresSetNotificationProc, 0x9704, 0x686)
+CARBON_QTS(QTSPresGetIndStream, 0xb160, 0x64e)
+CARBON_QTS(QTSPresSetDimensions, 0xb9a4, 0x663)
+CARBON_QTS(QTSPresSetMatrix, 0xb804, 0x645)
+CARBON_QTS(QTSPresSetGWorld, 0xb570, 0x6b4)
+CARBON_QTS(QTSPresSetGraphicsMode, 0xbaf8, 0x6f7)
+CARBON_QTS(QTSPresSetVolumes, 0xbc60, 0x6c7)
+CARBON_QTS(QTSPresSetFlags, 0x91d4, 0x670)
+CARBON_QTS(QTSPresSetPreferredRate, 0xb210, 0x6de)
+CARBON_QTS(QTSNewPresentationFromFile, 0x7878, 0x66c)
+CARBON_QTS(QTSNewPresentationFromDataRef, 0x78c8, 0x644)
+CARBON_QTS(QTSPresPreroll, 0xab80, 0x64c)
+CARBON_QTS(QTSPresSkipTo, 0xaf64, 0x665)
+CARBON_QTS(QTSPresSkipTo64, 0xaf98, 0x682)
+CARBON_QTS(QTSPresNewStream, 0xc31c, 0x6b1)
+CARBON_QTS(QTSDisposeStream, 0xc470, 0x694)
+CARBON_QTS(QTSPresSettingsDialog, 0xc858, 0x6e8)
+CARBON_QTS(QTSNewStreamBuffer, 0x134e8, 0x658)
+CARBON_QTS(QTSAllocBuffer, 0x139dc, 0x643)
+CARBON_QTS(QTSFreeMessage, 0x135b8, 0x68b)
+CARBON_QTS(QTSDuplicateMessage, 0x13698, 0x6d9)
+CARBON_QTS(QTSDupMessage, 0x13a10, 0x6dc)
+CARBON_QTS(QTSCopyMessage, 0x13a44, 0x65e)
+CARBON_QTS(QTSFlattenMessage, 0x13a78, 0x680)
+CARBON_QTS(QTSGetOrMakeStatAtomForStream, 0x7494, 0x66d)
+CARBON_QTS(QTSInsertStatistic, 0x7544, 0x674)
+CARBON_QTS(QTSInsertStatisticName, 0x7698, 0x6cc)
+CARBON_QTS(QTSInsertStatisticUnits, 0x774c, 0x683)
+CARBON_QTS(QTSDisposeStatHelper, 0x61e0, 0x6bb)
+CARBON_QTS(QTSNewStatHelper, 0x60b8, 0x6a5)
+CARBON_QTS(QTSStatHelperGetStats, 0x639c, 0x67b)
+CARBON_QTS(QTSStatHelperGetNumStats, 0x6248, 0x65b)
+CARBON_QTS(QTSStatHelperNext, 0x647c, 0x64f)
+CARBON_QTS(QTSFindMediaPacketizer, 0x15450, 0x6af)
+CARBON_QTS(QTSFindMediaPacketizerForPayloadID, 0x1548c, 0x661)
+CARBON_QTS(QTSFindMediaPacketizerForPayloadName, 0x154d0, 0x696)
+CARBON_QTS(QTSFindReassemblerForPayloadID, 0x1618c, 0x6ce)
+CARBON_QTS(QTSFindReassemblerForPayloadName, 0x161c4, 0x6fb)
+CARBON_QTS(QTSPresSetClip, 0xb6c4, 0x642)
+CARBON_QTS(QTSPresGetClip, 0xb774, 0x6d6)
+CARBON_QTS(QTSPresInvalidateRegion, 0xa7e0, 0x667)
+CARBON_QTS(QTSDisposePresentation, 0x8850, 0x6d1)
+CARBON_QTS(QTSGetErrorString, 0x14e0, 0x657)
+CARBON_QTS(QTSGetNetworkAppName, 0x15a0, 0x68c)
+CARBON_QTS(QTSSetNetworkAppName, 0x1624, 0x678)
+CARBON_QTS(QTSPrefsGetNoProxyURLs, 0x3548, 0x66f)
+CARBON_QTS(QTSPrefsSetNoProxyURLs, 0x36bc, 0x660)
+CARBON_QTS(QTSPrefsGetActiveConnection, 0x2958, 0x6bc)
+CARBON_QTS(QTSPrefsAddConnectionSetting, 0x2838, 0x6ed)
+CARBON_QTS(QTSPrefsFindConnectionByType, 0x2d78, 0x6da)
+CARBON_QTS(QTSPrefsAddProxySetting, 0x2308, 0x6cf)
+CARBON_QTS(QTSPrefsFindProxyByType, 0x2548, 0x6ca)
+CARBON_QTS(InitializeQTS, 0x3d8c, 0x6ef)
+CARBON_QTS(TerminateQTS, 0x3d94, 0x695)
+CARBON_QTS(QTSPresGetSettings, 0xc904, 0x6ad)
+CARBON_QTS(QTSPresSetSettings, 0xc8fc, 0x6ae)
+CARBON_QTS(QTSNewSourcer, 0xc6b4, 0x6df)
+CARBON_QTS(QTSNewPresentation, 0x791c, 0x6b2)
+CARBON_QTS(QTSNewPresentationFromData, 0x79c4, 0x651)
+CARBON_QTS(QTSPresGetInfo, 0x9438, 0x6d5)
+CARBON_QTS(QTSPresSetInfo, 0x932c, 0x6ac)
+CARBON_QTS(QTSPresPreview, 0xaa5c, 0x6dd)
+CARBON_QTS(QTSPresPreroll64, 0xabb4, 0x6f0)
+CARBON_QTS(QTSPresStart, 0xace8, 0x66b)
+CARBON_QTS(QTSPresStop, 0xb038, 0x67a)
+CARBON_QTS(QTSAllocMemPtr, 0x12780, 0x6a4)
+CARBON_QTS(QTSReleaseMemPtr, 0x127e8, 0x6a8)
+CARBON_QTS(QTSPresExport, 0x8ed0, 0x672)
+CARBON_QTS(QTSPresIdle, 0xa888, 0x6ab)
+CARBON_QTS(QTSFindMediaPacketizerForTrack, 0x15b98, 0x6e9)
+#define CARBON_QTS_COMPONENT(name, offset, index, selector, layout, lookup) CARBON_QTS(name, offset, index)
+#define CARBON_QTS_STATE(name, offset, index, selector, layout, field, first, second, set) CARBON_QTS(name, offset, index)
+#include "quicktime_stream_components.h"
+#undef CARBON_QTS_STATE
+#undef CARBON_QTS_COMPONENT
+#undef CARBON_QTS
     {"NewAECoerceDescUPP", carbon_NewAECoerceDescUPP, 4 | (UINT64_C(4) << 3), 0x75980, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"NewAECoercePtrUPP", carbon_NewAECoercePtrUPP, 4 | (UINT64_C(4) << 3), 0x759ac, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"DisposeAECoerceDescUPP", ROMlib_carbon_dispose_descriptor, 0 | (UINT64_C(4) << 3), 0x759dc, NULL,

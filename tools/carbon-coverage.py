@@ -240,9 +240,31 @@ def native_entries(source):
     )
     if len(quicktime_vr_rows) != len(re.findall(r"\bCARBON_QTVR\(", invocations)):
         raise ValueError("Unparsed QuickTime VR binding")
+    quicktime_stream_rows = re.findall(
+        r"\bCARBON_QTS\(\s*(\w+)\s*,\s*(0x[0-9a-f]+)\s*,\s*(0x[0-9a-f]+)\s*\)",
+        invocations,
+    )
+    if len(quicktime_stream_rows) != len(re.findall(r"\bCARBON_QTS\(", invocations)):
+        raise ValueError("Unparsed QuickTime streaming binding")
+    quicktime_stream_component_rows = re.findall(
+        r"\bCARBON_QTS_COMPONENT\(\s*(\w+)\s*,\s*(0x[0-9a-f]+)\s*,\s*(0x[0-9a-f]+)"
+        r"\s*,\s*0x[0-9a-f]+\s*,\s*0[124]{0,7}\s*,\s*(?:presentation|stream|count)\s*\)",
+        invocations,
+    )
+    if len(quicktime_stream_component_rows) != len(re.findall(r"\bCARBON_QTS_COMPONENT\(", invocations)):
+        raise ValueError("Unparsed QuickTime streaming component binding")
+    quicktime_stream_state_rows = re.findall(
+        r"\bCARBON_QTS_STATE\(\s*(\w+)\s*,\s*(0x[0-9a-f]+)\s*,\s*(0x[0-9a-f]+)"
+        r"\s*,\s*0x[0-9a-f]+\s*,\s*0[124]{1,7}\s*,\s*0x[0-9a-f]+\s*,\s*\d+\s*,\s*\d+\s*,\s*(?:true|false)\s*\)",
+        invocations,
+    )
+    if len(quicktime_stream_state_rows) != len(re.findall(r"\bCARBON_QTS_STATE\(", invocations)):
+        raise ValueError("Unparsed QuickTime presentation state binding")
     provider_rows = [
         ("QuickTimeLib", name, offset, index) for name, offset, index in quicktime_rows + quicktime_trap_rows
-    ] + [("QuickTimeVRLib", name, offset, index) for name, offset, index in quicktime_vr_rows]
+    ] + [("QuickTimeVRLib", name, offset, index) for name, offset, index in quicktime_vr_rows] + [
+        ("QTStreamLib", name, offset, index) for name, offset, index in quicktime_stream_rows + quicktime_stream_component_rows + quicktime_stream_state_rows
+    ]
     for provider, name, offset, index in provider_rows:
         multimedia = "Apple;Carbon;Multimedia"
         for library, location in ((provider, offset), (multimedia, index)):
@@ -579,7 +601,7 @@ def main():
         for name in ("exports.c", "cf_key_entries.h", "nqd_entries.h", "multimedia_upp_entries.h", "telephone_entries.h",
                      "private_low_memory_entries.h", "companion_vector_entries.h", "sound_plugin_entries.h", "interface_overlay_entries.h",
                      "quicktime_component_entries.h", "quicktime_sdk_component_entries.h", "quicktime_trap_entries.h",
-                     "quicktime_vr_entries.h")
+                     "quicktime_vr_entries.h", "quicktime_stream_components.h")
     ]
     native = native_entries("\n".join(source.read_text() for source in sources))
     companion_paths = {}
