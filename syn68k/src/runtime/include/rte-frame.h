@@ -65,7 +65,7 @@ static Syn68kRTEFrameResult rte_frame_execute(CPUState* cpu, RTEBus* bus, uint32
             fpu_vector = 11;
         else if (pending == 0x8000) {
             fpu_vector = cpu->fpu.pending_vector;
-            if (fpu_vector < 48 || fpu_vector > 55)
+            if (!cpu->fpu.frame_size || fpu_vector < 48 || fpu_vector > 55)
                 return (Syn68kRTEFrameResult){.pc = pc, .vector = 14};
         }
         cpu->regs[15].ul.n += length;

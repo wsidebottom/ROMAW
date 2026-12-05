@@ -5101,8 +5101,9 @@ static void rte_fpu_continuations(void)
 
 static void rte_fpu_continuation_guards(void)
 {
-    const unsigned invalid[] = {0, 11, 47, 56, UINT32_MAX};
-    for (unsigned i = 0; i < sizeof invalid / sizeof *invalid; ++i) {
+    const unsigned invalid_vectors[] = {0, 11, 47, 56, UINT32_MAX};
+    const unsigned count = sizeof invalid_vectors / sizeof *invalid_vectors;
+    for (unsigned i = 0; i <= count; ++i) {
         fixture(0, 1);
         syn68k_fpu_reset();
         unsigned frame = 0x20080;
@@ -5115,7 +5116,8 @@ static void rte_fpu_continuation_guards(void)
         code_word(0x10000, 0x4e73);
         EM_A7 = cpu_state.isp = frame;
         set_status(0x2015);
-        cpu_state.fpu.pending_vector = invalid[i];
+        cpu_state.fpu.frame_size = i < count ? 100 : 0;
+        cpu_state.fpu.pending_vector = i < count ? invalid_vectors[i] : 54;
         Syn68kFPUState expected = cpu_state.fpu;
         unsigned char saved_frame[60];
         memcpy(saved_frame, ram + physical(frame), sizeof saved_frame);
@@ -5151,6 +5153,7 @@ static void rte_header(unsigned frame, unsigned sr, unsigned continuation)
     cpu_state.msp = 0x201c0;
     set_status(0x2000);
     syn68k_fpu_reset();
+    cpu_state.fpu.frame_size = continuation == 0x8000 ? 100 : 0;
     cpu_state.fpu.pending_vector = continuation == 0x8000 ? 49 : continuation == 0x4000 ? 11 : 0;
 }
 
