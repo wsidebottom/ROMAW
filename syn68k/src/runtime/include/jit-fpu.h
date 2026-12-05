@@ -985,9 +985,11 @@ static int fpu_register_mode(emitter* out, unsigned opcode, uint32 pc, int mappe
         fpu_data_register_source(out, ea & 7, mapped, failures, &count);
     unsigned source_ready = fpu_jump(out);
     patch(out, fp_source, out->size);
-    fpu_operand(out, 1);
-    if (mapped)
-        fpu_capture_source(out, failures, &count);
+    if (!ea) {
+        fpu_operand(out, 1);
+        if (mapped)
+            fpu_capture_source(out, failures, &count);
+    }
     patch(out, source_ready, out->size);
     fpu_normal_guard(out, failures, &count, 1);
     fpu_operand(out, 0);
