@@ -145,6 +145,14 @@ static int quicktime_component_message(ROMlib_carbon_ppc_frame* call, const char
     return carbon_component_message(call, selector, layout);
 }
 
+#define CARBON_QTS_DIRECT(name, offset, selector, layout)                                        \
+    static int carbon_qtstream_component_##name(ROMlib_carbon_ppc_frame* call)                    \
+    {                                                                                            \
+        return quicktime_component_message(call, "QTStreamLib", #name, selector, layout);         \
+    }
+#include "quicktime_stream_direct_entries.h"
+#undef CARBON_QTS_DIRECT
+
 #define CARBON_SDK_COMPONENT(library, name, index, selector, layout)                           \
     static int carbon_quicktime_component_##name(ROMlib_carbon_ppc_frame* call)                \
     {                                                                                         \
@@ -156,5 +164,27 @@ static int quicktime_component_message(ROMlib_carbon_ppc_frame* call, const char
 #undef CARBON_QUICKTIME_COMPONENT
 #include "quicktime_sdk_component_entries.h"
 #undef CARBON_SDK_COMPONENT
+
+
+static int carbon_quicktime_component_Media3DSetCameraAngleAspect(ROMlib_carbon_ppc_frame* call)
+{
+    if (!ROMlib_component_can_dispatch(call->words[0])) {
+        ROMlib_carbon_reference reference;
+        if (ROMlib_carbon_load_reference("QuickTimeLib", "Media3DSetCameraAngleAspect", &reference))
+            return ROMlib_carbon_invoke_frame(reference.function, call);
+    }
+
+    ROMlib_carbon_ppc_frame request = *call;
+    for (unsigned i = 0; i < 2; ++i) {
+        double operand;
+        memcpy(&operand, &call->floating[i], sizeof operand);
+        const float single = (float)operand;
+        memcpy(&request.words[i + 1], &single, sizeof single);
+    }
+    const int handled = carbon_component_message(&request, 0x109, 044);
+    if (handled)
+        call->words[0] = request.words[0];
+    return handled;
+}
 
 #endif

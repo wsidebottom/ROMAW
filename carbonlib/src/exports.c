@@ -10458,6 +10458,11 @@ static const ROMlib_carbon_export exports[] = {
          ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_REQUIRE_REFERENCE},
 #include "multimedia_upp_entries.h"
 #undef MULTIMEDIA_UPP
+#define CARBON_QTS_DIRECT(name, offset, selector, layout)                                        \
+    {#name, carbon_qtstream_component_##name, ROMLIB_CARBON_PPC_FRAME, offset, "QTStreamLib",      \
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},
+#include "quicktime_stream_direct_entries.h"
+#undef CARBON_QTS_DIRECT
 #define CARBON_QUICKTIME_COMPONENT(name, offset, reexport, selector, layout)                                  \
     {#name, carbon_quicktime_component_##name, ROMLIB_CARBON_PPC_FRAME, offset, "QuickTimeLib",                \
      ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},                                                    \
@@ -10465,6 +10470,13 @@ static const ROMlib_carbon_export exports[] = {
      ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_MULTIMEDIA_IMPORT},
 #include "quicktime_component_entries.h"
 #undef CARBON_QUICKTIME_COMPONENT
+#define CARBON_QUICKTIME_CUSTOM_COMPONENT(name, offset, index)                                               \
+    {#name, carbon_quicktime_component_##name, ROMLIB_CARBON_PPC_FRAME, offset, "QuickTimeLib",                 \
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},                                                   \
+    {#name, carbon_quicktime_component_##name, ROMLIB_CARBON_PPC_FRAME, index, "Apple;Carbon;Multimedia",       \
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_MULTIMEDIA_IMPORT},
+CARBON_QUICKTIME_CUSTOM_COMPONENT(Media3DSetCameraAngleAspect, 0x1cb30, 0x5b)
+#undef CARBON_QUICKTIME_CUSTOM_COMPONENT
 #define CARBON_SDK_COMPONENT(library, name, index, selector, layout)                                        \
     {#name, carbon_quicktime_component_##name, ROMLIB_CARBON_PPC_FRAME, index, #library,                   \
      ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_MULTIMEDIA_IMPORT},              \
@@ -10478,6 +10490,9 @@ static const ROMlib_carbon_export exports[] = {
     {#name, carbon_quicktime_trap_##name, ROMLIB_CARBON_PPC_FRAME, index, "Apple;Carbon;Multimedia",           \
      ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_MULTIMEDIA_IMPORT},
 #include "quicktime_trap_entries.h"
+#define CARBON_QUICKTIME_WIDE(name, offset, index, selector, layout, unsigned_words) CARBON_QUICKTIME_TRAP(name, offset, index, 0xaaa3, 0, selector, int16_t)
+#include "quicktime_wide_entries.h"
+#undef CARBON_QUICKTIME_WIDE
 #undef CARBON_QUICKTIME_TRAP
 #define CARBON_QTVR(name, offset, index, action, result, position, initial, ...) \
     {#name, carbon_qtvr_##name, ROMLIB_CARBON_PPC_FRAME, offset, "QuickTimeVRLib", \
@@ -10486,6 +10501,16 @@ static const ROMlib_carbon_export exports[] = {
      ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_MULTIMEDIA_IMPORT},
 #include "quicktime_vr_entries.h"
 #undef CARBON_QTVR
+#define CARBON_QTVR_CUSTOM(name, offset, index)                                                               \
+    {#name, carbon_qtvr_##name, ROMLIB_CARBON_PPC_FRAME, offset, "QuickTimeVRLib",                              \
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},                                                     \
+    {#name, carbon_qtvr_##name, ROMLIB_CARBON_PPC_FRAME, index, "Apple;Carbon;Multimedia",                        \
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_MULTIMEDIA_IMPORT},
+CARBON_QTVR_CUSTOM(QTVRCoordToAngles, 0x1754, 0x736)
+CARBON_QTVR_CUSTOM(QTVRPtToAngles, 0x15f8, 0x74d)
+CARBON_QTVR_CUSTOM(QTVRAnglesToCoord, 0x18c4, 0x74a)
+CARBON_QTVR_CUSTOM(QTVRGetQTVRTrack, 0x0, 0x73b)
+#undef CARBON_QTVR_CUSTOM
 #define CARBON_QTS(name, offset, index)                                                                      \
     {#name, carbon_##name, ROMLIB_CARBON_PPC_FRAME, offset, "QTStreamLib",                                     \
      ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY},                                                   \

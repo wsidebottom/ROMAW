@@ -222,7 +222,7 @@ def native_entries(source):
             companion_scopes.add(key)
     quicktime_rows = re.findall(
         r"\bCARBON_QUICKTIME_COMPONENT\(\s*(\w+)\s*,\s*(0x[0-9a-f]+)\s*,\s*(0x[0-9a-f]+)\s*,"
-        r"\s*0x[0-9a-f]+\s*,\s*0[124]{0,7}\s*\)",
+        r"\s*0x[0-9a-f]+\s*,\s*0[124]{0,8}\s*\)",
         invocations,
     )
     if len(quicktime_rows) != len(re.findall(r"\bCARBON_QUICKTIME_COMPONENT\(", invocations)):
@@ -260,9 +260,28 @@ def native_entries(source):
     )
     if len(quicktime_stream_state_rows) != len(re.findall(r"\bCARBON_QTS_STATE\(", invocations)):
         raise ValueError("Unparsed QuickTime presentation state binding")
+    quicktime_vr_custom_rows = re.findall(
+        r"\bCARBON_QTVR_CUSTOM\(\s*(\w+)\s*,\s*(0x[0-9a-f]+)\s*,\s*(0x[0-9a-f]+)\s*\)",
+        invocations,
+    )
+    if len(quicktime_vr_custom_rows) != len(re.findall(r"\bCARBON_QTVR_CUSTOM\(", invocations)):
+        raise ValueError("Unparsed QuickTime VR coordinate binding")
+    quicktime_custom_component_rows = re.findall(
+        r"\bCARBON_QUICKTIME_CUSTOM_COMPONENT\(\s*(\w+)\s*,\s*(0x[0-9a-f]+)\s*,\s*(0x[0-9a-f]+)\s*\)",
+        invocations,
+    )
+    if len(quicktime_custom_component_rows) != len(re.findall(r"\bCARBON_QUICKTIME_CUSTOM_COMPONENT\(", invocations)):
+        raise ValueError("Unparsed QuickTime custom component binding")
+    quicktime_wide_rows = re.findall(
+        r"\bCARBON_QUICKTIME_WIDE\(\s*(\w+)\s*,\s*(0x[0-9a-f]+)\s*,\s*(0x[0-9a-f]+)"
+        r"\s*,\s*0x[0-9a-f]+\s*,\s*0[24]{13,14}\s*,\s*0x[0-9a-f]+\s*\)",
+        invocations,
+    )
+    if len(quicktime_wide_rows) != len(re.findall(r"\bCARBON_QUICKTIME_WIDE\(", invocations)):
+        raise ValueError("Unparsed wide QuickTime image-compression binding")
     provider_rows = [
-        ("QuickTimeLib", name, offset, index) for name, offset, index in quicktime_rows + quicktime_trap_rows
-    ] + [("QuickTimeVRLib", name, offset, index) for name, offset, index in quicktime_vr_rows] + [
+        ("QuickTimeLib", name, offset, index) for name, offset, index in quicktime_rows + quicktime_trap_rows + quicktime_custom_component_rows + quicktime_wide_rows
+    ] + [("QuickTimeVRLib", name, offset, index) for name, offset, index in quicktime_vr_rows + quicktime_vr_custom_rows] + [
         ("QTStreamLib", name, offset, index) for name, offset, index in quicktime_stream_rows + quicktime_stream_component_rows + quicktime_stream_state_rows
     ]
     for provider, name, offset, index in provider_rows:
@@ -291,6 +310,18 @@ def native_entries(source):
                 "sdk_component_provider": provider,
             }
             companion_scopes.add(scope)
+    qts_direct_rows = re.findall(
+        r"\bCARBON_QTS_DIRECT\(\s*(\w+)\s*,\s*(0x[0-9a-f]+)\s*,\s*0x[0-9a-f]+\s*,\s*0[124]{0,21}\s*\)",
+        invocations,
+    )
+    if len(qts_direct_rows) != len(re.findall(r"\bCARBON_QTS_DIRECT\(", invocations)):
+        raise ValueError("Unparsed QTStreamLib direct component binding")
+    for name, offset in qts_direct_rows:
+        scope = ("QTStreamLib", name)
+        if scope in companion_scopes:
+            raise ValueError(f"Duplicate native binding: {name}")
+        entries[scope] = {"offset": int(offset, 16), "library": scope[0], "companion_only": True}
+        companion_scopes.add(scope)
     nqd_rows = re.findall(
         r"\bNQD_(?:COMPANION_)?(?:TOOLBOX|OFFSCREEN)\(\s*(NQD\w+)\s*,\s*0x[0-9a-f]+\s*,"
         r"\s*0x[0-9a-f]+\s*,\s*\w+\s*,\s*(0x[0-9a-f]+)\s*\)",
@@ -601,7 +632,7 @@ def main():
         for name in ("exports.c", "cf_key_entries.h", "nqd_entries.h", "multimedia_upp_entries.h", "telephone_entries.h",
                      "private_low_memory_entries.h", "companion_vector_entries.h", "sound_plugin_entries.h", "interface_overlay_entries.h",
                      "quicktime_component_entries.h", "quicktime_sdk_component_entries.h", "quicktime_trap_entries.h",
-                     "quicktime_vr_entries.h", "quicktime_stream_components.h")
+                     "quicktime_vr_entries.h", "quicktime_stream_components.h", "quicktime_stream_direct_entries.h", "quicktime_wide_entries.h")
     ]
     native = native_entries("\n".join(source.read_text() for source in sources))
     companion_paths = {}

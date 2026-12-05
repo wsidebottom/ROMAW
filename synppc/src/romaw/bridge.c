@@ -9103,6 +9103,59 @@ PUBLIC int ROMlib_carbon_call_toolbox_vector(uint32_t address, uint32_t info, ui
     return ppc_carbon_pascal_call(ctx, procedure, info, selector, call_frame, result, original_dispatch, 0);
 }
 
+PUBLIC int ROMlib_carbon_call_quicktime_packed(uint32_t selector, uint64_t layout, uint32_t unsigned_words,
+                                              const ROMlib_carbon_ppc_frame* call_frame, uint32_t* result)
+{
+    enum { codec_vector = 0x188c, max_args = 14 };
+    ppc_context* ctx = ppc_active_context;
+    if (!ctx || ctx->error[0] || !ctx->native_caller || !call_frame || !result)
+        return 0;
+    const uint32_t* slot = ppc_memory(ctx, codec_vector, 4, FALSE);
+    const uint32_t procedure = slot ? CL(*slot) : 0;
+    if (!procedure)
+        return ROMlib_carbon_report_failure("Invalid QuickTime image-compression vector");
+
+    uint32_t arguments[max_args + 1] = {selector};
+    unsigned count = 0;
+    for (uint64_t widths = layout; widths; widths >>= 3)
+        ++count;
+    if (!count || count > max_args)
+        return ROMlib_carbon_report_failure("Invalid QuickTime image-compression argument count");
+
+    uint64_t magic = 2;
+    for (unsigned index = count; index; --index, layout >>= 3) {
+        const unsigned width = layout & 7;
+        if ((width != 2 && width != 4) || !ROMlib_carbon_frame_word(call_frame, index - 1, &arguments[index]))
+            return ROMlib_carbon_report_failure("Invalid QuickTime image-compression argument layout");
+        if (width == 2)
+            arguments[index] = unsigned_words & (1U << (index - 1)) ?
+                                   (uint16_t)arguments[index] : (uint32_t)(int32_t)(int16_t)arguments[index];
+        magic |= (uint64_t)width << (3 * index);
+    }
+
+    const uint32_t vector = ppc_callback_vector(ctx, procedure);
+    if (vector) {
+        uint32_t value;
+        if (!ppc_invoke_callback_stack(ctx, vector, arguments, count + 1, &value, ctx->native_caller))
+            return 0;
+        *result = (uint32_t)(int32_t)(int16_t)value;
+        return 1;
+    }
+
+    void* target = ppc_memory(ctx, procedure, 2, FALSE);
+    if (!target || *(const uint16_t*)target == (uint16_t)CWC(MIXED_MODE_TRAP))
+        return ROMlib_carbon_report_failure("Unsupported QuickTime image-compression vector target");
+    const uint32_t saved_d0 = EM_D0, saved_d1 = EM_D1;
+    EM_D0 = selector;
+    const bool original = procedure == (uint32_t)(uintptr_t)toolstuff[0x2a3].orig;
+    *result = (uint32_t)(int32_t)(int16_t)ROMlib_CToPascalTrapCall64(
+        target, magic, original, arguments[1], arguments[2], arguments[3], arguments[4], arguments[5], arguments[6],
+        arguments[7], arguments[8], arguments[9], arguments[10], arguments[11], arguments[12], arguments[13], arguments[14]);
+    EM_D0 = saved_d0;
+    EM_D1 = saved_d1;
+    return 1;
+}
+
 PUBLIC int ROMlib_carbon_call_original_toolbox_trap(uint16_t trap_index, uint32_t info, uint32_t selector,
                                                     const ROMlib_carbon_ppc_frame* call_frame, uint32_t* result)
 {

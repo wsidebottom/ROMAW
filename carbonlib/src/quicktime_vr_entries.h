@@ -172,3 +172,18 @@ CARBON_QTVR(QTVRUpdate, 0x884, 0x73c, 0x1205, vr_result_direct, 0,
             QTVR_VALUE(0x0), QTVR_U32(1))
 CARBON_QTVR(QTVRWrapAndConstrain, 0xcd0, 0x704, 0x1122, vr_result_status, 0,
             QTVR_FLOAT(0), QTVR_VALUE(0x0), QTVR_VALUE(0x1122), QTVR_VALUE(0x0), QTVR_VALUE(0x0), QTVR_VALUE(0x3), QTVR_S16(1), QTVR_SCRATCH(0), QTVR_U32(3))
+CARBON_QTVR(QTVRSetConstraints, 0x1df4, 0x757, 0x111f, vr_result_status, 0,
+            QTVR_VALUE(0), QTVR_VALUE(0x111f), QTVR_VALUE(0), QTVR_VALUE(0), QTVR_VALUE(3),
+            QTVR_U16(1), QTVR_FLOAT_ADDRESS(0), QTVR_FLOAT_ADDRESS(1))
+CARBON_QTVR(QTVRPanToColumn, 0x978, 0x755, 0x10a9, vr_result_signed_word, 15,
+            QTVR_VALUE(0), QTVR_VALUE(0x10a9), QTVR_VALUE(0), QTVR_VALUE(0), QTVR_VALUE(2),
+            QTVR_ANGLE_ADDRESS(0), QTVR_SCRATCH(0))
+CARBON_QTVR(QTVRTiltToRow, 0xb24, 0x707, 0x10ab, vr_result_signed_word, 15,
+            QTVR_VALUE(0), QTVR_VALUE(0x10ab), QTVR_VALUE(0), QTVR_VALUE(0), QTVR_VALUE(2),
+            QTVR_ANGLE_ADDRESS(0), QTVR_SCRATCH(0))
+CARBON_QTVR(QTVRColumnToPan, 0xbd8, 0x726, 0x10aa, vr_result_checked_angle, 15,
+            QTVR_VALUE(0), QTVR_VALUE(0x10aa), QTVR_VALUE(0), QTVR_VALUE(0), QTVR_VALUE(2),
+            QTVR_S16(1), QTVR_SCRATCH(0))
+CARBON_QTVR(QTVRRowToTilt, 0xa2c, 0x749, 0x10a8, vr_result_checked_angle, 15,
+            QTVR_VALUE(0), QTVR_VALUE(0x10a8), QTVR_VALUE(0), QTVR_VALUE(0), QTVR_VALUE(2),
+            QTVR_S16(1), QTVR_SCRATCH(0))

@@ -207,6 +207,9 @@ int ROMlib_carbon_call_romaw_service(const char* name, ROMlib_carbon_ppc_frame* 
 int ROMlib_carbon_quicktime_vector_available(uint16_t trap_word, uint32_t selector);
 int ROMlib_carbon_call_toolbox_vector(uint32_t address, uint32_t info, uint32_t selector,
                                       const ROMlib_carbon_ppc_frame* call_frame, uint32_t* result);
+/* Dispatch wide QuickTime image-compression calls whose argument widths exceed ProcInfo. */
+int ROMlib_carbon_call_quicktime_packed(uint32_t selector, uint64_t layout, uint32_t unsigned_words,
+                                       const ROMlib_carbon_ppc_frame* call_frame, uint32_t* result);
 int ROMlib_carbon_call_original_toolbox_trap(uint16_t trap_index, uint32_t info, uint32_t selector,
                                              const ROMlib_carbon_ppc_frame* call_frame, uint32_t* result);
 

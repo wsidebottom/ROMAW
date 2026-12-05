@@ -14,11 +14,11 @@
 enum quicktime_vr_result {
     vr_result_status, vr_result_direct, vr_result_long, vr_result_byte, vr_result_word, vr_result_float,
     vr_result_boolean, vr_result_conditional_long, vr_result_get_units, vr_result_set_units, vr_result_get_instance,
-    vr_result_angle,
+    vr_result_angle, vr_result_checked_angle, vr_result_signed_word,
 };
 
 enum quicktime_vr_word_kind {
-    vr_value, vr_u32, vr_u16, vr_s16, vr_u8, vr_s8, vr_bool, vr_float, vr_angle, vr_scratch,
+    vr_value, vr_u32, vr_u16, vr_s16, vr_u8, vr_s8, vr_bool, vr_float, vr_angle, vr_scratch, vr_float_address, vr_angle_address,
 };
 
 typedef struct {
@@ -32,6 +32,8 @@ enum {
     vr_controller_word = 4,
     vr_error_word = 7,
     vr_scratch_word = 15,
+    vr_float_scratch_word = 16,
+    vr_packet_words = 18,
     vr_bad_instance = -2202,
     vr_no_node = -30540,
 };
@@ -80,24 +82,31 @@ static uint32_t quicktime_vr_argument(const ROMlib_carbon_ppc_frame* call, quick
     }
 }
 
+static float quicktime_vr_degrees(float radians)
+{
+    const double fixed = radians * 57.295779513082195 * 65536.0;
+    const int32_t quantized = isnan(fixed) || fixed <= INT32_MIN ? INT32_MIN :
+                              fixed >= INT32_MAX ? INT32_MAX : (int32_t)fixed;
+    return (float)quantized * 0.0000152587890625f;
+}
+
 static void quicktime_vr_return(ROMlib_carbon_ppc_frame* call, enum quicktime_vr_result result, uint32_t value,
                                int32_t status, bool degrees)
 {
     switch (result) {
     case vr_result_byte: call->words[0] = value >> 24; break;
     case vr_result_word: call->words[0] = value >> 16; break;
+    case vr_result_signed_word: call->words[0] = (uint32_t)(int32_t)(int16_t)(value >> 16); break;
     case vr_result_boolean: call->words[0] = value != 0; break;
     case vr_result_conditional_long: call->words[0] = (int16_t)status ? 0 : value; break;
     case vr_result_long: call->words[0] = value; break;
     case vr_result_float:
+    case vr_result_checked_angle:
     case vr_result_angle: {
         float single;
         memcpy(&single, &value, sizeof single);
-        if (result == vr_result_angle && degrees) {
-            const double fixed = single * 57.295779513082195 * 65536.0;
-            const int32_t quantized = isnan(fixed) || fixed <= INT32_MIN ? INT32_MIN :
-                                      fixed >= INT32_MAX ? INT32_MAX : (int32_t)fixed;
-            single = (float)((double)quantized / 65536.0);
+        if (degrees && (result == vr_result_angle || (result == vr_result_checked_angle && !(int16_t)status))) {
+            single = quicktime_vr_degrees(single);
         }
         const double expanded = single;
         memcpy(&call->floating[0], &expanded, sizeof expanded);
@@ -157,7 +166,7 @@ static int quicktime_vr_message(ROMlib_carbon_ppc_frame* call, const char* name,
     if (result == vr_result_direct)
         request = quicktime_vr_argument(call, words[0], 0, degrees);
     else {
-        packet = (uint32_t*)NewPtr((vr_scratch_word + 1) * sizeof *packet);
+        packet = (uint32_t*)NewPtr(vr_packet_words * sizeof *packet);
         if (!packet) {
             quicktime_vr_return(call, result, quicktime_vr_argument(call, initial, 0, degrees), memFullErr, degrees);
             return 1;
@@ -172,8 +181,17 @@ static int quicktime_vr_message(ROMlib_carbon_ppc_frame* call, const char* name,
             packet[5] = CL(call->words[1]);
             packet[6] = CL(instance);
         } else
-            for (size_t i = 0; i < count; ++i)
-                packet[i] = CL(quicktime_vr_argument(call, words[i], scratch, degrees));
+            for (size_t i = 0; i < count; ++i) {
+                quicktime_vr_word word = words[i];
+                if (word.kind == vr_float_address || word.kind == vr_angle_address) {
+                    const size_t slot = vr_float_scratch_word + word.value;
+                    word.kind = word.kind == vr_angle_address ? vr_angle : vr_float;
+                    packet[slot] = CL(quicktime_vr_argument(call, word, scratch, degrees));
+                    packet[i] = CL(request + (uint32_t)(slot * sizeof *packet));
+                }
+                else
+                    packet[i] = CL(quicktime_vr_argument(call, word, scratch, degrees));
+            }
     }
 
     if (result != vr_result_get_instance) {
@@ -215,6 +233,8 @@ static int quicktime_vr_message(ROMlib_carbon_ppc_frame* call, const char* name,
 #define QTVR_FLOAT(n) {vr_float, n}
 #define QTVR_ANGLE(n) {vr_angle, n}
 #define QTVR_SCRATCH(n) {vr_scratch, n}
+#define QTVR_FLOAT_ADDRESS(n) {vr_float_address, n}
+#define QTVR_ANGLE_ADDRESS(n) {vr_angle_address, n}
 #define CARBON_QTVR(name, offset, index, action, result, position, initial, ...)                 \
     static int carbon_qtvr_##name(ROMlib_carbon_ppc_frame* call)                                 \
     {                                                                                           \
@@ -234,5 +254,149 @@ static int quicktime_vr_message(ROMlib_carbon_ppc_frame* call, const char* name,
 #undef QTVR_FLOAT
 #undef QTVR_ANGLE
 #undef QTVR_SCRATCH
+#undef QTVR_FLOAT_ADDRESS
+#undef QTVR_ANGLE_ADDRESS
+
+
+static int quicktime_vr_coordinate_request(ROMlib_carbon_ppc_frame* call, const char* name, uint16_t action)
+{
+    const uint32_t instance = call->words[0];
+    const bool write_coordinate = action == 0x1093;
+    const bool float_point = action == 0x1092;
+    uint32_t* record = quicktime_vr_record(instance);
+    const uint32_t controller = record ? CL(record[vr_controller_word]) : 0;
+    if (!ROMlib_component_can_dispatch(controller)) {
+        ROMlib_carbon_reference reference;
+        if (ROMlib_carbon_load_reference("QuickTimeVRLib", name, &reference))
+            return ROMlib_carbon_invoke_frame(reference.function, call);
+        call->words[0] = (uint32_t)(int32_t)(float_point && !call->words[1] ? paramErr : vr_bad_instance);
+        return 1;
+    }
+
+    _Alignas(16) uint32_t packet[4] = {0};
+    if (write_coordinate) {
+        const bool degrees = CL(record[vr_units_word]) == 0;
+        for (unsigned axis = 0; axis < 2; ++axis) {
+            double incoming;
+            memcpy(&incoming, &call->floating[axis], sizeof incoming);
+            const float angle = degrees ? (float)(incoming * 0.017453292519943334) : (float)incoming;
+            uint32_t bits;
+            memcpy(&bits, &angle, sizeof bits);
+            packet[axis + 2] = CL(bits);
+        }
+    }
+    else if (float_point) {
+        const void* point = call->words[1] ? ROMlib_carbon_try_guest_memory(call->words[1], 8, 0) : NULL;
+        if (!point) {
+            call->words[0] = (uint32_t)(int32_t)paramErr;
+            return 1;
+        }
+        memcpy(packet, point, 8);
+    }
+    else
+        packet[0] = CL(call->words[1]);
+
+    const unsigned first_output = write_coordinate ? 3 : 2;
+    const unsigned output_count = write_coordinate ? 1 : 2;
+    void* output[2] = {0};
+    for (unsigned i = 0; i < output_count; ++i) {
+        const uint32_t address = call->words[first_output + i];
+        if (address) {
+            output[i] = ROMlib_carbon_try_guest_memory(address, write_coordinate ? 8 : 4, 1);
+            if (!output[i]) {
+                call->words[0] = (uint32_t)(int32_t)paramErr;
+                return 1;
+            }
+        }
+    }
+
+    record[vr_error_word] = 0;
+    ROMlib_carbon_ppc_frame message = {.words = {controller, action, US_TO_SYN68K(packet)}};
+    if (!carbon_component_message(&message, 9, 024))
+        return 0;
+    record = quicktime_vr_record(instance);
+    const int32_t status = record ? (int32_t)CL(record[vr_error_word]) : vr_bad_instance;
+    if (write_coordinate) {
+        if (output[0])
+            memcpy(output[0], packet, 8);
+    }
+    else if (record && !(int16_t)status) {
+        for (unsigned axis = 0; axis < output_count; ++axis) {
+            if (!output[axis])
+                continue;
+            uint32_t bits = CL(packet[(float_point ? 2 : 1) + axis]);
+            if (CL(record[vr_units_word]) == 0) {
+                float angle;
+                memcpy(&angle, &bits, sizeof angle);
+                angle = quicktime_vr_degrees(angle);
+                memcpy(&bits, &angle, sizeof bits);
+            }
+            bits = CL(bits);
+            memcpy(output[axis], &bits, sizeof bits);
+        }
+    }
+    call->words[0] = (uint32_t)status;
+    return 1;
+}
+
+static int carbon_qtvr_QTVRCoordToAngles(ROMlib_carbon_ppc_frame* call)
+{
+    return quicktime_vr_coordinate_request(call, "QTVRCoordToAngles", 0x1092);
+}
+
+static int carbon_qtvr_QTVRPtToAngles(ROMlib_carbon_ppc_frame* call)
+{
+    return quicktime_vr_coordinate_request(call, "QTVRPtToAngles", 0x121f);
+}
+
+static int carbon_qtvr_QTVRAnglesToCoord(ROMlib_carbon_ppc_frame* call)
+{
+    /* The PPC ABI reserves the two floating parameters' integer argument slots. */
+    return quicktime_vr_coordinate_request(call, "QTVRAnglesToCoord", 0x1093);
+}
+
+static int carbon_qtvr_QTVRGetQTVRTrack(ROMlib_carbon_ppc_frame* call)
+{
+    const uint32_t movie = call->words[0];
+    if (!movie) {
+        call->words[0] = 0;
+        return 1;
+    }
+    const char* name = "QTVRGetQTVRTrack";
+    if (!ROMlib_carbon_quicktime_vector_available(0xaaaa, 0x208)) {
+        ROMlib_carbon_reference reference;
+        if (ROMlib_carbon_load_reference("QuickTimeVRLib", name, &reference))
+            return ROMlib_carbon_invoke_frame(reference.function, call);
+    }
+
+    uint32_t arguments[] = {movie, call->words[1], TICK("qtvr"), 5};
+    uint32_t track;
+    if (!cfp_native_frame(carbon_quicktime_trap_GetMovieIndTrackType, arguments, NELEM(arguments), &track))
+        return 0;
+    if (!track) {
+        arguments[1] = 1;
+        arguments[2] = TICK("STpn");
+        if (!cfp_native_frame(carbon_quicktime_trap_GetMovieIndTrackType, arguments, NELEM(arguments), &track))
+            return 0;
+    }
+    if (!track) {
+        uint32_t user_data, status;
+        if (!cfp_native_frame(carbon_quicktime_trap_GetMovieUserData, &movie, 1, &user_data))
+            return 0;
+        if (user_data) {
+            _Alignas(4) uint32_t type = 0;
+            const uint32_t item[] = {user_data, US_TO_SYN68K(&type), 4, TICK("ctyp"), 0};
+            if (!cfp_native_frame(carbon_quicktime_trap_GetUserDataItem, item, NELEM(item), &status))
+                return 0;
+            if (!(int16_t)status && CL(type) == TICK("stna")) {
+                arguments[2] = TICK("vide");
+                if (!cfp_native_frame(carbon_quicktime_trap_GetMovieIndTrackType, arguments, NELEM(arguments), &track))
+                    return 0;
+            }
+        }
+    }
+    call->words[0] = track;
+    return 1;
+}
 
 #endif

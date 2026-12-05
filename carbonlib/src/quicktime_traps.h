@@ -76,4 +76,24 @@ static int quicktime_trap_result(const char* name, uint16_t trap_word, uint32_t 
 #include "quicktime_trap_entries.h"
 #undef CARBON_QUICKTIME_TRAP
 
+
+static int quicktime_packed_trap(ROMlib_carbon_ppc_frame* call, const char* name, uint32_t selector,
+                                 uint64_t layout, uint32_t unsigned_words)
+{
+    if (ROMlib_carbon_quicktime_vector_available(0xaaa3, selector))
+        return ROMlib_carbon_call_quicktime_packed(selector, layout, unsigned_words, call, &call->words[0]);
+    ROMlib_carbon_reference reference;
+    if (ROMlib_carbon_load_reference("QuickTimeLib", name, &reference))
+        return ROMlib_carbon_invoke_frame(reference.function, call);
+    return ROMlib_carbon_report_failure("QuickTime image-compression selector has no installed trap or PEF implementation");
+}
+
+#define CARBON_QUICKTIME_WIDE(name, offset, index, selector, layout, unsigned_words)                           \
+    static int carbon_quicktime_trap_##name(ROMlib_carbon_ppc_frame* call)                                      \
+    {                                                                                                          \
+        return quicktime_packed_trap(call, #name, selector, layout, unsigned_words);                           \
+    }
+#include "quicktime_wide_entries.h"
+#undef CARBON_QUICKTIME_WIDE
+
 #endif

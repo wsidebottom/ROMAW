@@ -455,7 +455,7 @@ def install_vector_targets(probe):
     for offset, marker in ((0x1800, 1), (0x1808, 2)):
         routine = [0x38000000 | marker, 0x90021900]
         routine += [0x90000000 | (3 + index) << 21 | 2 << 16 | (0x1910 + 4 * index) for index in range(8)]
-        for index in range(5):
+        for index in range(7):
             routine += [0x81810000 | (0x38 + 4 * index), 0x91820000 | (0x1930 + 4 * index)]
         routine += [0x3C60ABCD, 0x6063EF87, 0x4E800020]
         p.routines.append((offset, routine))
@@ -18188,6 +18188,30 @@ def component_operations(probe):
         p.emit(0x807E0000 | (base + 56))
         p.expect(0x12345678, f"{name} packs the first argument after it")
 
+    library = "QTStreamLib"
+    probe.call("GetSharedLibrary", [probe.far_raw(bytes([len(library)]) + library.encode()),
+                                    0x70777063, 1, ptr(connection), 0, 0])
+    p.expect(0, "open QTStreamLib for direct component dispatchers")
+    for name, selector, arguments, expected in (
+        ("QTSCondStart", 0x505, (0x12345678, 0x23456789), "2345678912345678"),
+        ("QTSCondSetGraphicsMode", 0x708, (0x12345678, 0x1234fedc, 0x23456789), "23456789fedc12345678"),
+        ("QTSCondSetPresenting", 0x51c, (0x12345678, 0x23456789), "890012345678"),
+    ):
+        symbol = bytes([len(name)]) + name.encode()
+        probe.call("FindSymbol", [slot(connection), probe.far_raw(symbol), ptr(entry), 0])
+        p.expect(0, f"resolve direct QTStreamLib export {name}")
+        probe.arguments((instance, *arguments), 0)
+        p.emit(0x3D9E0000 | ((entry + 0x8000) >> 16), 0x818C0000 | (entry & 0xFFFF),
+               0x800C0000, 0x804C0004, 0x7C0903A6, 0x4E800421, 0x7FC2F378)
+        p.expect(0, f"{name} dispatches through Component Manager")
+        packed = bytes.fromhex(expected)
+        p.emit(0x807E0000 | (base + 48))
+        p.expect((len(packed) << 16) | selector, f"{name} preserves the provider component header")
+        for offset in range(0, len(packed), 2):
+            p.emit(0xA07E0000 | (base + 52 + offset))
+            p.expect(int.from_bytes(packed[offset:offset + 2], "big"),
+                     f"{name} packs parameter word {offset // 2}")
+
     forwarded = probe.far_raw(struct.pack(">BBhI", 0, 4, 42, 0x76543210))
     expect("DelegateComponentCall", [forwarded, instance], 0)
     p.emit(0x807E0000 | (base + 48))
@@ -21108,6 +21132,8 @@ ADDITIONAL_COMPANION_IMPORTS = {
         "QTSNewPresentationFromDataRef", "QTSPresGetInfo", "QTSPresSetInfo",
         "QTSPresPreview", "QTSPresPreroll64", "QTSPresStart", "QTSPresStop", "QTSAllocMemPtr", "QTSReleaseMemPtr",
         "QTSPresExport", "QTSFindMediaPacketizerForTrack",
+        "FCompressImage", "FDecompressImage", "CompressSequenceBegin", "DecompressSequenceBeginS",
+        "HitTestDSequenceData",
         "GetMovieActive", "GetMovieDuration", "GetMovieTimeScale", "GoToEndOfMovie",
     ),
     "QuickTimeLib": (
@@ -22379,8 +22405,34 @@ def quicktime_stream_record_operations(probe):
 
 
 
+def quicktime_wide_vector_operations(probe):
+    p = probe.p
+    for name, selector, count, signed_words, unsigned_words in (
+        ("FCompressImage", 7, 13, (2,), (7,)),
+        ("FDecompressImage", 9, 14, (5,), ()),
+        ("CompressSequenceBegin", 10, 14, (5,), (12,)),
+        ("DecompressSequenceBeginS", 0x30005D, 13, (8,), (10,)),
+        ("HitTestDSequenceData", 0x60087, 6, (), ()),
+    ):
+        arguments = tuple(0x1234FF80 + i for i in range(count))
+        p.emit(0x8160188C, 0x917E1820, 0x397E1800, 0x9160188C)
+        probe.arguments(arguments, 0)
+        p.call(name, library="Apple;Carbon;Multimedia")
+        p.emit(0x817E1820, 0x9160188C)
+        p.expect(-4217, f"{name} returns the signed QuickTime result")
+        for index, expected in enumerate((selector, *arguments)):
+            if index - 1 in signed_words:
+                expected = (expected & 0xFFFF) - 0x10000
+            elif index - 1 in unsigned_words:
+                expected &= 0xFFFF
+            p.emit(0x807E0000 | (0x1910 + index * 4))
+            p.expect(expected, f"{name} forwards argument {index} with the original width")
+
+
+
 def quicktime_movie_operations(probe):
     quicktime_stream_record_operations(probe)
+    quicktime_wide_vector_operations(probe)
     p = probe.p
     multimedia = "Apple;Carbon;Multimedia"
     provider = "QuickTimeLib"
