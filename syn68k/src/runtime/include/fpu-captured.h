@@ -127,12 +127,11 @@ typedef struct {
    remaining architectural transfers. No EA or initial header is replayed. */
 int syn68k_fpu_finish_frame(const Syn68kFPUFrame* captured, Syn68kMMU040Memory* memory, Syn68kFPUStep* result);
 
-/* Checked exceptional exit only, outside the originating native frame. The
-   caller has validated a supported, non-packed memory-source arithmetic
-   command, cleared null state before EA evaluation, fetched its complete
-   operand and committed its EA updates once. Later callback state is retained.
-   No command/EA/device reads are repeated. Invalid packets return zero before
-   changing CPU state or *result. Serialized like the ordinary FPU model. */
+/* Checked arithmetic exception exit outside the originating native frame.
+   The packet carries the decoded source of a supported command. For a memory
+   source the caller has cleared null state, fetched the complete operand and
+   committed EA updates. Register sources supply no operand access or EA.
+   Invalid packets return zero before changing CPU state or *result. */
 int syn68k_fpu_finish_captured(const Syn68kFPUCaptured* captured, Syn68kFPUStep* result);
 /* Checked memory move-out exit after capturing the source register and
    evaluating its destination once. Conversion exceptions may perform their

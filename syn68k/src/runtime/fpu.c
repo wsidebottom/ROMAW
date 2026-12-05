@@ -1267,7 +1267,7 @@ int syn68k_fpu_finish_captured(const Syn68kFPUCaptured* captured, Syn68kFPUStep*
     if (!captured || !result ||
         (cpu_state.fpu.frame_size && !(captured->has_entry == 1 && captured->entry.frame_checked == 1)) ||
         (captured->pc & 1) || (captured->next & 1) || captured->next - captured->pc < 4 ||
-        captured->next - captured->pc > 16 || (captured->opcode & ~63u) != 0xf200 || captured->command >> 13 != 2 ||
+        captured->next - captured->pc > 16 || (captured->opcode & ~63u) != 0xf200 ||
         captured->original_null > 1 || captured->unsupported > 1 || captured->signaling > 1 ||
         captured->has_entry > 1 ||
         (captured->has_entry &&
@@ -1276,7 +1276,12 @@ int syn68k_fpu_finish_captured(const Syn68kFPUCaptured* captured, Syn68kFPUStep*
         captured->access.translation.fault != MMU040_OK || captured->access.writing || captured->access.rmw ||
         captured->access.completed != captured->access.size)
         return 0;
-    unsigned format = (captured->command >> 10) & 7, mode = (captured->opcode >> 3) & 7;
+    unsigned opclass = captured->command >> 13, mode = (captured->opcode >> 3) & 7;
+    unsigned format = (captured->command >> 10) & 7;
+    if (opclass == 0 ? (captured->opcode & 63) != 0
+                     : opclass != 2 || format == 3 || format == 7 || mode == 1 ||
+                           (mode == 7 && (captured->opcode & 7) > 4) || (!mode && (format == 2 || format == 5)))
+        return 0;
     if (!mode) {
         if (captured->next - captured->pc != 4 || captured->ea || captured->access.size || captured->access.fc)
             return 0;
@@ -1284,9 +1289,7 @@ int syn68k_fpu_finish_captured(const Syn68kFPUCaptured* captured, Syn68kFPUStep*
     else if ((captured->access.size != 1 && captured->access.size != 2 && captured->access.size != 4) ||
              (captured->access.fc != 1 && captured->access.fc != 2 && captured->access.fc != 5 && captured->access.fc != 6))
         return 0;
-    if (format == 3 || format == 7 || mode == 1 || (mode == 7 && (captured->opcode & 7) > 4) ||
-        (mode == 0 && (format == 2 || format == 5)))
-        return 0;
+
     const unsigned operations[] = {0,    4,    0x18, 0x1a, 0x20, 0x22, 0x23, 0x28, 0x24, 0x27, 0x38, 0x3a, 0x40, 0x44,
                                    0x41, 0x45, 0x58, 0x5c, 0x5a, 0x5e, 0x60, 0x64, 0x62, 0x66, 0x63, 0x67, 0x68, 0x6c};
     unsigned valid = 0;

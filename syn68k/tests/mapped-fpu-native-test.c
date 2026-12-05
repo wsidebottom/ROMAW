@@ -190,7 +190,8 @@ static void compare_native(unsigned ea, unsigned command, unsigned mode, int nor
     unsigned expected_count = transfer_count;
     memcpy(expected_transfers, transfers, sizeof transfers);
     prepare(ea, command, mode, normal);
-    int captured_special = special_operands && ea < 8 && (command & 0xfc00) == 0x4400;
+    int captured_special =
+        special_operands && ((ea < 8 && (command & 0xfc00) == 0x4400) || (!ea && command >> 13 == 0));
     forbid_helpers = normal || captured_special;
     checked_commands = checked_steps = 0;
     if (through_cpu) {
