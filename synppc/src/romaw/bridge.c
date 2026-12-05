@@ -8578,7 +8578,10 @@ PRIVATE int ppc_mixed_service(ppc_context* ctx, const char* name, ROMlib_ppc_reg
                               const ROMlib_carbon_ppc_frame* argument_frame, bool original_trap,
                               unsigned unsigned_words)
 {
-    uint32 info, sizes, args[11] = {0}, target, value;
+    /* Pascal ProcInfo has thirteen width pairs, including a dispatch selector
+       when present. A PPC adapter can forward that selector to a callback. */
+    enum { max_legacy_arguments = 11, max_pascal_arguments = 13 };
+    uint32 info, sizes, args[max_pascal_arguments] = {0}, target, value;
     uint64 magic;
     unsigned n = 0, size, convention, first = 5;
     uint32 saved_d0 = EM_D0, saved_d1 = EM_D1, stack_selector = 0;
@@ -8626,7 +8629,7 @@ PRIVATE int ppc_mixed_service(ppc_context* ctx, const char* name, ROMlib_ppc_reg
             return -1;
         for (sizes = info >> 11; sizes; sizes >>= 5) {
             size = sizes & 3;
-            if (!size || n == NELEM(args) || !ppc_pascal_argument(ctx, r, argument_frame, 5, n, &args[n]))
+            if (!size || n == max_legacy_arguments || !ppc_pascal_argument(ctx, r, argument_frame, 5, n, &args[n]))
                 return -1;
             destinations[n] = map[(sizes >> 2) & 7];
             widths[n] = size;
@@ -8664,11 +8667,11 @@ PRIVATE int ppc_mixed_service(ppc_context* ctx, const char* name, ROMlib_ppc_reg
     }
     if (convention == kCStackBased || convention == kThinkCStackBased) {
         M68kReg saved[16];
-        unsigned widths[11], i;
+        unsigned widths[max_legacy_arguments], i;
         uint32 vector = ppc_callback_vector(ctx, target), answer;
         for (sizes = info >> 6; sizes; sizes >>= 2) {
             size = sizes & 3;
-            if (!size || n == NELEM(args) || !ppc_pascal_argument(ctx, r, argument_frame, 5, n, &args[n]))
+            if (!size || n == max_legacy_arguments || !ppc_pascal_argument(ctx, r, argument_frame, 5, n, &args[n]))
                 return -1;
             widths[n] = size;
             ++n;
@@ -8721,7 +8724,7 @@ PRIVATE int ppc_mixed_service(ppc_context* ctx, const char* name, ROMlib_ppc_reg
             }
             for (unsigned index = 0; sizes; sizes >>= 2, ++index) {
                 size = sizes & 3;
-                if (!size || n == 11)
+                if (!size || n == NELEM(args))
                     return -1;
                 if (!ppc_pascal_argument(ctx, r, argument_frame, 5, index, &args[n]))
                     return -1;
@@ -8766,7 +8769,7 @@ PRIVATE int ppc_mixed_service(ppc_context* ctx, const char* name, ROMlib_ppc_reg
     }
     for (; sizes; sizes >>= 2) {
         size = sizes & 3;
-        if (!size || n == 11)
+        if (!size || n == NELEM(args))
             return -1;
         magic |= (uint64)(size == 3 ? 4 : size) << (3 * (n + 1));
         if (!ppc_pascal_argument(ctx, r, argument_frame, first, n, &args[n]))
@@ -8825,7 +8828,7 @@ PRIVATE int ppc_mixed_service(ppc_context* ctx, const char* name, ROMlib_ppc_reg
     else if (convention == kD1DispatchedPascalStackBased)
         EM_D1 = dispatched_selector;
     r->gpr[3] = ROMlib_CToPascalTrapCall64(proc, magic, original_trap, args[0], args[1], args[2], args[3], args[4],
-                                           args[5], args[6], args[7], args[8], args[9], args[10]);
+                                           args[5], args[6], args[7], args[8], args[9], args[10], args[11], args[12]);
     EM_D0 = saved_d0;
     EM_D1 = saved_d1;
     return 1;
@@ -8839,7 +8842,7 @@ PRIVATE int ppc_carbon_pascal_call(ppc_context* ctx, uint32_t procedure, uint32_
     int dispatched = convention == kD0DispatchedPascalStackBased || convention == kD1DispatchedPascalStackBased ||
                      convention == kStackDispatchedPascalStackBased;
     if (!ctx->native_caller || !call_frame || !result || (!dispatched && convention != kPascalStackBased) ||
-        (dispatched && !(info & 0xc0)) || (info >> 28))
+        (dispatched && !(info & 0xc0)))
         return ROMlib_carbon_report_failure("Invalid Carbon Pascal call frame");
     for (uint32_t widths = info >> 6; widths; widths >>= 2)
         if (!(widths & 3))

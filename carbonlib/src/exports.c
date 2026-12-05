@@ -379,6 +379,7 @@ static int carbon_TSMSetDeadKeyState(ROMlib_carbon_ppc_frame* call)
 #include "color_sync.h"
 #include "component_messages.h"
 #include "quicktime_traps.h"
+#include "quicktime_vr.h"
 #include "control_access.h"
 #include "avl_tree.h"
 #include "data_browser.h"
@@ -10471,6 +10472,13 @@ static const ROMlib_carbon_export exports[] = {
      ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_MULTIMEDIA_IMPORT},
 #include "quicktime_trap_entries.h"
 #undef CARBON_QUICKTIME_TRAP
+#define CARBON_QTVR(name, offset, index, action, result, position, initial, ...) \
+    {#name, carbon_qtvr_##name, ROMLIB_CARBON_PPC_FRAME, offset, "QuickTimeVRLib", \
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY}, \
+    {#name, carbon_qtvr_##name, ROMLIB_CARBON_PPC_FRAME, index, "Apple;Carbon;Multimedia", \
+     ROMLIB_CARBON_PPC_ONLY | ROMLIB_CARBON_COMPANION_ONLY | ROMLIB_CARBON_MULTIMEDIA_IMPORT},
+#include "quicktime_vr_entries.h"
+#undef CARBON_QTVR
     {"NewAECoerceDescUPP", carbon_NewAECoerceDescUPP, 4 | (UINT64_C(4) << 3), 0x75980, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"NewAECoercePtrUPP", carbon_NewAECoercePtrUPP, 4 | (UINT64_C(4) << 3), 0x759ac, NULL, ROMLIB_CARBON_PPC_ONLY},
     {"DisposeAECoerceDescUPP", ROMlib_carbon_dispose_descriptor, 0 | (UINT64_C(4) << 3), 0x759dc, NULL,

@@ -455,7 +455,8 @@ def install_vector_targets(probe):
     for offset, marker in ((0x1800, 1), (0x1808, 2)):
         routine = [0x38000000 | marker, 0x90021900]
         routine += [0x90000000 | (3 + index) << 21 | 2 << 16 | (0x1910 + 4 * index) for index in range(8)]
-        routine += [0x81810038, 0x91821930, 0x8181003C, 0x91821934, 0x81810040, 0x91821938]
+        for index in range(5):
+            routine += [0x81810000 | (0x38 + 4 * index), 0x91820000 | (0x1930 + 4 * index)]
         routine += [0x3C60ABCD, 0x6063EF87, 0x4E800020]
         p.routines.append((offset, routine))
 
@@ -17883,10 +17884,81 @@ def osa_storage_operations(probe):
     probe.call("DisposeHandle", [handle])
 
 
+def quicktime_vr_controller_operations(probe):
+    p = probe.p
+    multimedia = "Apple;Carbon;Multimedia"
+    base = 0x1910  # Shared callback capture area, outside the fixture's constant pool.
+    descriptor, component, controller, handle = (probe.slot(base + i) for i in (0, 4, 8, 12))
+    callback = probe.far_raw(bytes(8))
+    description = probe.far_raw(struct.pack(">5I", 0x71747672, 0x74657374, 0x726F6D77, 0, 0))
+    # The controller receives MCDoAction's selector and request pointer, then
+    # either records the setter packet or supplies the requested node ID.
+    p.routines.append((callback[1], [
+        0xA0A30002,
+        0x2C050009,
+        0x40820040,
+        0x80830004,
+        0xA0A30008,
+        0x90A20000 | (base + 16),
+        0x2C0510CA,
+        0x40820018,
+        0x80C40004,
+        0x90C20000 | (base + 20),
+        0x80C40014,
+        0x90C20000 | (base + 24),
+        0x48000018,
+        0x2C051091,
+        0x40820010,
+        0x3CC01234,
+        0x60C6ABCD,
+        0x90C40000,
+        0x38600000,
+        0x4E800020,
+    ]))
+    probe.call("NewRoutineDescriptor", [callback, 0x3F0, 1])
+    p.nonzero("create a QuickTime VR controller callback")
+    p.emit(0x907E0000 | base)
+    probe.call("RegisterComponent", [description, descriptor, 0, 0, 0, 0])
+    p.nonzero("register a QuickTime VR controller component")
+    p.emit(0x907E0000 | (base + 4))
+    probe.call("OpenComponent", [component])
+    p.nonzero("open the QuickTime VR controller component")
+    p.emit(0x907E0000 | (base + 8))
+    probe.call("NewHandle", [36])
+    p.nonzero("allocate the QuickTime VR instance record")
+    p.emit(0x907E0000 | (base + 12), 0x80630000,
+           0x3C807174, 0x60847672, 0x90830000,
+           0x38800000, 0x9083000C,
+           0x809E0000 | (base + 8), 0x90830010,
+           0x38800000, 0x9083001C)
+    probe.arguments((handle, 0x11223344), 0)
+    p.call("QTVRSetViewCurrentTime", library=multimedia)
+    p.expect(0, "the VR setter reports the instance's controller status")
+    for offset, value in ((16, 0x10CA), (20, 0x10CA), (24, 0x11223344)):
+        p.emit(0x807E0000 | (base + offset))
+        p.expect(value, "the controller receives the selected VR action and request word")
+    probe.arguments((handle,), 0)
+    p.call("QTVRGetCurrentNodeID", library=multimedia)
+    p.expect(0x1234ABCD, "the VR getter returns the controller's node ID")
+    probe.arguments((handle, 1), 0)
+    p.call("QTVRSetAngularUnits", library=multimedia)
+    p.expect(0, "the VR instance accepts a change to its angular units")
+    probe.arguments((handle,), 0)
+    p.call("QTVRGetAngularUnits", library=multimedia)
+    p.expect(1, "the VR instance reports its current angular units")
+    probe.call("DisposeHandle", [handle])
+    probe.call("CloseComponent", [controller])
+    p.expect(0, "close the QuickTime VR controller")
+    probe.call("UnregisterComponent", [component])
+    p.expect(0, "unregister the QuickTime VR controller")
+    probe.call("DisposeRoutineDescriptor", [descriptor])
+
+
 def component_operations(probe):
     probe.call("GetComponentPublicResourceList", [0x73747220, 128, 0, 0, 0, 0, 0])
     probe.p.expect(-50, "a public resource list requires an atom-container output pointer")
     component_function_operations(probe)
+    quicktime_vr_controller_operations(probe)
     p, ptr, slot = probe.p, probe.ptr, probe.slot
     _, base = probe.raw(bytes(72))
     _, large_parameters = probe.far_raw(bytes(84))
@@ -21006,7 +21078,8 @@ ADDITIONAL_COMPANION_IMPORTS = {
         "GetTrackDimensions", "GetNextImageDescriptionExtensionType",
         "OpenMovieFile", "NewMovieFromFile", "GetMovieBox", "SetMovieBox", "QTGetPixMapPtrRowBytes",
         "SetIdentityMatrix", "CopyMatrix", "EqualMatrix", "CompSquareRoot", "MCDoAction", "NASetDefaultMIDIInput",
-        "AddImageDescriptionExtension",
+        "AddImageDescriptionExtension", "GetMediaSample",
+        "QTVRSetViewCurrentTime", "QTVRGetCurrentNodeID", "QTVRGetAngularUnits", "QTVRSetAngularUnits",
         "GetMovieActive", "GetMovieDuration", "GetMovieTimeScale", "GoToEndOfMovie",
     ),
     "QuickTimeLib": (
@@ -22086,6 +22159,7 @@ def quicktime_movie_operations(probe):
     provider = "QuickTimeLib"
     for name, vector, args, selector, result in (
         ("GetTrackDimensions", 0x18A8, (0x11223344, 0x22334455, 0x33445566), 0x5D, 0),
+        ("GetMediaSample", 0x18A8, tuple(0x11223344 + i for i in range(12)), 0x7E, -4217),
         ("QTGetPixMapPtrRowBytes", 0x188C, (0x11223344,), 0x4008D, 0xABCDEF87),
         ("AddImageDescriptionExtension", 0x188C, (0x11223344, 0x22334455, 0x33445566), 0x21, -4217),
         ("CompSquareRoot", 0x1D08, (0x11223344,), 0x11, 0xABCDEF87),
