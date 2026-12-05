@@ -154,6 +154,8 @@ static void compare(unsigned ea_code, unsigned format, unsigned operation, unsig
     Syn68kEA ea = address.result;
     captured.next = address.context.pc;
     captured.ea = ea.reg < 0 && !ea.instruction ? ea.address : 0;
+    if (ea.reg >= 0)
+        captured.access = (Syn68kMMU040Access){0};
     if (format == 2) {
         captured.source.high = read_value(&captured, ea, ea.address, 4) >> 16;
         captured.source.low = (uint64_t)read_value(&captured, ea, ea.address + 4, 4) << 32;
@@ -210,7 +212,7 @@ static void invalid_packets(void)
                                .source = {0x3fff, UINT64_C(0x8000000000000000)},
                                .access = {.size = 4, .completed = 4, .fc = 1}};
     forbid_reads = 1;
-    for (unsigned bad = 0; bad < 29; ++bad) {
+    for (unsigned bad = 0; bad < 32; ++bad) {
         Syn68kFPUCaptured packet = valid;
         memset(&cpu_state, 0, sizeof cpu_state);
         switch (bad) {
@@ -303,6 +305,19 @@ static void invalid_packets(void)
         case 28:
             packet.has_entry = 1;
             packet.entry.original_null = 1;
+            break;
+        case 29:
+            packet.opcode = 0xf207; /* A register capture has no operand bus access. */
+            break;
+        case 30:
+            packet.opcode = 0xf207;
+            packet.access = (Syn68kMMU040Access){0};
+            packet.next = packet.pc + 6;
+            break;
+        case 31:
+            packet.opcode = 0xf207;
+            packet.access = (Syn68kMMU040Access){0};
+            packet.ea = 0x8000;
             break;
         }
         CPUState before = cpu_state;
