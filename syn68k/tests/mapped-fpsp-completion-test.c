@@ -214,7 +214,8 @@ static void integer_moveout_exception(unsigned config, unsigned page, unsigned w
     memory.native = NULL;
     memory.cache = NULL;
     fixture(page, 1);
-    const unsigned operand = 0x20000 + page_size + 0x80 + partial, output = 0x20600, stack = 0x20400;
+    const unsigned boundary = 0x20000 + page_size, output = 0x20600, stack = 0x20400;
+    const unsigned operand = partial && fault == MOVE_ATC_FAULT ? boundary - 1 : boundary + 0x80 + partial;
     const unsigned access_handler = 0x10100, fpu_handler = 0x10140, next = 0x10004;
     unsigned format = width == 8 ? 6 : width == 16 ? 4 : 0;
     unsigned snan = kind >= 2, endpoint = kind == 1, vector = snan ? 54 : 52;
@@ -237,10 +238,11 @@ static void integer_moveout_exception(unsigned config, unsigned page, unsigned w
     code_word(access_handler, 0xf518); /* PFLUSHA after repair. */
     code_word(access_handler + 2, 0x206f); /* MOVEA.L WB1A/WB2A(SP),A0. */
     code_word(access_handler + 4, fault == MOVE_BUS_FAULT ? 40 : 32);
-    code_word(access_handler + 6, partial || width == 32 ? 0x202f : width == 16 ? 0x302f : 0x102f);
+    unsigned rotate_wb1 = partial && fault == MOVE_BUS_FAULT;
+    code_word(access_handler + 6, rotate_wb1 || width == 32 ? 0x202f : width == 16 ? 0x302f : 0x102f);
     code_word(access_handler + 8, fault == MOVE_BUS_FAULT ? 44 : 40 - width / 8);
     unsigned cleanup_pc = access_handler + 10, cleanup_steps = 5;
-    if (partial) {
+    if (rotate_wb1) {
         code_word(cleanup_pc, 0xe198); /* ROL.L #8,D0 unwinds WB1's bus-lane rotation. */
         cleanup_pc += 2;
         ++cleanup_steps;
@@ -254,7 +256,8 @@ static void integer_moveout_exception(unsigned config, unsigned page, unsigned w
     code_word(cleanup_pc + 2, 0x4e73);
     code_word(fpu_handler, 0xf311); /* FSAVE (A1). */
     code_word(fpu_handler + 2, 0x4e73);
-    memset(ram + physical(operand), 0xa5, 4);
+    for (unsigned i = 0; i < 4; ++i)
+        ram[physical(operand + i)] = 0xa5;
     memset(ram + physical(output), 0xa5, 100);
     Syn68kMMU040Native native;
     if (config & 2)
@@ -262,26 +265,30 @@ static void integer_moveout_exception(unsigned config, unsigned page, unsigned w
     Syn68kMappedCPU cpu = {.pc = 0x10000, .memory = &memory, .native = config & 1};
     Syn68kMappedRun run;
     Syn68kMappedDelivery delivery;
-    unsigned descriptor = (physical(operand) & ~(page_size - 1)) | 1;
+    unsigned fault_address = operand + partial;
+    unsigned descriptor = (physical(fault_address) & ~(page_size - 1)) | 1;
     memory.aligned_transfers = partial;
     if (fault == MOVE_BUS_FAULT)
-        fail_physical = physical(operand + partial);
+        fail_physical = physical(fault_address);
     else if (fault == MOVE_ATC_FAULT)
-        put32(pte(operand), descriptor | 4);
+        put32(pte(fault_address), descriptor | 4);
     assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
     if (fault != MOVE_OK) {
         assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.step.vector == 2 && run.step.fpu_vector == vector);
         assert(run.step.fpu_ea == operand && run.step.access.value == (integer & (UINT32_MAX >> (32 - width))));
         assert(run.step.access.bus_error == (fault == MOVE_BUS_FAULT) && run.step.access.completed == partial);
         if (partial)
-            assert(ram[physical(operand)] == 0x81 && ram[physical(operand + 1)] == 0xa5);
+            assert(run.step.access.logical == fault_address && ram[physical(operand)] == 0x81 &&
+                   ram[physical(fault_address)] == 0xa5);
         assert(run.step.access.translation.fault == (fault == MOVE_ATC_FAULT ? MMU040_WRITE_PROTECTED : MMU040_OK));
         fail_physical = UINT32_MAX;
         if (fault == MOVE_ATC_FAULT)
-            put32(pte(operand), descriptor);
+            put32(pte(fault_address), descriptor);
         assert(syn68k_mapped_exception_enter(&cpu, &run.step, 0, &delivery));
         assert(delivery.reason == SYN68K_DELIVERY_COMPLETE && cpu.pc == access_handler && EM_A7 == stack - 60);
         assert(ram[physical(EM_A7 + 12)] & 0x80); /* CP */
+        if (partial && fault == MOVE_ATC_FAULT)
+            assert((ram[physical(EM_A7 + 12)] & 0x0c) == 0x0c); /* MA and ATC */
         unsigned slot = fault == MOVE_BUS_FAULT ? 18 : 16;
         assert(ram[physical(EM_A7 + slot + 1)] == (0x85 | (width == 8 ? 0x20 : width == 16 ? 0x40 : 0)));
         if (nested) {
@@ -309,11 +316,10 @@ static void integer_moveout_exception(unsigned config, unsigned page, unsigned w
     assert(syn68k_mapped_cpu_run(&cpu, 2, &run));
     assert(run.reason == SYN68K_MAPPED_BUDGET && run.completed == 2 && cpu.pc == next && EM_A7 == stack);
     assert(!cpu_state.fpu.frame_size && !cpu_state.fpu.pending_vector);
-    unsigned address = physical(operand);
     for (unsigned i = 0; i < width / 8; ++i)
-        assert(ram[address + i] == (uint8)(integer >> (width - (i + 1) * 8)));
+        assert(ram[physical(operand + i)] == (uint8)(integer >> (width - (i + 1) * 8)));
     for (unsigned i = width / 8; i < 4; ++i)
-        assert(ram[address + i] == 0xa5);
+        assert(ram[physical(operand + i)] == 0xa5);
 
     const unsigned frame = physical(output);
     assert(ram[frame] == 0x41 && ram[frame + 1] == 0x60);
@@ -354,7 +360,8 @@ int main(int argc, char** argv)
                 ++count;
                 if (width != 8) {
                     integer_moveout_exception(config, page, width, MOVE_BUS_FAULT, 2, 0, 1);
-                    ++count;
+                    integer_moveout_exception(config, page, width, MOVE_ATC_FAULT, 2, 0, 1);
+                    count += 2;
                 }
             }
     for (unsigned config = 0; config < 4; ++config)
