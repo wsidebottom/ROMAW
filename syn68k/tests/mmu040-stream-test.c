@@ -4840,13 +4840,17 @@ static void guest_fpu_read_restarts(void)
 {
     const unsigned formats[] = {0, 1, 2, 4, 5, 6};
     const unsigned sizes[] = {4, 4, 12, 2, 8, 1};
+    const unsigned modes[] = {2, 3, 4, 6, 6}; /* The last case faults on the indirect pointer. */
     for (unsigned page8k = 0; page8k < 2; ++page8k)
         for (unsigned privileged = 0; privileged < 2; ++privileged)
             for (unsigned f = 0; f < sizeof formats / sizeof *formats; ++f)
                 for (unsigned part = 0; part < (sizes[f] + 3) / 4 + (sizes[f] > 1); ++part)
-                    for (unsigned mode = 2; mode <= 4; ++mode)
+                    for (unsigned m = 0; m < sizeof modes / sizeof *modes; ++m)
                         for (unsigned physical_fault = 0; physical_fault < 2; ++physical_fault)
                             for (unsigned null = 0; null < 2; ++null) {
+                                unsigned mode = modes[m], pointer_fault = m == 4;
+                                if (pointer_fault && part)
+                                    continue;
                                 fixture(page8k, privileged);
                                 syn68k_fpu_reset();
                                 cpu_state.fpu.null_state = null;
@@ -4854,9 +4858,11 @@ static void guest_fpu_read_restarts(void)
                                 unsigned fault = 0x28000 + page_size;
                                 unsigned partial = part == (sizes[f] + 3) / 4;
                                 unsigned source = fault - (partial ? 1 : part * 4);
-                                unsigned fault_pte = pte(fault);
+                                const unsigned pointer = 0x24080;
+                                unsigned failed_logical = pointer_fault ? pointer : fault;
+                                unsigned fault_pte = pte(failed_logical);
                                 put32(pte(0x28000), 0x10001);
-                                put32(fault_pte, 0x14001);
+                                put32(pte(fault), 0x14001);
                                 const unsigned char extended[] = {0x40, 0, 0, 0, 0x80, 0, 0, 0, 0, 0, 0, 0};
                                 const unsigned char real[] = {0x40, 0, 0, 0, 0, 0, 0, 0};
                                 for (unsigned i = 0; i < sizes[f]; ++i) {
@@ -4870,6 +4876,12 @@ static void guest_fpu_read_restarts(void)
                                 code_word(pc, 0xf200 | mode << 3);
                                 code_word(pc + 2, 0x4000 | formats[f] << 10); // FMOVE source,FP0
                                 unsigned original_a0 = source + (mode == 4 ? sizes[f] : 0);
+                                if (mode == 6) {
+                                    code_word(pc + 4, 0x0151); /* ([A0]), null BD/OD, suppressed index. */
+                                    put32(pte(pointer), 0x1c001);
+                                    put32(0x1c080, source);
+                                    original_a0 = pointer;
+                                }
                                 EM_A0 = original_a0;
                                 unsigned root = privileged ? 0x6000 : 0x3000;
                                 supervisor = 1;
@@ -4879,7 +4891,7 @@ static void guest_fpu_read_restarts(void)
                                 unsigned table_page = root & ~(page_size - 1);
                                 put32(pte(0x30000), table_page | 1);
                                 unsigned target = 0x30000 + fault_pte - table_page;
-                                const unsigned program[] = {0x23fc,         1,      0x4001, target >> 16,
+                                const unsigned program[] = {0x23fc, 1, pointer_fault ? 0xc001 : 0x4001, target >> 16,
                                                             target & 65535, 0xf518, 0x4e73};
                                 for (unsigned i = 0; i < sizeof program / sizeof *program; ++i)
                                     code_word(handler + i * 2, program[i]);
@@ -4889,7 +4901,7 @@ static void guest_fpu_read_restarts(void)
                                 EM_A7 = privileged ? cpu_state.isp : 0x76543210;
                                 set_status((privileged ? 0x2000 : 0) | 0x15);
                                 if (physical_fault)
-                                    fail_physical = 0x14000;
+                                    fail_physical = pointer_fault ? 0x1c080 : 0x14000;
                                 else
                                     put32(fault_pte, 0);
                                 Syn68kFPUState expected = cpu_state.fpu;
@@ -4900,12 +4912,12 @@ static void guest_fpu_read_restarts(void)
                                 assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
                                 assert(run.reason == SYN68K_MAPPED_EXCEPTION && run.step.vector == 2 &&
                                        run.step.restartable_read && !run.completed && EM_A0 == original_a0);
-                                unsigned scalar_size = sizes[f] < 4 ? sizes[f] : 4;
+                                unsigned scalar_size = !pointer_fault && sizes[f] < 4 ? sizes[f] : 4;
                                 unsigned fc = privileged ? 5 : 1;
-                                unsigned request = partial ? source : fault;
+                                unsigned request = partial ? source : failed_logical;
                                 assert(run.step.access.request == request && run.step.access.size == scalar_size &&
                                        run.step.access.fc == fc && !run.step.access.writing &&
-                                       run.step.access.logical == fault && run.step.access.completed == partial);
+                                       run.step.access.logical == failed_logical && run.step.access.completed == partial);
                                 assert(!memcmp(&expected, &cpu_state.fpu, sizeof expected));
                                 fail_physical = UINT32_MAX;
                                 assert(syn68k_mapped_exception_enter(&cpu, &run.step, 0, &delivery));
@@ -4922,10 +4934,10 @@ static void guest_fpu_read_restarts(void)
                                        status() == ((privileged ? 0x2000 : 0) | 0x15));
                                 assert(!memcmp(&expected, &cpu_state.fpu, sizeof expected));
                                 assert(syn68k_mapped_cpu_run(&cpu, 1, &run));
-                                assert(run.reason == SYN68K_MAPPED_BUDGET && cpu.pc == pc + 4 &&
+                                assert(run.reason == SYN68K_MAPPED_BUDGET && cpu.pc == pc + (mode == 6 ? 6 : 4) &&
                                        cpu_state.fpu.regs[0].exponent == 0x4000 &&
                                        cpu_state.fpu.regs[0].significand == UINT64_C(0x8000000000000000));
-                                assert(EM_A0 == (mode == 3 ? source + sizes[f] : source));
+                                assert(EM_A0 == (mode == 6 ? pointer : mode == 3 ? source + sizes[f] : source));
                                 ++cases;
                             }
 }
