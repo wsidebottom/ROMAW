@@ -190,7 +190,8 @@ static void compare_native(unsigned ea, unsigned command, unsigned mode, int nor
     unsigned expected_count = transfer_count;
     memcpy(expected_transfers, transfers, sizeof transfers);
     prepare(ea, command, mode, normal);
-    forbid_helpers = normal;
+    int captured_special = special_operands && ea < 8 && (command & 0xfc00) == 0x4400;
+    forbid_helpers = normal || captured_special;
     checked_commands = checked_steps = 0;
     if (through_cpu) {
         Syn68kMappedCPU cpu = {.pc = start, .memory = &memory, .native = 1};
@@ -218,7 +219,7 @@ static void compare_native(unsigned ea, unsigned command, unsigned mode, int nor
         assert(a.address == b.address && a.value == b.value && a.size == b.size && a.fc == b.fc &&
                a.writing == b.writing);
     }
-    if (normal)
+    if (normal || captured_special)
         assert(!checked_commands && !checked_steps);
     else if (pending_frame)
         assert(checked_steps == 1 && !checked_commands);

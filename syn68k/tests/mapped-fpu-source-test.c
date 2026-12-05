@@ -128,11 +128,15 @@ static int source_read(void* opaque, uint32_t address, unsigned char* bytes, uns
                        unsigned fc)
 {
     int ok = read_operand(opaque, address, bytes, size, attributes, fc);
-    if (ok && mutate_control && address == (mutate_control == 1 ? start + 2 : 0x6000)) {
+    unsigned command_callback = mutate_control == 1 || mutate_control == 5;
+    if (ok && mutate_control && address == (command_callback ? start + 2 : 0x6000)) {
         if (mutate_control == 3)
             cpu_state.sr ^= 0x2000;
-        else if (mutate_control == 4)
+        else if (mutate_control >= 4) {
             cpu_state.fpu.fpcr ^= 0x4000;
+            if (mutate_control == 5)
+                cpu_state.regs[7].ul.n = 0xffa12345; /* Live D7 after the command fetch. */
+        }
         else {
             cpu_state.fpu.fpcr = mutate_control == 1 ? 0x30 : 0x230;
             cpu_state.fpu.null_state = 1;
@@ -347,7 +351,7 @@ static void compare_source(unsigned ea, unsigned command, unsigned mode, unsigne
     unsigned format = command >> 10 & 7;
     if (source_kind && !fault_call && !unsupported &&
         ((ea < 8 && format == 1) || (ea >= 16 && ea <= 60 && (format == 1 || format == 2 || format == 5))))
-        assert(captures == (source_kind == 2 || enable_snan != (mutate_control == 4)));
+        assert(captures == (source_kind == 2 || enable_snan != (mutate_control >= 4)));
     assert(!syn68k_native_checkpoint());
     ++cases;
 }
@@ -399,6 +403,11 @@ static void signaling_source_callback(void)
             for (unsigned format = 0; format < sizeof formats / sizeof *formats; ++format)
                 for (unsigned op = 0; op < sizeof operations / sizeof *operations; ++op)
                     compare_source(24, 0x4000 | formats[format] << 10 | operations[op], 1, 0);
+    mutate_control = 5;
+    for (through_cpu = 0; through_cpu < 2; ++through_cpu)
+        for (enable_snan = 0; enable_snan < 2; ++enable_snan)
+            for (unsigned op = 0; op < sizeof operations / sizeof *operations; ++op)
+                compare_source(7, 0x4400 | operations[op], 1, 0);
     source_kind = through_cpu = enable_snan = mutate_control = 0;
 }
 
