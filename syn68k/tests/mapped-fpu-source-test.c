@@ -93,6 +93,9 @@ int __wrap_syn68k_fpu_finish_command_at(uint32_t pc, unsigned opcode, unsigned c
                                         const Syn68kFPUEntry* entry, Syn68kFPUStep* result)
 {
     ++command_exits;
+    if (native_active != 2)
+        fprintf(stderr, "Unexpected checked FPU command %04x/%04x, source kind %u, SNAN enable %u\n",
+                opcode, command, source_kind, enable_snan);
     assert(native_active == 2);
     native_active = 0;
     int ok = __real_syn68k_fpu_finish_command_at(pc, opcode, command, bus, entry, result);
@@ -180,8 +183,9 @@ static void setup(unsigned ea, unsigned command, unsigned mode)
         put(start, 0xf200 | ea, 2);
     put(0x1022, 0x0022, 2);
     unsigned format = command >> 10 & 7;
+    uint32_t single = source_kind == 1 ? 0x7fa00000 : source_kind == 2 ? 1 : 0x3fc00000;
     if (ea < 8 && (command & 0x4000) && format == 1)
-        cpu_state.regs[ea].ul.n = 0x3fc00000; /* 1.5 as a single-precision operand. */
+        cpu_state.regs[ea].ul.n = single;
     const unsigned sizes[] = {4, 4, 12, 12, 2, 8, 1, 12};
     uint32_t address = crossing ? 0x5fff : 0x6000;
     switch (ea >> 3) {
@@ -236,12 +240,7 @@ static void setup(unsigned ea, unsigned command, unsigned mode)
         put(address + 4, source_kind == 2 ? 1 : 0, 4);
     }
     else
-        put(address,
-            format == 1 ? source_kind == 1   ? 0x7fa00000
-                          : source_kind == 2 ? 1
-                                             : 0x3fc00000
-                        : 3,
-            sizes[format] > 4 ? 4 : sizes[format]);
+        put(address, format == 1 ? single : 3, sizes[format] > 4 ? 4 : sizes[format]);
     if (zero_source) {
         cpu_state.fpu.fpcr = (mode & 4) ? 0x400 : 0;
         cpu_state.fpu.regs[0] =
@@ -319,8 +318,13 @@ static void compare_source(unsigned ea, unsigned command, unsigned mode, unsigne
                                  .format = run.step.format,
                                  .access = run.step.access};
     }
-    else
-        assert(syn68k_x64_mapped_fpu(start, 0xf200 | ea, &memory, &actual) == 1);
+    else {
+        int handled = syn68k_x64_mapped_fpu(start, 0xf200 | ea, &memory, &actual);
+        if (handled != 1)
+            fprintf(stderr, "Mapped source rejected ea=%x cmd=%x kind=%u SNAN enable=%u: %d\n",
+                    ea, command, source_kind, enable_snan, handled);
+        assert(handled == 1);
+    }
     native_active = 0;
     if (memcmp(&expected_cpu, &cpu_state, sizeof cpu_state) || memcmp(&expected, &actual, sizeof expected))
         fprintf(stderr, "Mapped source mismatch ea=%x cmd=%x mode=%u kind=%u fail=%u vectors=%u/%u next=%x/%x\n", ea,
@@ -340,8 +344,9 @@ static void compare_source(unsigned ea, unsigned command, unsigned mode, unsigne
         assert(captures == !!(mode & 4));
     else if (!source_kind && !unsupported && !indexed_extension && !target_kind && !mutate_control)
         assert(!captures);
-    if (source_kind && !fault_call && !unsupported && (ea >= 16 && ea <= 60) &&
-        ((command >> 10 & 7) == 1 || (command >> 10 & 7) == 2 || (command >> 10 & 7) == 5))
+    unsigned format = command >> 10 & 7;
+    if (source_kind && !fault_call && !unsupported &&
+        ((ea < 8 && format == 1) || (ea >= 16 && ea <= 60 && (format == 1 || format == 2 || format == 5))))
         assert(captures == (source_kind == 2 || enable_snan != (mutate_control == 4)));
     assert(!syn68k_native_checkpoint());
     ++cases;
@@ -372,6 +377,14 @@ static void signaling_sources(void)
                 for (unsigned format = 0; format < sizeof formats / sizeof *formats; ++format)
                     for (unsigned op = 0; op < sizeof operations / sizeof *operations; ++op)
                         compare_source(24, 0x4000 | formats[format] << 10 | operations[op], 1, 0);
+    for (through_cpu = 0; through_cpu < 2; ++through_cpu)
+        for (page8k = 0; page8k < 2; ++page8k)
+            for (source_kind = 1; source_kind <= 2; ++source_kind)
+                for (enable_snan = 0; enable_snan < 2; ++enable_snan)
+                    for (unsigned op = 0; op < sizeof operations / sizeof *operations; ++op) {
+                        compare_source(7, 0x4400 | operations[op], 1, 0);
+                        compare_source(60, 0x4400 | operations[op], 1, 0);
+                    }
     source_kind = paging = through_cpu = page8k = enable_snan = 0;
 }
 

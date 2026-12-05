@@ -1274,11 +1274,16 @@ int syn68k_fpu_finish_captured(const Syn68kFPUCaptured* captured, Syn68kFPUStep*
          (captured->entry.original_null != captured->original_null || captured->entry.frame_checked > 1)) ||
         (captured->source_tag != 0 && captured->source_tag != 0xa0) || captured->access.bus_error ||
         captured->access.translation.fault != MMU040_OK || captured->access.writing || captured->access.rmw ||
-        (captured->access.size != 1 && captured->access.size != 2 && captured->access.size != 4) ||
-        captured->access.completed != captured->access.size ||
-        (captured->access.fc != 1 && captured->access.fc != 2 && captured->access.fc != 5 && captured->access.fc != 6))
+        captured->access.completed != captured->access.size)
         return 0;
     unsigned format = (captured->command >> 10) & 7, mode = (captured->opcode >> 3) & 7;
+    if (!mode) {
+        if (captured->next - captured->pc != 4 || captured->ea || captured->access.size || captured->access.fc)
+            return 0;
+    }
+    else if ((captured->access.size != 1 && captured->access.size != 2 && captured->access.size != 4) ||
+             (captured->access.fc != 1 && captured->access.fc != 2 && captured->access.fc != 5 && captured->access.fc != 6))
+        return 0;
     if (format == 3 || format == 7 || mode == 1 || (mode == 7 && (captured->opcode & 7) > 4) ||
         (mode == 0 && (format == 2 || format == 5)))
         return 0;
@@ -1305,8 +1310,9 @@ int syn68k_fpu_finish_captured(const Syn68kFPUCaptured* captured, Syn68kFPUStep*
     context->unsupported = captured->unsupported;
     context->signaling = captured->signaling;
     context->source_tag = captured->source_tag;
-    /* The completed access certifies capture, not an access-error exception.
-       The ordinary FPU model publishes access metadata only for failed reads. */
+    /* Register inputs enter without a bus access or an EA-side state update. */
+    if (!mode)
+        cpu_state.fpu.null_state = 0;
     return guarded_context(context, result, 0, 0, captured->command);
 }
 

@@ -3060,6 +3060,7 @@ static int run_fpu_packet(uint32 pc, unsigned opcode, Syn68kMMU040Memory* memory
         return 1;
     }
     if (packet.exit == FPU_EXIT_CAPTURED || packet.exit == FPU_EXIT_DESTINATION) {
+        int register_source = packet.exit == FPU_EXIT_CAPTURED && !(opcode & 0x38);
         Syn68kFPUCaptured captured = {.pc = pc,
                                       .next = packet.next,
                                       .ea = packet.ea.result.instruction ? 0 : packet.ea.result.address,
@@ -3070,7 +3071,7 @@ static int run_fpu_packet(uint32 pc, unsigned opcode, Syn68kMMU040Memory* memory
                                       .unsupported = packet.arithmetic.unsupported,
                                       .signaling = packet.exit == FPU_EXIT_CAPTURED ? packet.arithmetic.signaling : 0,
                                       .source_tag = packet.arithmetic.source_tag,
-                                      .access = packet.memory.access,
+                                      .access = register_source ? (Syn68kMMU040Access){0} : packet.memory.access,
                                       .has_entry = 1,
                                       .entry = packet.entry};
         if (packet.exit == FPU_EXIT_DESTINATION)

@@ -295,7 +295,19 @@ static void fpu_call_root(emitter* out, unsigned root, unsigned failures[], unsi
 
 /* Class-2 Dn operands permit integer long/word/byte and IEEE single input.
    Conversion has no guest effects, so exceptional values can exit unchanged. */
-static void fpu_data_register_source(emitter* out, unsigned reg, unsigned failures[], unsigned* count)
+static void fpu_capture_source(emitter* out, unsigned failures[], unsigned* count)
+{
+    fpu_constant(out, offsetof(FPUInvocation, exit), FPU_EXIT_CAPTURED, 0);
+    const unsigned tags[] = {offsetof(FPUInvocation, arithmetic.unsupported),
+                             offsetof(FPUInvocation, arithmetic.source_tag)};
+    for (unsigned i = 0; i < sizeof tags / sizeof *tags; ++i) {
+        fpu_packet(out, 0x83, 7, tags[i], 0);
+        byte(out, 0);
+        failures[(*count)++] = jump(out, 0x85);
+    }
+}
+
+static void fpu_data_register_source(emitter* out, unsigned reg, int mapped, unsigned failures[], unsigned* count)
 {
     const unsigned formats[] = {0, 1, 4, 6};
     unsigned matches[4];
@@ -322,6 +334,8 @@ static void fpu_data_register_source(emitter* out, unsigned reg, unsigned failur
     byte(out, 0x66);
     fpu_packet(out, 0x89, 0, offsetof(FPUInvocation, arithmetic.source.high), 0);
     fpu_packet(out, 0x89, 2, offsetof(FPUInvocation, arithmetic.source.low), 1);
+    if (mapped)
+        fpu_capture_source(out, failures, count);
 }
 
 static unsigned fpu_data_register_destination(emitter* out, unsigned opcode, uint32 pc, int mapped, unsigned failures[],
@@ -888,14 +902,7 @@ static void fpu_mapped_source(emitter* out, unsigned ea, unsigned failures[], un
     fpu_packet(out, 0x89, 0, offsetof(FPUInvocation, arithmetic.source.high), 0);
     fpu_packet(out, 0x89, 2, offsetof(FPUInvocation, arithmetic.source.low), 1);
     patch(out, ready, out->size);
-    fpu_constant(out, offsetof(FPUInvocation, exit), FPU_EXIT_CAPTURED, 0);
-    const unsigned tags[] = {offsetof(FPUInvocation, arithmetic.unsupported),
-                             offsetof(FPUInvocation, arithmetic.source_tag)};
-    for (unsigned i = 0; i < sizeof tags / sizeof *tags; ++i) {
-        fpu_packet(out, 0x83, 7, tags[i], 0);
-        byte(out, 0);
-        failures[(*count)++] = jump(out, 0x85);
-    }
+    fpu_capture_source(out, failures, count);
     fpu_packet(out, 0x0fb7, 0, offsetof(FPUInvocation, arithmetic.source.high), 0);
     fpu_packet(out, 0x8b, 2, offsetof(FPUInvocation, arithmetic.source.low), 1);
 }
@@ -975,7 +982,7 @@ static int fpu_register_mode(emitter* out, unsigned opcode, uint32 pc, int mappe
     if (mapped && ea >= 16)
         fpu_mapped_source(out, ea, failures, &count);
     else
-        fpu_data_register_source(out, ea & 7, failures, &count);
+        fpu_data_register_source(out, ea & 7, mapped, failures, &count);
     unsigned source_ready = fpu_jump(out);
     patch(out, fp_source, out->size);
     fpu_operand(out, 1);
