@@ -18041,6 +18041,8 @@ def component_operations(probe):
     multimedia = "Apple;Carbon;Multimedia"
     for name, selector, arguments, parameter_bytes in (
         ("MCIdle", 0x1A, (), ""),
+        ("MCDoAction", 9, (0xABCD8123, 0x11223344), "112233448123"),
+        ("NASetDefaultMIDIInput", 0x15, (0xABCDEF01,), "ABCDEF01"),
         ("MediaSetActive", 0x506, (0xBBCCDD81,), "8100"),
         ("MediaSetSoundBalance", 0x514, (0xABCD8123,), "8123"),
         ("MediaSetGWorld", 0x50C, (0x11223344, 0xAABBCCDD), "AABBCCDD11223344"),
@@ -21003,6 +21005,8 @@ ADDITIONAL_COMPANION_IMPORTS = {
         "GraphicsExportSetInputPtr", "TextMediaAddTextSample", "ClockStartStopChanged",
         "GetTrackDimensions", "GetNextImageDescriptionExtensionType",
         "OpenMovieFile", "NewMovieFromFile", "GetMovieBox", "SetMovieBox", "QTGetPixMapPtrRowBytes",
+        "SetIdentityMatrix", "CopyMatrix", "EqualMatrix", "CompSquareRoot", "MCDoAction", "NASetDefaultMIDIInput",
+        "AddImageDescriptionExtension",
         "GetMovieActive", "GetMovieDuration", "GetMovieTimeScale", "GoToEndOfMovie",
     ),
     "QuickTimeLib": (
@@ -22083,6 +22087,8 @@ def quicktime_movie_operations(probe):
     for name, vector, args, selector, result in (
         ("GetTrackDimensions", 0x18A8, (0x11223344, 0x22334455, 0x33445566), 0x5D, 0),
         ("QTGetPixMapPtrRowBytes", 0x188C, (0x11223344,), 0x4008D, 0xABCDEF87),
+        ("AddImageDescriptionExtension", 0x188C, (0x11223344, 0x22334455, 0x33445566), 0x21, -4217),
+        ("CompSquareRoot", 0x1D08, (0x11223344,), 0x11, 0xABCDEF87),
         ("GetNextImageDescriptionExtensionType", 0x188C, (0x11223344, 0x22334455), 0x8003C, -4217),
     ):
         p.emit(0x81600000 | vector, 0x917E1820, 0x397E1800, 0x91600000 | vector)
@@ -22093,6 +22099,23 @@ def quicktime_movie_operations(probe):
         for index, value in enumerate((selector, *args)):
             p.emit(0x807E0000 | (0x1910 + 4 * index))
             p.expect(value, f"{name} forwards vector operand {index + 1}")
+
+    first = probe.far_raw(bytes(36))
+    second = probe.far_raw(bytes(36))
+    probe.arguments((first,), 0)
+    p.call("SetIdentityMatrix", library=multimedia)
+    for offset, value in ((0, 0x10000), (16, 0x10000), (32, 0x40000000)):
+        probe.arguments((probe.ptr(first[1] + offset),), 0)
+        p.emit(0x80630000)
+        p.expect(value, "the identity matrix uses the expected fixed-point unit")
+    probe.arguments((first, second), 0)
+    p.call("EqualMatrix", library=multimedia)
+    p.expect(0, "a zero matrix differs from the identity")
+    probe.arguments((first, second), 0)
+    p.call("CopyMatrix", library=multimedia)
+    probe.arguments((first, second), 0)
+    p.call("EqualMatrix", library=multimedia)
+    p.expect(1, "CopyMatrix preserves the full identity matrix")
 
     _, scratch = probe.far_raw(bytes(224))
     psn, info, app_file, movie_file, refnum, movie_slot = (scratch + x for x in (0, 8, 68, 140, 212, 216))

@@ -229,7 +229,7 @@ def native_entries(source):
         raise ValueError("Unparsed QuickTime component binding")
     quicktime_trap_rows = re.findall(
         r"\bCARBON_QUICKTIME_TRAP\(\s*(\w+)\s*,\s*(0x[0-9a-f]+)\s*,\s*(0x[0-9a-f]+)"
-        r"\s*,\s*0x(?:aaa3|aaaa)\s*,\s*0x[0-9a-f]+\s*,\s*0x[0-9a-f]+\s*,\s*(?:uint32_t|int16_t|uint8_t)\s*\)",
+        r"\s*,\s*0x(?:aaa3|aaaa|abc2)\s*,\s*0x[0-9a-f]+\s*,\s*0x[0-9a-f]+\s*,\s*(?:uint32_t|int16_t|uint8_t)\s*\)",
         invocations,
     )
     if len(quicktime_trap_rows) != len(re.findall(r"\bCARBON_QUICKTIME_TRAP\(", invocations)):

@@ -9053,7 +9053,7 @@ PUBLIC int ROMlib_carbon_toolbox_vector_matches(uint32_t address, const ROMlib_c
 PUBLIC int ROMlib_carbon_quicktime_vector_available(uint16_t trap_word, uint32_t selector)
 {
     ppc_context* ctx = ppc_active_context;
-    if (!ctx || ctx->error[0] || (trap_word != 0xaaaa && trap_word != 0xaaa3))
+    if (!ctx || ctx->error[0] || (trap_word != 0xaaaa && trap_word != 0xaaa3 && trap_word != 0xabc2))
         return 0;
     const unsigned index = trap_word & 0x3ff;
     const uint32* slot = ppc_memory(ctx, 0xe00 + 4 * index, sizeof *slot, FALSE);
