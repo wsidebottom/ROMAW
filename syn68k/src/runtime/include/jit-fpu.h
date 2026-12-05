@@ -27,8 +27,7 @@ _Static_assert(offsetof(FPUInvocation, arithmetic) == 0 && NATIVE040_FCMP == 10 
 #define FP_BYTES(out, ...)                                     \
     do {                                                       \
         const unsigned char data[] = {__VA_ARGS__};            \
-        memcpy((out)->bytes + (out)->size, data, sizeof data); \
-        (out)->size += sizeof data;                            \
+        emit_bytes(out, data, sizeof data);                    \
     } while (0)
 
 static unsigned fpu_jump(emitter* out)

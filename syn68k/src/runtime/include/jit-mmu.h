@@ -16,8 +16,7 @@
 #define MMU_BYTES(out, ...)                                    \
     do {                                                       \
         const unsigned char data[] = {__VA_ARGS__};            \
-        memcpy((out)->bytes + (out)->size, data, sizeof data); \
-        (out)->size += sizeof data;                            \
+        emit_bytes(out, data, sizeof data);                    \
     } while (0)
 
 

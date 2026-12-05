@@ -208,11 +208,16 @@ static void byte(emitter* out, unsigned value)
     ++out->size;
 }
 
+static inline void emit_bytes(emitter* out, const void* bytes, unsigned size)
+{
+    if (out->size <= sizeof out->bytes && size <= sizeof out->bytes - out->size)
+        memcpy(out->bytes + out->size, bytes, size);
+    out->size += size;
+}
+
 static void word32(emitter* out, uint32 value)
 {
-    if (out->size <= sizeof out->bytes - sizeof value)
-        memcpy(out->bytes + out->size, &value, sizeof value);
-    out->size += sizeof value;
+    emit_bytes(out, &value, sizeof value);
 }
 
 static unsigned reg_offset(unsigned reg)
