@@ -170,6 +170,23 @@ def fpu_board():
         words.extend((0x6600, 0, 0x0C42, 0x00D8))  # Compare saved format/vector in D2.
         fail_branches.append(len(words))
         words.extend((0x6600, 0))
+    # A data-register source records its original sign and payload in ETEMP.
+    words.extend((0x263C, 0xFFA1, 0x2345, 0xF203, 0x4480))  # FMOVE.S D3,FP1
+    pending_pc = 0x8014 + 2 * len(words)
+    words.extend((0xF280, 0, 0x0C81, 0, pending_pc))
+    fail_branches.append(len(words))
+    words.extend((0x6600, 0, 0x0C42, 0x00D8))
+    fail_branches.append(len(words))
+    words.extend((0x6600, 0))
+    for address, bits in (
+        (0xA240, 0x41300000),
+        (0xA268, 0xFFFF0000),
+        (0xA26C, 0xA1234500),
+        (0xA270, 0),
+    ):
+        words.extend((0x0CB9, bits >> 16, bits & 0xFFFF, 0, address))
+        fail_branches.append(len(words))
+        words.extend((0x6600, 0))
     words.extend((0x4E72, 0x2700))
     failure = len(words)
     words.extend((0x4E72, 0x2700))
