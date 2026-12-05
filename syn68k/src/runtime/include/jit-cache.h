@@ -198,7 +198,7 @@ static void cache_write(const char* path, const cache_key* key, const uint16* so
 
 static void* publish_code(const emitter* out)
 {
-    if (out->managed > 1)
+    if (out->managed > 1 || out->size > sizeof out->bytes)
         return NULL;
     size_t size = sizeof(Syn68kX64CodeHeader) + out->size;
     Syn68kX64CodeHeader* allocation = VirtualAlloc(NULL, size, 0x3000, 0x04);

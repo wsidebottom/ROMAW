@@ -202,13 +202,17 @@ typedef struct {
 
 static void byte(emitter* out, unsigned value)
 {
-    out->bytes[out->size++] = value;
+    // Keep counting after exhaustion so the caller can discard the incomplete body.
+    if (out->size < sizeof out->bytes)
+        out->bytes[out->size] = value;
+    ++out->size;
 }
 
 static void word32(emitter* out, uint32 value)
 {
-    memcpy(out->bytes + out->size, &value, 4);
-    out->size += 4;
+    if (out->size <= sizeof out->bytes - sizeof value)
+        memcpy(out->bytes + out->size, &value, sizeof value);
+    out->size += sizeof value;
 }
 
 static unsigned reg_offset(unsigned reg)
@@ -291,7 +295,8 @@ static unsigned jump(emitter* out, unsigned cc)
 static void patch(emitter* out, unsigned location, unsigned target)
 {
     int32 distance = (int32)target - (int32)(location + 4);
-    memcpy(out->bytes + location, &distance, sizeof distance);
+    if (location <= sizeof out->bytes - sizeof distance)
+        memcpy(out->bytes + location, &distance, sizeof distance);
 }
 
 static void condition(emitter* out, unsigned cc);
@@ -463,12 +468,14 @@ static void write_ccr(emitter* out)
 
 static void pointer_value(emitter* out, unsigned symbol)
 {
-    relocation* entry = &out->relocations[out->relocation_count++];
-    entry->offset = out->size;
-    entry->symbol = symbol;
-    uintptr_t value = relocation_address(symbol);
-    memcpy(out->bytes + out->size, &value, sizeof value);
-    out->size += sizeof value;
+    if (out->size <= sizeof out->bytes - sizeof(uintptr_t)) {
+        relocation* entry = &out->relocations[out->relocation_count++];
+        entry->offset = out->size;
+        entry->symbol = symbol;
+        uintptr_t value = relocation_address(symbol);
+        memcpy(out->bytes + out->size, &value, sizeof value);
+    }
+    out->size += sizeof(uintptr_t);
 }
 
 static void pointer_r8(emitter* out, unsigned symbol)
@@ -2871,12 +2878,12 @@ void* syn68k_x64_compile(const uint16* source, const int8* lengths, unsigned ins
         unsigned char checkpoint[sizeof(emitter) - offsetof(emitter, size)];
         memcpy(checkpoint, &out.size, sizeof checkpoint);
         int emitted = last ? branch(&out, source, length, pc) : instruction(&out, source, length, pc);
-        if (!emitted && !last) {
+        if ((!emitted || out.size > sizeof out.bytes) && !last) {
             memcpy(&out.size, checkpoint, sizeof checkpoint);
             last = 1;
             emitted = branch(&out, source, length, pc);
         }
-        if (!emitted) {
+        if (!emitted || out.size > sizeof out.bytes) {
             memcpy(&out.size, checkpoint, sizeof checkpoint);
             break;
         }
