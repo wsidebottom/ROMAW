@@ -163,6 +163,10 @@ static int quicktime_component_message(ROMlib_carbon_ppc_frame* call, const char
 #include "quicktime_component_entries.h"
 #undef CARBON_QUICKTIME_COMPONENT
 #include "quicktime_sdk_component_entries.h"
+CARBON_SDK_COMPONENT(QuickTimeLib, GetVideoMediaGraphicsMode, 0, 0x0101, 044)
+CARBON_SDK_COMPONENT(QuickTimeLib, SetVideoMediaGraphicsMode, 0, 0x0102, 044)
+CARBON_SDK_COMPONENT(QuickTimeLib, GetSoundMediaBalance, 0, 0x0101, 04)
+CARBON_SDK_COMPONENT(QuickTimeLib, SetSoundMediaBalance, 0, 0x0102, 02)
 #undef CARBON_SDK_COMPONENT
 
 

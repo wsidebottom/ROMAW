@@ -42,6 +42,7 @@
 #include "VRetraceMgr.h"
 #include "DeviceMgr.h"
 #include "rsys/mman.h"
+#include "rsys/mman_private.h"
 #include "synppc/ppc.h"
 #include "synppc/bus750.h"
 #include "rsys/file.h"
@@ -242,6 +243,7 @@ typedef struct {
     ppc_fragment* graph_stack[512];
     uint32 loader_vectors;
     uint32 closure, ctype_data, iob_data, carbon_data, flt_max, dbl_max;
+    uint32 call_component_upp;
     uint32 carbon_pm_log, carbon_pm_tables[ROMLIB_CARBON_PM_CLASS_COUNT];
     uint32 som_allocator_data;
     uint32 carbon_cf_callback_vectors[ROMLIB_CARBON_CF_CALLBACK_COUNT];
@@ -472,6 +474,7 @@ static ROMlib_native_memory_backend ppc_mm_backend(ppc_context* ctx)
 }
 
 PRIVATE int ppc_resolve(void*, const char*, const char*, unsigned, int, uint32*);
+PRIVATE uint32 ppc_new_routine_descriptor(ppc_context*, uint32, uint32, uint32);
 PRIVATE int ppc_cfm_service(ppc_context*, const char*, ROMlib_ppc_registers*);
 static int ppc_fragment_notify(ppc_context*, ppc_fragment*, uint32, uint32, unsigned);
 PRIVATE int ppc_mixed_service(ppc_context*, const char*, ROMlib_ppc_registers*, const ROMlib_carbon_ppc_frame*,
@@ -2040,6 +2043,21 @@ PRIVATE uint32 ppc_lm_get_hp_chk(void)
 PRIVATE void ppc_lm_set_hp_chk(uint32 value)
 {
     HIDDEN_RAW_SET(heapcheck_H, CL(value));
+}
+
+PRIVATE uint32 ppc_lm_get_the_zone(void)
+{
+    return CL((uint32)(uintptr_t)TheZone);
+}
+
+PRIVATE void ppc_lm_set_the_zone(uint32 value)
+{
+    HIDDEN_RAW_SET(TheZone_H, CL(value));
+}
+
+PRIVATE uint32 ppc_lm_get_sys_zone(void)
+{
+    return CL((uint32)(uintptr_t)SysZone);
 }
 
 PRIVATE uint32 ppc_lm_get_ticks(void)
@@ -3973,6 +3991,9 @@ PRIVATE const ppc_native_import native_imports[] = {
     {"LMGetPaintWhite", ppc_lm_get_paint_white, M0(2)},
     {"LMSetPaintWhite", ppc_lm_set_paint_white, M1(0, 2)},
     {"LMGetSdVolume", ppc_lm_get_sd_volume, M0(1)},
+    {"LMGetTheZone", ppc_lm_get_the_zone, M0(4)},
+    {"LMSetTheZone", ppc_lm_set_the_zone, M1(0, 4)},
+    {"LMGetSysZone", ppc_lm_get_sys_zone, M0(4)},
     {"LMGetTicks", ppc_lm_get_ticks, M0(4)},
     {"LMGetTime", ppc_lm_get_time, M0(4)},
     {"LMGetTimeDBRA", ppc_lm_get_time_dbra, M0(2)},
@@ -4228,6 +4249,7 @@ PRIVATE int ppc_special_function(const char* library, const char* name, int ppc)
                                     "DebugStr",
                                     "CallOSTrapUniversalProc",
                                     "NewRoutineDescriptor",
+                                    "NewFatRoutineDescriptor",
                                     "DisposeRoutineDescriptor",
                                     "FragFindOwnerOfPC",
                                     "FragGetContextInfo",
@@ -4604,6 +4626,31 @@ PRIVATE int ppc_resolve(void* opaque, const char* library, const char* name, uns
                 break;
             }
     }
+    if (symbol_class == 1 && cfm_architecture(ctx) == kPowerPCArch && !strcmp(library, "InterfaceLib") &&
+        !strcmp(name, "CallComponentUPP")) {
+        const int found = ppc_external_symbol(ctx, library, name, symbol_class, address);
+        if (found)
+            return found > 0;
+        if (!ctx->call_component_upp) {
+            /* Classic Component Manager exports a cell containing a UPP.
+               ProcInfo 0xf0 returns a long and takes ComponentParameters*. */
+            uint32 dispatch, slot;
+            if (!ppc_resolve(ctx, "CarbonLib", "CallComponentDispatch", 2, FALSE, &dispatch))
+                return 0;
+            uint32* cell = ppc_allocate(ctx, sizeof *cell, 4, &slot);
+            if (!cell)
+                return 0;
+            const uint32 descriptor = ppc_new_routine_descriptor(ctx, dispatch, 0xf0, kPowerPCISA);
+            if (!descriptor) {
+                ppc_release(ctx, cell);
+                return 0;
+            }
+            *cell = CL(descriptor);
+            ctx->call_component_upp = slot;
+        }
+        *address = ctx->call_component_upp;
+        return ppc_native_dependency(ctx, library);
+    }
     if (symbol_class == 1 && ppc_builtin_data(ctx, library, name, address))
         return ppc_native_dependency(ctx, library);
     /* Carbon WindowRefs expose CGrafPorts through GetWindowPort and its color
@@ -4850,6 +4897,7 @@ PRIVATE int ppc_resolve(void* opaque, const char* library, const char* name, uns
                           {"CountSymbols", 2, 2},
                           {"GetIndSymbol", 5, 2},
                           {"NewRoutineDescriptor", 3, 5},
+                          {"NewFatRoutineDescriptor", 3, 5},
                           {"DisposeRoutineDescriptor", 1, 0},
                           {"CallUniversalProc", 2, 4},
                           {"malloc", 1, 5},
@@ -8255,6 +8303,28 @@ PRIVATE uint32 ppc_new_routine_descriptor(ppc_context* ctx, uint32 procedure, ui
     return address;
 }
 
+static uint32 ppc_new_fat_routine_descriptor(ppc_context* ctx, uint32 procedure_68k, uint32 procedure_ppc, uint32 info)
+{
+    if (!procedure_68k || !procedure_ppc)
+        return 0;
+    uint32 address;
+    const size_t size = sizeof(RoutineDescriptor) + sizeof(RoutineRecord);
+    RoutineDescriptor* descriptor = ppc_allocate(ctx, size, 4, &address);
+    if (!descriptor)
+        return 0;
+    memset(descriptor, 0, size);
+    descriptor->goMixedModeTrap = CWC(MIXED_MODE_TRAP);
+    descriptor->version = kRoutineDescriptorVersion;
+    descriptor->routineCount = CWC(1);
+    RoutineRecord* records = (RoutineRecord*)((uint8*)descriptor + offsetof(RoutineDescriptor, routineRecords));
+    records[0].procInfo = records[1].procInfo = CL(info);
+    records[0].ISA = kM68kISA;
+    records[1].ISA = kPowerPCISA;
+    FIELD_ASSIGN_RAW(records[0].procDescriptor, CL(procedure_68k));
+    FIELD_ASSIGN_RAW(records[1].procDescriptor, CL(procedure_ppc));
+    return address;
+}
+
 PRIVATE void ppc_dispose_routine_descriptor(ppc_context* ctx, uint32 address)
 {
     ppc_release(ctx, ppc_memory(ctx, address, sizeof(RoutineDescriptor), FALSE));
@@ -8590,6 +8660,10 @@ PRIVATE int ppc_mixed_service(ppc_context* ctx, const char* name, ROMlib_ppc_reg
     void* proc;
     if (!strcmp(name, "NewRoutineDescriptor")) {
         r->gpr[3] = ppc_new_routine_descriptor(ctx, r->gpr[3], r->gpr[4], r->gpr[5]);
+        return 1;
+    }
+    if (!strcmp(name, "NewFatRoutineDescriptor")) {
+        r->gpr[3] = ppc_new_fat_routine_descriptor(ctx, r->gpr[3], r->gpr[4], r->gpr[5]);
         return 1;
     }
     if (!strcmp(name, "DisposeRoutineDescriptor")) {
@@ -9449,6 +9523,13 @@ PRIVATE OSErr ppc_find_connection_symbol(ppc_context* ctx, uint32 connection, co
     else {
         if (!ROMlib_pef_find_symbol(fragment->image, name, value, type))
             return fragSymbolNotFound;
+        /* Public streaming connections expose the same native entry points
+           as static imports. Private CFM copies retain their own state and code. */
+        if (*type == 2 && !fragment->private_copy && cfm_architecture(ctx) == kPowerPCArch &&
+            !strcmp(fragment->name, "QTStreamLib") &&
+            ROMlib_carbon_find_library_export(fragment->name, name, *type)) {
+            return ppc_resolve(ctx, fragment->name, name, *type, TRUE, value) ? noErr : fragSymbolNotFound;
+        }
         if (*type == 2 && cfm_architecture(ctx) == kPowerPCArch && !strcmp(fragment->name, "ControlsLib")) {
             const bool property = !strncmp(name, "Get", 3) || !strncmp(name, "Set", 3) ||
                                   !strncmp(name, "Remove", 6) || !strncmp(name, "Change", 6);
@@ -10548,6 +10629,16 @@ PRIVATE uint32 cfm_classic_code_fragment(void)
     return ret;
 }
 
+PUBLIC OSErr ROMlib_ppc_register_icon_resource(uint32 creator, uint32 type, uint32 file, int16 id, uint32 output)
+{
+    const ROMlib_carbon_export* entry =
+        ROMlib_carbon_find_library_export("IconServicesLib", "RegisterIconRefFromResource", 2);
+    ROMlib_carbon_ppc_frame request = {.words = {creator, type, file, (uint32)(int32)id, output}};
+    if (!entry || !((int (*)(ROMlib_carbon_ppc_frame*))entry->function)(&request))
+        return paramErr;
+    return (OSErr)request.words[0];
+}
+
 PUBLIC uint32 ROMlib_ppc_code_fragment(void)
 {
     char saved_error[sizeof((ppc_context*)0)->error] = {0};
@@ -10618,60 +10709,158 @@ PRIVATE int ppc_bootstrap_prerequisites(ppc_context* ctx, uint32 stack)
     return ok;
 }
 
-/* Execute the actual 68K INIT from each used extension before its CFM
-   initializers. Copies live with the launch so installed patches stay resident.
-   Extensions retain their own OS/version checks; do not synthesize boot state. */
+enum { kWarholLowMemory = 0x0de8, kCodecDispatchLowMemory = 0x188c, kQuickTimeDispatchLowMemory = 0x18a8 };
+
+/* This QuickTime dispatch resource locks the active movable code block
+   inline. Translate those two byte displacements to our heap header. */
+static void ppc_prepare_quicktime_dispatch_resource(void)
+{
+    const INTEGER saved_error = ResErr;
+    Handle code = Get1Resource(T('c', 'o', 'd', 'e'), -19102);
+    if (code) {
+        LoadResource(code);
+        if (STARH(code) && GetHandleSize(code) == 2672) {
+            uint8* bytes = (uint8*)STARH(code);
+            static const uint8 lock[] = {0x08, 0xe9, 0x00, 0x07, 0xff, 0xf1};
+            static const uint8 unlock[] = {0x08, 0xa9, 0x00, 0x07, 0xff, 0xf5};
+            if (!memcmp(bytes + 0x46, lock, sizeof lock) && !memcmp(bytes + 0x66, unlock, sizeof unlock)) {
+                const int state_offset = (int)offsetof(block_header_t, master_ptr_flags) - (int)sizeof(block_header_t);
+                const uint16 lock_displacement = CW((uint16)(state_offset - 4));
+                const uint16 unlock_displacement = CW((uint16)state_offset);
+                memcpy(bytes + 0x4a, &lock_displacement, sizeof lock_displacement);
+                memcpy(bytes + 0x6a, &unlock_displacement, sizeof unlock_displacement);
+            }
+        }
+    }
+    ResErr = saved_error;
+}
+
+/* Use native color-port and GWorld operations in the modern System
+   profile. QuickTime installs this shim for older QuickDraw releases. */
+static void ppc_prepare_quicktime_color_port_resource(void)
+{
+    if (system_version < 0x0850)
+        return;
+    const INTEGER saved_error = ResErr;
+    Handle patch = Get1Resource(T('p', 't', 'c', 'h'), -19131);
+    if (patch) {
+        LoadResource(patch);
+        if (STARH(patch) && GetHandleSize(patch) == 3172) {
+            uint8* code = (uint8*)STARH(patch);
+            static const uint8 version_check[] = {
+                0x20, 0x3c, 0x71, 0x64, 0x20, 0x20, 0xa1, 0xad, 0x20, 0x08, 0x0c, 0x40, 0x02, 0x42,
+            };
+            if (!memcmp(code + 0x596, version_check, sizeof version_check)) {
+                const uint16 native_version = CW(gestalt32BitQD13);
+                memcpy(code + 0x5a2, &native_version, sizeof native_version);
+            }
+        }
+    }
+    ResErr = saved_error;
+}
+
+/* Execute real 68K INIT resources while their resource file is current.
+   The copies stay resident for any traps the extension installs. */
+static int ppc_run_extension_init(ppc_context* ctx, FSSpec* spec, const char* name, bool quicktime)
+{
+    const INTEGER saved_ref = CurResFile();
+    const INTEGER ref = C_FSpOpenResFile(spec, fsRdPerm);
+    if (ref == -1)
+        return 1;
+    ctx->startup_spec = *spec;
+    if (quicktime && !strcmp(name, "QuickTime")) {
+        ppc_prepare_quicktime_dispatch_resource();
+        ppc_prepare_quicktime_color_port_resource();
+    }
+    const INTEGER count = Count1Resources(T('I', 'N', 'I', 'T'));
+    /* QuickTime INITs recognize the classic empty Warhol chain sentinel. */
+    if (quicktime && count && !READUL(kWarholLowMemory))
+        WRITEUL(kWarholLowMemory, UINT32_MAX);
+
+    int ok = 1;
+    for (INTEGER i = 1; i <= count && ok; ++i) {
+        Handle init = Get1IndResource(T('I', 'N', 'I', 'T'), i);
+        Size size;
+        uint32 address;
+        if (!init || (size = GetHandleSize(init)) < 2) {
+            ok = 0;
+            break;
+        }
+        HLock(init);
+        void* code = ppc_allocate(ctx, size, 2, &address);
+        if (code)
+            memcpy(code, STARH(init), size);
+        HUnlock(init);
+        if (!code) {
+            ok = 0;
+            break;
+        }
+        fprintf(stderr, "trace: PPC extension INIT %s index=%d address=%08lx\n", name, i, (unsigned long)address);
+        CToPascalCall(code, 0);
+        fprintf(stderr, "trace: PPC extension INIT returned D0=%08lx\n", (unsigned long)EM_D0);
+        ok = !ctx->error[0];
+    }
+    CloseResFile(ref);
+    UseResFile(saved_ref);
+    return ok;
+}
+
+static int ppc_boot_base_quicktime(ppc_context* ctx)
+{
+    INTEGER vref;
+    LONGINT directory;
+    if (FindFolder((int16)0x8000, kExtensionFolderType, FALSE, &vref, &directory) != noErr)
+        return 1;
+    static const unsigned char name[] = {10, 'Q', 'u', 'i', 'c', 'k', 'T', 'i', 'm', 'e', 0xaa};
+    FSSpec spec;
+    FInfo info;
+    if (C_FSMakeFSSpec(CW(vref), CL(directory), name, &spec) != noErr ||
+        C_FSpGetFInfo(&spec, &info) != noErr || info.fdType != TICKX("INIT") ||
+        info.fdCreator != CL(T(0x8c, 'n', 'd', '6')))
+        return 1;
+    /* The original INIT installs its own qtim selector and detects an
+       existing installation by querying it first. Keep any live override. */
+    const BOOLEAN previous = ROMlib_set_quicktime_startup(TRUE);
+    const int ok = ppc_run_extension_init(ctx, &spec, "QuickTime", true);
+    ROMlib_set_quicktime_startup(previous);
+    if (ok && tooltraptable[0x2aa] == toolstuff[0x2aa].orig) {
+        const uint32 dispatch = READUL(kQuickTimeDispatchLowMemory);
+        if (dispatch >= 0x1e00 && !(dispatch & 1) && (uint64)dispatch + 2 <= ROMlib_guest_memory_size)
+            tooltraptable[0x2aa] = (void*)(uintptr_t)dispatch;
+    }
+    return ok;
+}
+
 PRIVATE int ppc_startup_extensions(ppc_context* ctx)
 {
-    ppc_fragment *fragment, *same;
-    INTEGER saved_ref = CurResFile();
     THz saved_zone = GetZone();
     ppc_context* previous = ppc_active_context;
     int ok = 1;
     ppc_active_context = ctx;
     SetZone(MR(SysZone));
-    for (fragment = ctx->fragments; fragment && ok; fragment = fragment->next)
-        if (fragment->image && !fragment->startup_done && !fragment->native) {
-            INTEGER ref;
-            INTEGER count, i;
-            for (same = ctx->fragments; same; same = same->next)
-                if (!memcmp(&same->spec, &fragment->spec, sizeof same->spec))
-                    same->startup_done = 1;
-            ctx->startup_spec = fragment->spec;
-            ref = C_FSpOpenResFile(&fragment->spec, fsRdPerm);
-            if (ref == -1)
-                continue;
-            count = Count1Resources(T('I', 'N', 'I', 'T'));
-            for (i = 1; i <= count && ok; ++i) {
-                Handle init = Get1IndResource(T('I', 'N', 'I', 'T'), i);
-                Size size;
-                uint32 address;
-                void* code;
-                if (!init || (size = GetHandleSize(init)) < 2) {
-                    ok = 0;
-                    break;
-                }
-                HLock(init);
-                code = ppc_allocate(ctx, size, 2, &address);
-                if (!code) {
-                    HUnlock(init);
-                    ok = 0;
-                    break;
-                }
-                memcpy(code, STARH(init), size);
-                HUnlock(init);
-                fprintf(stderr, "trace: PPC extension INIT %s index=%d address=%08lx\n", fragment->name, i,
-                        (unsigned long)address);
-                CToPascalCall(code, 0);
-                fprintf(stderr, "trace: PPC extension INIT returned D0=%08lx\n", (unsigned long)EM_D0);
-                if (ctx->error[0])
-                    ok = 0;
-            }
-            CloseResFile(ref);
-            UseResFile(saved_ref);
+
+    /* QuickTime installs the trap used by both companion INITs. Its original
+       extension has no cfrg resource, so the CFM directory scan cannot run it. */
+    bool boot_quicktime = false;
+    for (ppc_fragment* fragment = ctx->fragments; fragment; fragment = fragment->next)
+        if (!fragment->native && (!strcmp(fragment->name, "QuickTimeLib") ||
+                                  !strcmp(fragment->name, "QTStreamLib"))) {
+            boot_quicktime = true;
+            break;
         }
+    if (boot_quicktime)
+        ok = ppc_boot_base_quicktime(ctx);
+
+    for (ppc_fragment* fragment = ctx->fragments; fragment && ok; fragment = fragment->next) {
+        const bool quicktime = !strcmp(fragment->name, "QuickTimeLib") || !strcmp(fragment->name, "QTStreamLib");
+        if (fragment->startup_done || fragment->native || (!fragment->image && !quicktime))
+            continue;
+        for (ppc_fragment* same = ctx->fragments; same; same = same->next)
+            if (ppc_same_spec(&same->spec, &fragment->spec))
+                same->startup_done = 1;
+        ok = ppc_run_extension_init(ctx, &fragment->spec, fragment->name, quicktime);
+    }
     SetZone(saved_zone);
-    UseResFile(saved_ref);
     ppc_active_context = previous;
     if (!ok && !ctx->error[0])
         snprintf(ctx->error, sizeof ctx->error, "Unable to initialize PowerPC startup extension");
@@ -10741,6 +10930,9 @@ PRIVATE int cfm_launch_fragment(FSSpecPtr spec, uint32 offset, uint32 length, ui
     uint32 stack_address, halt_address;
     uint32 previous_system_version = system_version;
     uint32 saved_current_a5 = CL((LONGINT)CurrentA5);
+    const uint32 saved_warhol = READUL(kWarholLowMemory);
+    const uint32 saved_codec_dispatch = READUL(kCodecDispatchLowMemory);
+    const uint32 saved_quicktime_dispatch = READUL(kQuickTimeDispatchLowMemory);
     boolean_t raised_system_version = FALSE;
     void *saved_os[0x100], *saved_tools[0x400];
     uint32* halt;
@@ -10895,6 +11087,9 @@ done: {
     if (!success)
         fprintf(stderr, "%s launch failed: %s\n", architecture == kMotorola68KArch ? "CFM-68K" : "PowerPC",
                 ctx.error[0] ? ctx.error : "unable to prepare application");
+    WRITEUL(kWarholLowMemory, saved_warhol);
+    WRITEUL(kCodecDispatchLowMemory, saved_codec_dispatch);
+    WRITEUL(kQuickTimeDispatchLowMemory, saved_quicktime_dispatch);
     memcpy(ostraptable, saved_os, sizeof saved_os);
     memcpy(tooltraptable, saved_tools, sizeof saved_tools);
     if (architecture == kMotorola68KArch && ctx.halt)

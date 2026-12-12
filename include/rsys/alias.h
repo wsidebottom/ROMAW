@@ -79,6 +79,9 @@ typedef struct PACKED {
     PACKED_MEMBER(alias_tail_ptr, tailp);
 } alias_parsed_t;
 
+extern OSErr ROMlib_add_folder_descriptor(OSType type, uint32 flags, OSType folder_class, OSType location,
+                                          OSType badge_signature, OSType badge_type, const unsigned char* name,
+                                          Boolean replace);
 extern OSErr ROMlib_get_folder_name(INTEGER volume, OSType type, INTEGER* found_volume, StringPtr name);
 
 extern OSErr ROMlib_follow_finder_alias(FSSpecPtr from_file, AliasHandle alias, Boolean logon, FSSpecPtr target,

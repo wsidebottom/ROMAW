@@ -8224,6 +8224,13 @@ def sound_preference_operations(probe):
     p.equal("sound preferences restore the caller's current resource file")
 
     check("FindFolder", [0x8000, int.from_bytes(b"pref", "big"), 0, probe.ptr(base + 12), probe.ptr(base + 16)])
+    folder_type = int.from_bytes(b"RWpf", "big")
+    descriptor = [folder_type, 0, int.from_bytes(b"relf", "big"), int.from_bytes(b"macs", "big"), 0, 0]
+    existing_name = probe.far_raw(b"\x0bPreferences")
+    check("AddFolderDescriptor", descriptor + [existing_name, 0])
+    check("AddFolderDescriptor", descriptor + [existing_name, 0], -4271)
+    check("AddFolderDescriptor", descriptor + [existing_name, 1])
+    check("FindFolder", [0x8000, folder_type, 0, probe.ptr(base + 12), probe.ptr(base + 16)])
     probe.arguments([probe.ptr(base + 12)], 0)
     p.emit(0xA8630000)
     save(20)
@@ -18218,6 +18225,153 @@ def component_operations(probe):
             p.expect(int.from_bytes(packed[offset:offset + 2], "big"),
                      f"{name} packs parameter word {offset // 2}")
 
+    for suffix, expected in (("GetFlags", 0), ("GetNumPresentations", 0), ("GetGWorld", 0),
+                             ("GetMatrix", 0), ("GetDimensions", 0), ("GetGraphicsMode", -50),
+                             ("GetVolumes", 0), ("GetClip", -50), ("SetFlags", -50),
+                             ("SetGraphicsMode", -50), ("SetVolumes", 0),
+                             ("GetIndPresentation", -50), ("QTSPresGetStatusHandler", -50),
+                             ("QTSPresGetConductor", 0), ("QTSGetConductorPresentation", 0),
+                             ("QTSPresSetStatusFlags", -50), ("SetGWorld", -50), ("SetMatrix", -50),
+                             ("SetDimensions", -50), ("InvalidateRegion", -50), ("GetPicture", -50),
+                             ("SetClip", -50), ("Idle", 0), ("DisposeHandler", 0),
+                             ("RemovePresentation", 0), ("RemoveAllPresentations", 0),
+                             ("SetPresentation", -50), ("SetCurrentStatus", 0), ("SetCurrentError", 0),
+                             ("GetInfo", -0x1518), ("SetInfo", -0x1518)):
+        name = suffix if suffix.startswith("QTS") else "QTSStatusH" + suffix
+        symbol = bytes([len(name)]) + name.encode()
+        probe.call("FindSymbol", [slot(connection), probe.far_raw(symbol), ptr(entry), 0])
+        p.expect(0, f"resolve native status handler export {name}")
+        p.emit(0x38606789, 0x907E0000 | (base + 52), 0x907E0000 | (base + 56))
+        probe.arguments((0, ptr(base + 52), ptr(base + 56)), 0)
+        p.emit(0x3D9E0000 | ((entry + 0x8000) >> 16), 0x818C0000 | (entry & 0xFFFF),
+               0x800C0000, 0x804C0004, 0x7C0903A6, 0x4E800421, 0x7FC2F378)
+        p.expect(expected, f"{name} returns the reference result for a missing handler")
+        p.emit(0x807E0000 | (base + 52))
+        p.expect(0x6789, f"{name} leaves the first output untouched for a missing handler")
+        p.emit(0x807E0000 | (base + 56))
+        p.expect(0x6789, f"{name} leaves the second output untouched for a missing handler")
+
+    def call_qtstream_symbol(name, arguments, result):
+        symbol = bytes([len(name)]) + name.encode()
+        probe.call("FindSymbol", [slot(connection), probe.far_raw(symbol), ptr(entry), 0])
+        p.expect(0, f"resolve {name} from the loaded provider")
+        probe.arguments(arguments, 0)
+        p.emit(0x3D9E0000 | ((entry + 0x8000) >> 16), 0x818C0000 | (entry & 0xFFFF),
+               0x800C0000, 0x804C0004, 0x7C0903A6, 0x4E800421, 0x7FC2F378)
+        p.expect(result, f"{name} returns the reference result")
+
+    for name, arguments in (
+        ("QTSModGetNextLinkEnd", (0, 0, 0)),
+        ("QTSModGetLinkEndRefCon", (0, 0)),
+        ("QTSModGetOtherLinkEnd", (0, 0)),
+        ("QTSModGetComponent", (0, 0)),
+    ):
+        call_qtstream_symbol(name, arguments, -50)
+
+    call_qtstream_symbol("QTSModCreateStream", (0, 0), -50)
+    call_qtstream_symbol("QTSModIdleStream", (0,), 0)
+    call_qtstream_symbol("QTSModDestroyStream", (0, 0), 0)
+    call_qtstream_symbol("QTSModDestroyStream", (0, 1), 0)
+    call_qtstream_symbol("QTSModGetNumLinkEnds", (0, 0), 0)
+    call_qtstream_symbol("QTSModGetNumLinkEnds", (0, 0x12345678), 0)
+
+    for name in ("QTSLogWriteTime", "QTSLogWriteEOL", "QTSLogWritePString",
+                 "QTSLogWriteString", "QTSLogWriteChars", "QTSLogWriteNum",
+                 "QTSLogWriteHexData", "QTSLogFlush", "QTSLogDisposeLog", "QTSLogPrintf"):
+        call_qtstream_symbol(name, (0, 0, 0, 0), -50)
+    call_qtstream_symbol("QTSLogSetMaxBufferSize", (0, 0), 0)
+    call_qtstream_symbol("QTSLogWriteToDiskIfBufferFull", (0,), 0)
+
+    call_qtstream_symbol("QTSMemAllocSetHints", (0, 0), 0)
+    call_qtstream_symbol("QTSMemAllocSetInfo", (0, 0), -0x1518)
+    call_qtstream_symbol("QTSMemAllocGetInfo", (0, 0), -0x1518)
+    tag = 0x726F6D77
+    probe.call("NewHandle", [4])
+    p.nonzero("allocate a tagged streaming handle")
+    p.emit(0x907E0000 | (base + 60))
+    call_qtstream_symbol("QTSSetTaggedHandle", (tag, slot(base + 60)), 0)
+    call_qtstream_symbol("QTSGetTaggedHandle", (tag, ptr(base + 64)), 0)
+    p.emit(0x807E0000 | (base + 64), 0x809E0000 | (base + 60))
+    p.equal("the tag retrieves the original guest handle")
+    call_qtstream_symbol("QTSSetTaggedHandle", (tag, 0), 0)
+    probe.call("DisposeHandle", [slot(base + 60)])
+
+    call_qtstream_symbol("QTSGetStreamMediaComponent", (0,), 0)
+    call_qtstream_symbol("QTSPresSettingsDialogWithFilters", (0, 0, 0, 0, 0, 0, 0), -50)
+    call_qtstream_symbol("QTSPresGetSettingsAsText", (0, 0, 0, 0, 0, 0, 0), -50)
+
+    media = probe.far_raw(bytes([0xA5]) * 80)
+    call_qtstream_symbol("QTSInitializeMediaParams", (0,), -50)
+    call_qtstream_symbol("QTSInitializeMediaParams", (media,), 0)
+    for offset, value in ((0, 0), (8, 0x10000), (24, 0x10000), (40, 0x40000000),
+                          (0x38, 0x00408000), (0x40, 0x01000100), (0x4C, 0x000000A5)):
+        probe.arguments((media,), 0)
+        p.emit(0x80630000 | offset)
+        p.expect(value, f"initial streaming media parameters at byte {offset}")
+
+    text_encoding_input = probe.far_raw(b"ROMAW")
+    for name in ("QTSConvertBufferToUTF8", "QTSConvertUTF8ToBuffer"):
+        call_qtstream_symbol(name, (0, 5, ptr(base + 52)), -50)
+        call_qtstream_symbol(name, (text_encoding_input, 5, ptr(base + 52)), 0)
+        handle = slot(base + 52)
+        probe.call("GetHandleSize", [handle])
+        p.expect(5, f"{name} returns five bytes for ASCII text")
+        p.emit(0x807E0000 | (base + 52), 0x80630000, 0x80630000)
+        p.expect(0x524F4D41, f"{name} preserves ASCII bytes")
+        probe.call("DisposeHandle", [handle])
+
+    unencoded = probe.far_raw(b"foo")
+    encoded = probe.far_raw(b"!Zg== T")
+    call_qtstream_symbol("QTSGetBase64MaxEncodeLength", (3,), 16)
+    call_qtstream_symbol("QTSGetBase64MaxDecodeLength", (7,), 7)
+    p.emit(0x38600004, 0x907E0000 | (base + 56))
+    call_qtstream_symbol("QTSBase64EncodeToBuffer", (unencoded, 3, ptr(base + 52), ptr(base + 56)), 0)
+    p.emit(0x807E0000 | (base + 52))
+    p.expect(0x5A6D3976, "QTStreamLib encodes a complete quartet")
+    p.emit(0x38600003, 0x907E0000 | (base + 56))
+    call_qtstream_symbol("QTSBase64EncodeToBuffer", (unencoded, 3, ptr(base + 52), ptr(base + 56)), -50)
+    p.emit(0x807E0000 | (base + 56))
+    p.expect(3, "QTStreamLib leaves the encode capacity intact on overflow")
+    p.emit(0x38600007, 0x907E0000 | (base + 60), 0x38600001, 0x907E0000 | (base + 56))
+    call_qtstream_symbol("QTSBase64DecodeToBuffer",
+                       (encoded, ptr(base + 60), ptr(base + 52), ptr(base + 56)), 0)
+    p.emit(0x887E0000 | (base + 52))
+    p.expect(ord("f"), "QTStreamLib decodes a padded quartet and skips ignored bytes")
+    p.emit(0x807E0000 | (base + 60))
+    p.expect(6, "QTStreamLib leaves the incomplete quartet for the next call")
+    p.emit(0x807E0000 | (base + 56))
+    p.expect(1, "QTStreamLib reports the number of bytes decoded")
+    for name, source, length, size, first_byte in (
+        ("QTSBase64Encode", unencoded, 3, 4, ord("Z")),
+        ("QTSBase64Decode", encoded, 7, 1, ord("f")),
+    ):
+        call_qtstream_symbol(name, (source, length, ptr(base + 52)), 0)
+        handle = slot(base + 52)
+        probe.call("GetHandleSize", [handle])
+        p.expect(size, f"{name} shrinks the allocated result to its actual length")
+        p.emit(0x807E0000 | (base + 52), 0x80630000, 0x88630000)
+        p.expect(first_byte, f"{name} writes to the allocated handle")
+        probe.call("DisposeHandle", [handle])
+
+    quicktime = b"QuickTimeLib"
+    probe.call("GetSharedLibrary", [probe.far_raw(bytes([len(quicktime)]) + quicktime),
+                                    0x70777063, 1, ptr(connection), 0, 0])
+    p.expect(0, "open QuickTimeLib for video graphics mode and sound balance")
+    for name, selector, arguments, expected in (
+        ("GetVideoMediaGraphicsMode", 0x101, (0x11223344, 0x55667788), "5566778811223344"),
+        ("SetVideoMediaGraphicsMode", 0x102, (0x11223344, 0x55667788), "5566778811223344"),
+        ("GetSoundMediaBalance", 0x101, (0x11223344,), "11223344"),
+        ("SetSoundMediaBalance", 0x102, (0x1234FEDC,), "fedc"),
+    ):
+        call_qtstream_symbol(name, (instance, *arguments), 0)
+        packed = bytes.fromhex(expected)
+        p.emit(0x807E0000 | (base + 48))
+        p.expect((len(packed) << 16) | selector, f"{name} preserves the original selector")
+        for offset in range(0, len(packed), 2):
+            p.emit(0xA07E0000 | (base + 52 + offset))
+            p.expect(int.from_bytes(packed[offset:offset + 2], "big"),
+                     f"{name} preserves packed word {offset // 2}")
+
     forwarded = probe.far_raw(struct.pack(">BBhI", 0, 4, 42, 0x76543210))
     expect("DelegateComponentCall", [forwarded, instance], 0)
     p.emit(0x807E0000 | (base + 48))
@@ -23443,7 +23597,7 @@ def make_probe(destination, original_only, math_only=False, atsui=False, text_on
         romaw_services = (ROOT / "carbonlib/src/romaw_services.h").read_text()
         native_names.update(re.findall(r"^CARBON_ROMAW_SERVICE\((\w+)\)$", romaw_services, re.M))
         native_names.update(("SetBevelButtonTransform", "SetImageWellTransform"))
-        native_names.update(("Count1Types", "FindFolder", "Get1Resource", "HomeResFile"))
+        native_names.update(("AddFolderDescriptor", "Count1Types", "FindFolder", "Get1Resource", "HomeResFile"))
         native_names.update(("LLastClick", "TEGetPoint", "GetDialogTextEditHandle"))
         native_names.update(
             ("CurResFile", "FSpCreateResFile", "FSpOpenResFile", "FSpGetFInfo", "FSpSetFInfo", "ResError")

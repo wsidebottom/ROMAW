@@ -45,6 +45,9 @@
 #include "StartMgr.h"
 #include "CommTool.h"
 
+#include "DialogMgr.h"
+#include "Gestalt.h"
+#include "rsys/emustubs.h"
 #include "rsys/trapglue.h"
 #include "rsys/cquick.h"
 #include "rsys/file.h"
@@ -330,6 +333,13 @@ PUBLIC syn68k_addr_t alinehandler(syn68k_addr_t pc, void* ignored)
     if (trapword & TOOLBIT) {
         trapno = trapword & TOOLMASK;
         togoto = tooltraptable[trapno];
+        /* The original QuickTime INIT publishes its dispatcher directly in
+           low memory before using the corresponding A-line trap. */
+        if (trapno == 0x2aa && togoto == toolstuff[trapno].orig && ROMlib_quicktime_startup_in_progress()) {
+            const uint32 dispatch = READUL(0x18a8);
+            if (dispatch >= 0x1e00 && !(dispatch & 1) && (uint64)dispatch + 2 <= ROMlib_guest_memory_size)
+                togoto = (void*)(uintptr_t)dispatch;
+        }
         if (trapword & POPBIT)
             retval = POPADDR();
         if (togoto == toolstuff[trapno].orig) {
@@ -377,6 +387,8 @@ PUBLIC syn68k_addr_t alinehandler(syn68k_addr_t pc, void* ignored)
     else {
         trapno = trapword & OSMASK;
         togoto = ostraptable[trapno];
+        if ((trapword == 0xa0a4 || trapword == 0xa1a4) && ROMlib_quicktime_heap_selector((uint32)(uintptr_t)togoto))
+            return retval;
         if (togoto == osstuff[trapno].orig) {
             saved1 = EM_D1;
             saved2 = EM_D2;

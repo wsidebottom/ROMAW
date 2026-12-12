@@ -110,7 +110,7 @@ toolstuff_t toolstuff[0x400] = {
     {{C_MaxSizeRsrc, PTOC_MaxSizeRsrc}, (void*)0},
     {{_ResourceDispatch, -1}, (void*)0},
     {{_AliasDispatch, -1}, (void*)0},
-    {{_Unimplemented, -1}, (void*)0},
+    {{_FileSystemManagerDispatch, -1}, (void*)0}, /* A824 */
     {{_MenuDispatch, -1}, (void*)0},
     {{C_InsMenuItem, PTOC_InsMenuItem}, (void*)0},
     {{C_HideDItem, PTOC_HideDItem}, (void*)0},
@@ -707,7 +707,11 @@ toolstuff_t toolstuff[0x400] = {
     {{_Unimplemented, -1}, (void*)0},
     {{_ControlDispatch, -1}, (void*)0}, /* AA73 */
     {{_Unimplemented, -1}, (void*)0},
-    {{_Unimplemented, -1}, (void*)0},
+#if defined(CYGWIN32) && defined(SDL) && defined(SYN68K)
+    {{_IconServicesDispatch, -1}, (void*)0}, /* AA75 */
+#else
+    {{_Unimplemented, -1}, (void*)0}, /* AA75 */
+#endif
     {{_Unimplemented, -1}, (void*)0},
     {{_SystemNotifyDispatch, -1}, (void*)0}, /* AA77 */
     {{_Unimplemented, -1}, (void*)0},

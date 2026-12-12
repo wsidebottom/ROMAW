@@ -374,10 +374,27 @@ PRIVATE gestalt_link_t* find_selector_on_list(OSType selector)
     return gp;
 }
 
+static BOOLEAN quicktime_startup_in_progress;
+
+BOOLEAN ROMlib_set_quicktime_startup(BOOLEAN startup)
+{
+    const BOOLEAN previous = quicktime_startup_in_progress;
+    quicktime_startup_in_progress = startup;
+    return previous;
+}
+
+BOOLEAN ROMlib_quicktime_startup_in_progress(void)
+{
+    return quicktime_startup_in_progress;
+}
+
 PRIVATE gestaltentry_t* find_selector_in_table(OSType selector, gestaltentry_t table[], int table_length)
 {
     INTEGER i;
     gestaltentry_t* retval;
+
+    if (table == gtable && selector == T('q', 't', 'i', 'm') && quicktime_startup_in_progress)
+        return NULL;
 
     if (system_version < 0x700 && table == gtable)
         table_length -= SYSTEM_7_EXTRAS;

@@ -959,6 +959,33 @@ PUBLIC void ROMlib_component_reset(void)
     shutting_down = 0;
 }
 
+/* QuickTime 5 ComponentDispatch 0x37, module 0x42, entry 4.
+   Old ATI YUV decoders lack the flags QuickTime expects for this format. */
+static void component_adjust_old_ati_decoder(void)
+{
+    const component_description wanted = {
+        CLC(TICK("imdc")), CLC(TICK("yuvs")), CLC(TICK("ATI ")), CLC(0x80000000), CLC(0x80000000),
+    };
+    component_entry* entry = components;
+    while (entry && (entry->capture_id || !description_matches(&entry->description, &wanted)))
+        entry = entry->next;
+    if (!entry)
+        return;
+
+    const uint32 id = entry->id;
+    uint32 version = entry->version;
+    if (!version) {
+        /* kComponentVersionSelect, no parameters. */
+        const uint8 parameters[] = {0, 0, 0xff, 0xfc};
+        const int32 reported_version = ROMlib_component_call(id, parameters);
+        if (reported_version > 0)
+            version = reported_version;
+    }
+    entry = component_from_token(id);
+    if (entry && version <= 0x00030001)
+        entry->description.flags = CL(0x800008ff);
+}
+
 PUBLIC int ROMlib_component_service(unsigned selector, const uint32* a, uint32* result)
 {
     component_entry* p;
@@ -1125,6 +1152,9 @@ PUBLIC int ROMlib_component_service(unsigned selector, const uint32* a, uint32* 
         HIDDEN_RAW_SET(*output, resource ? RM(resource) : 0);
         break;
     }
+    case 55:
+        component_adjust_old_ati_decoder();
+        break;
     case 54: /* GetComponentIndString */
     case 58: /* GetComponentPublicIndString */
         *result = component_get_string(a[0], (INTEGER)a[2], (INTEGER)a[3], component_pointer(a[1]), selector == 58);
@@ -1228,6 +1258,7 @@ static const struct {
                       {47, "OpenAComponentResFile", "244"},
                       {53, "GetComponentResource", "24424"},
                       {54, "GetComponentIndString", "24422"},
+                      {55, "AdjustOldATIImageDecoder", "0"},
                       {56, "GetComponentPublicResource", "24424"},
                       {58, "GetComponentPublicIndString", "24422"}};
 

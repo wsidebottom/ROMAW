@@ -469,4 +469,142 @@ static int carbon_QTSPrefsFindProxyByType(ROMlib_carbon_ppc_frame* call)
     return 1;
 }
 
+static bool quicktime_stream_proxy_copy_pascal(uint8_t* target, uint32_t address)
+{
+    if (!address) {
+        *target = 0;
+        return true;
+    }
+    const uint8_t* length = ROMlib_carbon_try_guest_memory(address, 1, 0);
+    if (!length)
+        return false;
+    const unsigned size = *length + 1;
+    const void* source = ROMlib_carbon_try_guest_memory(address, size, 0);
+    if (!source)
+        return false;
+    memcpy(target, source, size);
+    return true;
+}
+
+static int quicktime_stream_proxy_user_info(ROMlib_carbon_ppc_frame* call, bool save)
+{
+    const char* name = save ? "QTSPrefsAddProxyUserInfo" : "QTSPrefsFindProxyUserInfoByType";
+    ROMlib_carbon_reference provider;
+    const int mode = quicktime_stream_buffer_reference(call, name, save ? 0x2abc : 0x2c40, &provider);
+    if (mode != 1)
+        return mode == 2;
+
+    _Alignas(4) uint8_t entry[512] = {0};
+    const uint32_t fields[] = {call->words[3], call->words[4]};
+    if (save) {
+        if (!quicktime_stream_proxy_copy_pascal(entry, fields[0]) ||
+            !quicktime_stream_proxy_copy_pascal(entry + 256, fields[1]))
+            return 0;
+    } else {
+        for (unsigned i = 0; i < NELEM(fields); ++i) {
+            if (fields[i]) {
+                uint8_t* output = ROMlib_carbon_try_guest_memory(fields[i], 1, 1);
+                if (!output)
+                    return 0;
+                *output = 0;
+            }
+        }
+    }
+
+    _Alignas(4) uint32_t prefs[3] = {0, 0, 0};
+    const uint32_t address = US_TO_SYN68K(prefs);
+    const uint32_t open[] = {address, address + 4, 0, 0, 0, address + 8};
+    uint32_t status, atom;
+    if (!cfp_private(&provider, 0x1ebc, open, NELEM(open), &status))
+        return 0;
+    const uint32_t container = CL(prefs[0]), parent = CL(prefs[2]), type = call->words[0];
+    bool ok = true;
+    if (!(int16_t)status) {
+        ok = quicktime_stream_find_atom(container, parent, type, 1, true, &atom);
+        if (ok && save) {
+            if (atom && !entry[0]) {
+                const uint32_t args[] = {container, atom};
+                ok = cfp_native_frame(carbon_quicktime_trap_QTRemoveAtom, args, NELEM(args), NULL);
+            } else if (atom) {
+                const uint32_t args[] = {container, atom, sizeof entry, US_TO_SYN68K(entry)};
+                ok = cfp_native_frame(carbon_quicktime_trap_QTSetAtomData, args, NELEM(args), &status);
+            } else if (entry[0]) {
+                const uint32_t args[] = {container, parent, type, 1, 0, sizeof entry, US_TO_SYN68K(entry), 0};
+                ok = cfp_native_frame(carbon_quicktime_trap_QTInsertChild, args, NELEM(args), &status);
+            }
+        } else if (ok && atom) {
+            uint32_t copy_status;
+            const uint32_t args[] = {container, atom, 1, sizeof entry, US_TO_SYN68K(entry), 0};
+            ok = cfp_native_frame(carbon_quicktime_trap_QTCopyAtomDataToPtr, args, NELEM(args), &copy_status);
+            if (ok && !(int16_t)copy_status) {
+                for (unsigned i = 0; i < NELEM(fields); ++i) {
+                    const uint8_t* source = entry + i * 256;
+                    const unsigned size = source[0] + 1;
+                    if (fields[i]) {
+                        void* output = ROMlib_carbon_try_guest_memory(fields[i], size, 1);
+                        if (!output) {
+                            ok = false;
+                            break;
+                        }
+                        memcpy(output, source, size);
+                    }
+                }
+            }
+        }
+    }
+    if (!quicktime_stream_release_preferences(&provider, container, save) || !ok)
+        return 0;
+    call->words[0] = status;
+    return 1;
+}
+
+static int carbon_QTSPrefsAddProxyUserInfo(ROMlib_carbon_ppc_frame* call)
+{
+    return quicktime_stream_proxy_user_info(call, true);
+}
+
+static int carbon_QTSPrefsFindProxyUserInfoByType(ROMlib_carbon_ppc_frame* call)
+{
+    return quicktime_stream_proxy_user_info(call, false);
+}
+
+static int carbon_QTSSURLNeedsNoProxy(ROMlib_carbon_ppc_frame* call)
+{
+    ROMlib_carbon_reference provider;
+    const int mode = quicktime_stream_buffer_reference(call, "QTSSURLNeedsNoProxy", 0x1250, &provider);
+    if (mode != 1)
+        return mode == 2;
+
+    ROMlib_carbon_ppc_frame allocation = *call;
+    allocation.words[0] = 4;
+    allocation.words[1] = allocation.words[2] = 0;
+    if (!carbon_QTSNewHandle(&allocation))
+        return 0;
+    Handle list = allocation.words[0] ? ROMlib_carbon_try_guest_memory(allocation.words[0], 4, 0) : NULL;
+    uint32_t match = 0;
+    bool ok = true;
+    if (list) {
+        ROMlib_carbon_ppc_frame lookup = *call;
+        lookup.words[0] = allocation.words[0];
+        ok = carbon_QTSPrefsGetNoProxyURLs(&lookup);
+        if (ok && !(int16_t)lookup.words[0]) {
+            HLock(list);
+            const int32_t size = GetHandleSize(list);
+            if (size > 8) {
+                const char* url_list = (const char*)STARH(list) + 8;
+                const void* terminator = memchr(url_list, 0, size - 8);
+                const size_t length = terminator ? (const char*)terminator - url_list : (size_t)size - 8;
+                if (length) {
+                    const uint32_t arguments[] = {call->words[0], call->words[1], US_TO_SYN68K(url_list), length};
+                    ok = cfp_private(&provider, 0x1338, arguments, NELEM(arguments), &match);
+                }
+            }
+            HUnlock(list);
+        }
+        DisposHandle(list);
+    }
+    call->words[0] = match & 0xff;
+    return ok;
+}
+
 #endif

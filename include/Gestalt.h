@@ -160,6 +160,8 @@ enum {
 };
 
 extern trap OSErrRET Gestalt(OSType selector, LONGINT* responsep);
+extern BOOLEAN ROMlib_set_quicktime_startup(BOOLEAN startup);
+extern BOOLEAN ROMlib_quicktime_startup_in_progress(void);
 extern trap OSErrRET NewGestalt(OSType selector, ProcPtr selFunc);
 extern trap OSErrRET ReplaceGestalt(OSType selector, ProcPtr selFunc, ProcPtr* oldSelFuncp);
 

@@ -215,30 +215,55 @@ enum {
     qts_lookup_toc_size = 0x3bc8,
 };
 
-static bool quicktime_stream_find_presentation(const ROMlib_carbon_reference* reference, uint32_t id,
-                                               bool require_component, uint32_t* record, uint32_t* status)
+static bool quicktime_stream_unlink_record(const ROMlib_carbon_reference* provider, uint32_t worker, uint32_t address)
 {
     const uint32_t create = 0;
     uint32_t registry;
-    if (!cfp_private(reference, qts_presentation_registry, &create, 1, &registry))
+    if (!cfp_private(provider, worker, &create, 1, &registry))
         return false;
-    const uint8_t* head = registry ? ROMlib_carbon_try_guest_memory(registry, 4, 0) : NULL;
-    if (registry && !head)
-        return false;
+    if (!registry)
+        return true;
 
-    uint32_t current = head ? quicktime_stream_read_word(head) : 0;
+    void* link = ROMlib_carbon_try_guest_memory(registry, 4, 1);
+    if (!link)
+        return false;
+    uint32_t current = quicktime_stream_read_word(link), checkpoint = current;
+    size_t interval = 1, steps = 0;
+    while (current) {
+        void* node = ROMlib_carbon_try_guest_memory(current, 4, 1);
+        if (!node)
+            return false;
+        const uint32_t next = quicktime_stream_read_word(node);
+        if (current == address) {
+            quicktime_stream_write_word(link, next);
+            return true;
+        }
+        link = node;
+        current = next;
+        if (current && current == checkpoint)
+            return false;
+        if (++steps == interval) {
+            checkpoint = current;
+            interval *= 2;
+            steps = 0;
+        }
+    }
+    return true;
+}
+
+static bool quicktime_stream_walk_records(uint32_t current, uint32_t id,
+                                          unsigned key_offset, uint32_t* record)
+{
     uint32_t checkpoint = current;
     size_t interval = 1;
     size_t steps = 0;
-    *status = (uint32_t)(int32_t)paramErr;
+    *record = 0;
     while (current) {
-        const uint8_t* item = ROMlib_carbon_try_guest_memory(current, 12, 0);
+        const uint8_t* item = ROMlib_carbon_try_guest_memory(current, key_offset + 4, 0);
         if (!item)
             return false;
-        if (quicktime_stream_read_word(item + 4) == id) {
+        if (quicktime_stream_read_word(item + key_offset) == id) {
             *record = current;
-            *status = require_component && !quicktime_stream_read_word(item + 8) ?
-                          (uint32_t)(int32_t)qts_no_presentation_component : 0;
             return true;
         }
         current = quicktime_stream_read_word(item);
@@ -249,6 +274,37 @@ static bool quicktime_stream_find_presentation(const ROMlib_carbon_reference* re
             interval *= 2;
             steps = 0;
         }
+    }
+    return true;
+}
+
+static bool quicktime_stream_find_record(const ROMlib_carbon_reference* reference, uint32_t worker,
+                                         uint32_t id, unsigned key_offset, uint32_t* record)
+{
+    const uint32_t create = 0;
+    uint32_t registry;
+    if (!cfp_private(reference, worker, &create, 1, &registry))
+        return false;
+    const uint8_t* head = registry ? ROMlib_carbon_try_guest_memory(registry, 4, 0) : NULL;
+    if (registry && !head)
+        return false;
+
+    return quicktime_stream_walk_records(head ? quicktime_stream_read_word(head) : 0, id,
+                                         key_offset, record);
+}
+
+static bool quicktime_stream_find_presentation(const ROMlib_carbon_reference* reference, uint32_t id,
+                                               bool require_component, uint32_t* record, uint32_t* status)
+{
+    if (!quicktime_stream_find_record(reference, qts_presentation_registry, id, 4, record))
+        return false;
+    *status = (uint32_t)(int32_t)paramErr;
+    if (*record) {
+        const uint8_t* item = ROMlib_carbon_try_guest_memory(*record, 12, 0);
+        if (!item)
+            return false;
+        *status = require_component && !quicktime_stream_read_word(item + 8) ?
+                      (uint32_t)(int32_t)qts_no_presentation_component : 0;
     }
     return true;
 }
@@ -321,6 +377,8 @@ QTS_FIELD_READER(QTSPresGetNumStreams, 0xb11c, qts_lookup_presentation, 0x24, tr
 QTS_FIELD_READER(QTSPresGetTimeBase, 0x92a4, qts_lookup_ready_presentation, 0x44, false)
 QTS_FIELD_READER(QTSPresGetTimeScale, 0x92e8, qts_lookup_ready_presentation, 0x48, false)
 QTS_FIELD_READER(QTSPresGetFlags, 0x9260, qts_lookup_ready_presentation, 0x40, false)
+QTS_FIELD_READER(QTSPresGetStatusHandler, 0x9990, qts_lookup_presentation, 0xc2, false)
+QTS_FIELD_READER(QTSPresGetConductor, 0xc268, qts_lookup_presentation, 8, true)
 QTS_FIELD_READER(QTSPresGetPreferredRate, 0xb27c, qts_lookup_ready_presentation, 0x9e, false)
 
 #undef QTS_FIELD_READER
@@ -879,14 +937,17 @@ static int carbon_QTSPresSettingsDialog(ROMlib_carbon_ppc_frame* call)
 }
 
 
-static bool quicktime_stream_copy_region(uint32_t source, uint8_t* slot)
+static bool quicktime_stream_copy_region(uint32_t source, uint8_t* slot, OSErr* status)
 {
+    OSErr result = noErr;
     uint32_t destination = quicktime_stream_read_word(slot);
     const RgnHandle input = source ? ROMlib_carbon_try_guest_memory(source, 4, 0) : NULL;
     RgnHandle output = destination ? ROMlib_carbon_try_guest_memory(destination, 4, 0) : NULL;
     if ((source && !input) || (destination && !output))
         return false;
 
+    if (status)
+        *status = noErr;
     if (!input) {
         if (output) {
             DisposeRgn(output);
@@ -896,16 +957,22 @@ static bool quicktime_stream_copy_region(uint32_t source, uint8_t* slot)
     }
     if (!output) {
         output = NewRgn();
-        if (!output)
+        if (!output) {
+            if (status)
+                *status = memFullErr;
             return true;
+        }
         destination = US_TO_SYN68K(output);
         quicktime_stream_write_word(slot, destination);
     }
     CopyRgn(input, output);
-    if (MemError()) {
+    result = MemError();
+    if (result) {
         DisposeRgn(output);
         quicktime_stream_write_word(slot, 0);
     }
+    if (status)
+        *status = result;
     return true;
 }
 
@@ -931,13 +998,13 @@ static int quicktime_stream_clip(ROMlib_carbon_ppc_frame* call, const char* name
         const uint32_t component = quicktime_stream_read_word(state + 8);
         if ((state[0xc6] && quicktime_stream_read_word(state + 0xc2)) || !ROMlib_component_can_dispatch(component))
             return quicktime_stream_fallback(name, call);
-        if (!quicktime_stream_copy_region(call->words[2], state + 0x80))
+        if (!quicktime_stream_copy_region(call->words[2], state + 0x80, NULL))
             return quicktime_stream_fallback(name, call);
         return quicktime_stream_send_component(call, component, selector, 044, false);
     }
 
     uint8_t* output = call->words[2] ? ROMlib_carbon_try_guest_memory(call->words[2], 4, 1) : NULL;
-    if (!output || !quicktime_stream_copy_region(quicktime_stream_read_word(state + 0x80), output))
+    if (!output || !quicktime_stream_copy_region(quicktime_stream_read_word(state + 0x80), output, NULL))
         return quicktime_stream_fallback(name, call);
     call->words[0] = noErr;
     return 1;

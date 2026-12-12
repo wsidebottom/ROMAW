@@ -151,7 +151,7 @@ extern void _PurgeMem_flags(Size needed, boolean_t sys_p);
 extern Size _MaxBlock_flags(boolean_t sys_p);
 
 #define PurgeSpace(totalp, congtigp) (_PurgeSpace_flags(totalp, contigp, FALSE))
-#define PurgeSpaceSys(totalp, congtigp) (_PurgeSpace_flags(totalp, contigp, TRUE))
+#define PurgeSpaceSys(totalp, contigp) (_PurgeSpace_flags(totalp, contigp, TRUE))
 extern void _PurgeSpace_flags(Size* totalp, Size* contigp, boolean_t sys_p);
 
 /* ### cliff bogofunc; should go away */

@@ -46,6 +46,55 @@
    resource that will have in it: type, four bytes of 0, pascal string,
    potential padding to even things up, type, four bytes of 0, ... */
 
+typedef struct folder_descriptor {
+    struct folder_descriptor* next;
+    OSType type;
+    uint32 flags;
+    OSType folder_class;
+    OSType location;
+    OSType badge_signature;
+    OSType badge_type;
+    char name[256];
+} folder_descriptor;
+
+static folder_descriptor* folder_descriptors;
+
+static folder_descriptor* find_folder_descriptor(OSType type)
+{
+    folder_descriptor* descriptor = folder_descriptors;
+    while (descriptor && descriptor->type != type)
+        descriptor = descriptor->next;
+    return descriptor;
+}
+
+OSErr ROMlib_add_folder_descriptor(OSType type, uint32 flags, OSType folder_class, OSType location,
+                                   OSType badge_signature, OSType badge_type, const unsigned char* name,
+                                   Boolean replace)
+{
+    if (!type || !name || !name[0] || memchr(name + 1, 0, name[0]))
+        return paramErr;
+
+    folder_descriptor* descriptor = find_folder_descriptor(type);
+    if (descriptor && !replace)
+        return -4271; /* duplicateFolderDescErr */
+    if (!descriptor) {
+        descriptor = malloc(sizeof *descriptor);
+        if (!descriptor)
+            return memFullErr;
+        descriptor->next = folder_descriptors;
+        folder_descriptors = descriptor;
+    }
+    descriptor->type = type;
+    descriptor->flags = flags;
+    descriptor->folder_class = folder_class;
+    descriptor->location = location;
+    descriptor->badge_signature = badge_signature;
+    descriptor->badge_type = badge_type;
+    memcpy(descriptor->name, name + 1, name[0]);
+    descriptor->name[name[0]] = 0;
+    return noErr;
+}
+
 PRIVATE const char* find_sub_dir(OSType folderType, const char** parent)
 {
     typedef struct {
@@ -387,12 +436,52 @@ PRIVATE OSErr find_volume_trash(INTEGER requested, Boolean create, INTEGER* volu
     return err;
 }
 
+static OSErr find_registered_folder(INTEGER requested, folder_descriptor* descriptor, Boolean create,
+                                    INTEGER* volume, LONGINT* directory)
+{
+    const folder_descriptor* chain[64];
+    size_t depth = 0;
+    OSType location;
+    do {
+        if (depth == NELEM(chain) || descriptor->folder_class != TICK("relf"))
+            return fnfErr;
+        chain[depth++] = descriptor;
+        location = descriptor->location;
+        descriptor = find_folder_descriptor(location);
+    } while (descriptor);
+
+    INTEGER parent_volume;
+    LONGINT parent_id;
+    OSErr error = C_FindFolder(requested, location, create, &parent_volume, &parent_id);
+    if (error != noErr)
+        return error;
+    parent_volume = CW(parent_volume);
+    parent_id = CL(parent_id);
+    while (error == noErr && depth) {
+        const char* name = chain[--depth]->name;
+        LONGINT child;
+        error = test_directory(parent_volume, parent_id, name, &child);
+        if (error == fnfErr && create)
+            error = create_directory(parent_volume, parent_id, name, &child);
+        if (error == noErr)
+            parent_id = child;
+    }
+    if (error == noErr) {
+        *volume = CW(parent_volume);
+        *directory = CL(parent_id);
+    }
+    return error;
+}
+
 P5(PUBLIC pascal trap, OSErr, FindFolder, int16, vRefNum, OSType, folderType, Boolean, createFolder, int16*,
    foundVRefNum, int32*, foundDirID)
 {
     OSErr retval;
     const char* parent = NULL;
 
+    folder_descriptor* descriptor = find_folder_descriptor(folderType);
+    if (descriptor)
+        return find_registered_folder(vRefNum, descriptor, createFolder, foundVRefNum, foundDirID);
     const char* sub_dir = find_sub_dir(folderType, &parent);
     if (sub_dir) {
         INTEGER sys_vref;

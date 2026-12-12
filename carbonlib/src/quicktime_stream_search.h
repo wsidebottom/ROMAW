@@ -148,6 +148,11 @@ static int quicktime_stream_search(ROMlib_carbon_ppc_frame* call, const char* na
     return 1;
 }
 
+static int carbon_privFindMediaPacketizer(ROMlib_carbon_ppc_frame* call)
+{
+    return quicktime_stream_search(call, "privFindMediaPacketizer", 0x155c0, true, call->words, call->words[7]);
+}
+
 static int carbon_QTSFindMediaPacketizer(ROMlib_carbon_ppc_frame* call)
 {
     const uint32_t filter[] = {call->words[0], call->words[1], 0, 0, 0, 0, call->words[2]};

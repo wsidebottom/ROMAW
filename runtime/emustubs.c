@@ -41,6 +41,7 @@
 #include "SANE.h"
 #include "BinaryDecimal.h"
 #include "FileMgr.h"
+#include "rsys/hfs.h"
 #include "StdFilePkg.h"
 #include "DiskInit.h"
 #include "PrintMgr.h"
@@ -966,10 +967,17 @@ PRIVATE ptocblock_t alias_file_ptoc[] = {
     {ROMlib_is_alias_file, 2 | (5 << 3) | (5 << 6) | (5 << 9)},
 };
 
+/* AddFolderDescriptor has six long arguments, a Pascal string and a Boolean. */
+PRIVATE ptocblock_t alias_add_folder_descriptor_ptoc[] = {
+    {ROMlib_add_folder_descriptor, 2 | (1 << 3) | (5 << 6) | (4 << 9) | (4 << 12) | (4 << 15) |
+                                       (4 << 18) | (4 << 21) | (4 << 24)},
+};
+
 PRIVATE selectorblock_t alias_dispatch_block[] = {
     {0, 0xC, 1, alias_dispatch_ptoc},
     {14, 14, 1, alias_folder_name_ptoc},
     {15, 15, 1, alias_follow_finder_ptoc},
+    {0x20, 0x20, 1, alias_add_folder_descriptor_ptoc},
     {0x29, 0x2a, 1, alias_file_ptoc},
     {0, 0, 0, 0},
 };
@@ -1949,6 +1957,24 @@ PRIVATE selectorblock_t highlevel_fs_dispatch_block[] = {
     {0x0001, 0x000F, 1, highlevel_fs_dispatch_ptoc},
 };
 
+STUB(FileSystemManagerDispatch)
+{
+    if ((EM_D0 & 0xffff) != 5)
+        return _Unimplemented(ignoreme, ignoreme2);
+
+    const syn68k_addr_t ret = POPADDR();
+    const uint32 output = POPUL();
+    const uint16 reference = POPUW();
+    OSErr status = paramErr;
+    if (output && (uint64)output + 4 <= ROMlib_guest_memory_size) {
+        const filecontrolblock* record = ROMlib_refnumtofcbp(reference);
+        WRITEUL(output, record ? US_TO_SYN68K(record) : 0);
+        status = record ? noErr : rfNumErr;
+    }
+    WRITEUW(EM_A7, status);
+    return ret;
+}
+
 STUB(HighLevelFSDispatch)
 {
     return do_selector_block(highlevel_fs_dispatch_block, EM_D0 & 0xF, HighLevelFSDispatch);
@@ -2779,6 +2805,9 @@ PRIVATE long unimplementedtool(long d0)
     case 0xB5: /* ScriptUtil */
         retval = ROMlib_pretend_script ? 0 : 1;
         break;
+    case 0x2A3: /* ImageCompression can be patched before its dispatcher is ready. */
+        retval = ROMlib_quicktime_startup_in_progress() && READUL(0x188c) == UINT32_MAX;
+        break;
     case 0x3ED: /* DragManagerDispatch has native PPC services, but no 68K dispatcher. */
         retval = tooltraptable[d0] == toolstuff[d0].orig;
         break;
@@ -2884,6 +2913,82 @@ STUB(GetTrapAddress)
     RTS();
 }
 
+/* The Apple patch counts free and unlocked purgeable blocks against its
+   system reserve. ROMAW has no separate Classic VM heap to include. */
+static boolean_t quicktime_system_heap_has_reserve(uint32 reserve)
+{
+    const INTEGER previous_error = MemErr;
+    Size available, contiguous;
+    PurgeSpaceSys(&available, &contiguous);
+    MemErr = previous_error;
+    return available >= 0 && (uint32)available >= reserve;
+}
+
+/* QuickTime ptch -19065 dispatches with a word index, scaled by two.
+   The other selectors and any foreign dispatcher stay on the guest path. */
+boolean_t ROMlib_quicktime_heap_selector(uint32 address)
+{
+    const uint16 selector = EM_D0;
+    static const uint8 dispatch[] = {
+        0x45, 0xfb, 0x02, 0x06, 0xd4, 0xd2, 0x4e, 0xd2, 0x00, 0x38, 0x00, 0x48, 0x00, 0x58, 0x00, 0x68,
+        0x00, 0x78, 0x00, 0x86, 0x02, 0x74, 0x02, 0x72, 0x02, 0x9c, 0x02, 0x9a, 0x02, 0xb0, 0x03, 0xbc,
+        0x02, 0xc6, 0x00, 0x88, 0x00, 0xbc, 0x00, 0x9a,
+    };
+    if ((selector > 3 && (selector < 0x0d || selector > 0x0f)) || (address & 1) ||
+        address < 0x1e00 || (uint64)address + sizeof dispatch > ROMlib_guest_memory_size ||
+        memcmp(SYN68K_TO_US_RAW(address), dispatch, sizeof dispatch))
+        return FALSE;
+
+    if (selector >= 0x0d) {
+        const AE_info_t* info = AE_info ? MR(AE_info) : NULL;
+        if (system_version >= 0x700 && !info)
+            return FALSE;
+        const uint32 reserve = system_version < 0x700 ? 0xb000 : CL(info->min_system_heap_free);
+        if (selector == 0x0e) {
+            EM_D0 = quicktime_system_heap_has_reserve(reserve);
+            ADJUST_CC_BASED_ON_D0();
+            return TRUE;
+        }
+
+        const Size size = (Size)EM_A0;
+        void* allocation = selector == 0x0d ? (void*)NewHandleSys(size) : (void*)NewPtrSys(size);
+        EM_D0 = (uint32)(int32)CW(MemErr);
+        if (allocation && EM_D0 == 0) {
+            if (quicktime_system_heap_has_reserve(reserve))
+                EM_D0 = 1;
+            else {
+                if (selector == 0x0d)
+                    DisposHandle((Handle)allocation);
+                else
+                    DisposPtr((Ptr)allocation);
+                allocation = NULL;
+                MemErr = CWC(memFullErr);
+                EM_D0 = (uint16)memFullErr;
+            }
+        }
+        EM_A0 = allocation ? US_TO_SYN68K(allocation) : 0;
+        ADJUST_CC_BASED_ON_D0();
+        return TRUE;
+    }
+
+    const uint32 handle_address = EM_A0;
+    if (handle_address && ((handle_address & 1) || (uint64)handle_address + 4 > ROMlib_guest_memory_size))
+        return FALSE;
+    const uint32 data = handle_address ? READUL(handle_address) : 0;
+    EM_D0 = data;
+    ADJUST_CC_BASED_ON_D0();
+    if (data) {
+        Handle handle = (Handle)SYN68K_TO_US_RAW(handle_address);
+        const INTEGER previous_error = MemErr;
+        const uint8 state = HGetState(handle);
+        const uint8 bit = selector < 2 ? 0x80 : 0x40;
+        cpu_state.ccnz = (state & bit) != 0;
+        HSetState(handle, selector & 1 ? state & ~bit : state | bit);
+        MemErr = previous_error;
+    }
+    return TRUE;
+}
+
 STUB(SetTrapAddress)
 {
     void** tablep;
@@ -2893,6 +2998,10 @@ STUB(SetTrapAddress)
     else
         tablep = (void**)ostraptable;
     tablep[EM_D0] = (void*)EM_A0;
+    /* The stock Image Compression installer calls the newly patched
+       _ImageCompression vector through its 68K low-memory table slot. */
+    if (tablep == (void**)tooltraptable && EM_D0 == 0x2A3 && ROMlib_quicktime_startup_in_progress())
+        WRITEUL(0x188c, EM_A0);
 
     if (EM_D0 != 0xED) /* Temporary MacWrite hack */
         ROMlib_destroy_blocks(0, ~0, TRUE);
@@ -3959,6 +4068,22 @@ STUB(QuickTime)
 }
 
 #if defined(CYGWIN32) && defined(SDL) && defined(SYN68K)
+STUB(IconServicesDispatch)
+{
+    extern OSErr ROMlib_ppc_register_icon_resource(uint32 creator, uint32 type, uint32 file, int16 id, uint32 output);
+    if ((EM_D0 & 0xffff) != 0x23)
+        return _Unimplemented(ignoreme, ignoreme2);
+
+    const syn68k_addr_t ret = POPADDR();
+    const uint32 output = POPUL();
+    const int16 id = (int16)POPUW();
+    const uint32 file = POPUL();
+    const uint32 type = POPUL();
+    const uint32 creator = POPUL();
+    WRITEUW(EM_A7, ROMlib_ppc_register_icon_resource(creator, type, file, id, output));
+    return ret;
+}
+
 STUB(CodeFragment)
 {
     extern uint32 ROMlib_ppc_code_fragment(void);
@@ -4101,8 +4226,11 @@ STUB(ComponentDispatch)
     const char* signature = ROMlib_component_signature(selector);
     syn68k_addr_t ret;
     uint32 args[6] = {0}, result;
-    if (selector && !signature)
+    if (selector && !signature) {
+        warning_trace_info("unsupported ComponentDispatch selector 0x%04x, D0=0x%08x, guest PC=0x%08x",
+                           selector, (unsigned)EM_D0, (unsigned)ignoreme);
         return _Unimplemented(ignoreme, ignoreme2);
+    }
     ret = POPADDR();
     if (!selector) {
         unsigned char* parameters = SYN68K_TO_US(EM_A7);
