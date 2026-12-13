@@ -341,6 +341,15 @@ void ROMlib_tedoitall(TEHandle teh, Ptr ptr, /* INTERNAL */
         start = stop;
     }
 
+    /* The edit record stores text length and offsets in signed words. */
+    if (insert) {
+        len = MIN(len, INT16_MAX - hlen);
+        if (len <= 0) {
+            TERESTORE();
+            return;
+        }
+    }
+
     TE_CHAR_TO_POINT(teh, hlen, &oldend);
 
     if (TE_CARET_STATE(teh) != 255)
@@ -368,6 +377,7 @@ void ROMlib_tedoitall(TEHandle teh, Ptr ptr, /* INTERNAL */
             }
         }
         sellen = stop - start;
+        len = MIN(len, INT16_MAX - hlen + sellen);
         nchar = len - sellen;
         if (TE_STYLIZED_P(teh))
             ROMlib_teremovestyleinfo(te_style, start, stop);

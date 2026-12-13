@@ -662,6 +662,38 @@ P1(PUBLIC pascal trap, void, LoadSeg, INTEGER volatile, segno)
             code[0x2cd3] = 0x28;
         }
     }
+    /* Wikipedia's DNR loader uses Get1IndResource even after its search
+       for a MacTCP control panel fails. Look through the resource chain
+       for this acquisition so the embedded System resolver is available. */
+    if (ROMlib_creator == TICK("WPDA") && segno == 2) {
+        static const unsigned char resolver_lookup[] = {
+            0x42, 0xa7, 0x2f, 0x3c, 'd', 'n', 'r', 'p', 0x3f, 0x3c, 0x00, 0x01, 0xa8, 0x0e, 0x2b, 0x5f,
+            0xe3, 0x3c,
+        };
+        const Size offset = 0x187e;
+        unsigned char* code = (unsigned char*)STARH(newcode);
+        if (GetHandleSize(newcode) >= offset + (Size)sizeof resolver_lookup &&
+            memcmp(code + offset, resolver_lookup, sizeof resolver_lookup) == 0) {
+            code[offset + 12] = 0xa9;
+            code[offset + 13] = 0x9d; /* GetIndResource */
+            static const unsigned char idle_loop[] = {
+                0x4a, 0xae, 0x00, 0x10, 0x67, 0x06, 0x20, 0x6e, 0x00, 0x10, 0x4e, 0x90,
+                0x4a, 0x6e, 0xfe, 0xea, 0x67, 0xee,
+            };
+            static const unsigned char service_mac_tcp[] = {
+                0x20, 0x2e, 0x00, 0x10, /* MOVE.L 16(A6),D0 */
+                0x67, 0x04,             /* BEQ.S to SystemTask */
+                0x20, 0x40, 0x4e, 0x90, /* MOVEA.L D0,A0; JSR (A0) */
+                0xa9, 0xb4,             /* SystemTask */
+            };
+            const Size idle_offset = 0x1a14;
+            /* This caller passes no idle procedure. Service callbacks even
+               on that path, keeping the optional idle call intact. */
+            if (GetHandleSize(newcode) >= idle_offset + (Size)sizeof idle_loop &&
+                memcmp(code + idle_offset, idle_loop, sizeof idle_loop) == 0)
+                memcpy(code + idle_offset, service_mac_tcp, sizeof service_mac_tcp);
+        }
+    }
     taboff = CW(((INTEGER*)STARH(newcode))[0]);
     fprintf(stderr, "trace: LoadSeg taboff=%d nentries_raw=%d\n", taboff, CW(((INTEGER*)STARH(newcode))[1]));
     fflush(stderr);

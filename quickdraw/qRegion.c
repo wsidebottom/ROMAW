@@ -197,14 +197,19 @@ P2(PUBLIC pascal trap, void, CopyRgn, RgnHandle, s, RgnHandle, d)
 
 P1(PUBLIC pascal trap, void, CloseRgn, RgnHandle, rh)
 {
-    RgnHandle rgn_save = (RgnHandle)PORT_REGION_SAVE(thePort);
+    GrafPtr port = thePort;
+    if (!port)
+        return;
+    RgnHandle rgn_save = (RgnHandle)PORT_REGION_SAVE(port);
+    if (!rgn_save)
+        return;
 
     if (RGN_SIZE_X(rgn_save) == CWC(RGN_SMALL_SIZE + sizeof(INTEGER)) || rgn_is_rect_p(rgn_save))
         RGN_SET_SMALL(rgn_save);
 
-    ROMlib_installhandle(PORT_REGION_SAVE(thePort), (Handle)rh);
+    PP_ASSIGN(PORT_REGION_SAVE_X(port), (Handle)NULL);
+    ROMlib_installhandle((Handle)rgn_save, (Handle)rh);
     SetHandleSize((Handle)rh, RGN_SIZE(rh));
-    FIELD_ASSIGN_RAW(PORT_REGION_SAVE_X(thePort), RM(NULL));
     ShowPen();
 }
 
