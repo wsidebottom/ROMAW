@@ -5,7 +5,8 @@
 
   Classes:   None.
 
-  Functions: No externally linked function definitions.
+  Functions: C_TempFreeMem, C_TempMaxMem, C_TempTopMem, C_TempNewHandle, C_TempHLock, C_TempHUnlock,
+             C_TempDisposeHandle.
 
   Origin:    Existing repository source in executor/src/memory; original attribution and provenance comments are
              preserved below.
@@ -47,8 +48,8 @@ P1(PUBLIC pascal trap, Size, TempMaxMem, Size*, grow)
 
 P0(PUBLIC pascal trap, Ptr, TempTopMem)
 {
-    warning_unimplemented(NULL_STRING);
-    return NULL;
+    /* ROMAW runs each application in a separate guest memory space. */
+    return MR(MemTop);
 }
 
 P2(PUBLIC pascal trap, Handle, TempNewHandle, Size, logical_size, OSErr*, result_code)

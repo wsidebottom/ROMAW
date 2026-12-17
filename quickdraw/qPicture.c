@@ -406,12 +406,15 @@ P0(PUBLIC pascal trap, void, ClosePicture)
         PicHandle ph;
 
         PICOP(OP_EndPic);
+        OSErr picture_error = Hx(pch, picsize) < 0 ? memFullErr : noErr;
         ph = HxP(pch, pichandle);
         SetHandleSize((Handle)ph, Hx(pch, pichowfar));
         DisposeRgn(HxP(pch, picclip));
         DisposHandle((Handle)pch);
         FIELD_ASSIGN_RAW(PORT_PIC_SAVE_X(thePort), RM(NULL));
         ShowPen();
+        if (picture_error)
+            MemErr = CW(picture_error);
     }
 }
 

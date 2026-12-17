@@ -580,7 +580,7 @@ PRIVATE PicHandle pict_from_gworld(GWorldPtr gp, int* lenp)
             OSErr picture_error = MemError();
             HUnlock((Handle)pm);
             ClosePicture();
-            if (picture_error != noErr) {
+            if (picture_error != noErr || MemError() != noErr) {
                 KillPicture(retval);
                 retval = NULL;
             }

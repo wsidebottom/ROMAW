@@ -939,6 +939,7 @@ A2(PUBLIC, int, main, int, argc, char**, argv)
     virtual_int_state_t int_state;
     THz saveSysZone, saveApplZone;
     Ptr saveApplLimit;
+    Ptr saveMemTop;
     char* arg;
 
     int grayscale_p = FALSE;
@@ -1408,6 +1409,7 @@ A2(PUBLIC, int, main, int, argc, char**, argv)
     saveSysZone = SysZone;
     saveApplZone = ApplZone;
     saveApplLimit = ApplLimit;
+    saveMemTop = MemTop;
     memset(&nilhandle_H, ~0, (char*)&lastlowglobal - (char*)&nilhandle_H);
 
     Ticks_UL.u = 0;
@@ -1423,6 +1425,7 @@ A2(PUBLIC, int, main, int, argc, char**, argv)
     HIDDEN_RAW_SET(SysZone_H, saveSysZone);
     HIDDEN_RAW_SET(ApplZone_H, saveApplZone);
     HIDDEN_RAW_SET(ApplLimit_H, saveApplLimit);
+    HIDDEN_RAW_SET(MemTop_H, saveMemTop);
     BootDrive = 0;
     HIDDEN_RAW_SET(DefVCBPtr_H, 0);
     CurMap = 0;

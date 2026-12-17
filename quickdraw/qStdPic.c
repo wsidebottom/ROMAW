@@ -79,20 +79,24 @@ P2(PUBLIC pascal trap, void, StdPutPic, Ptr, sp, INTEGER, bc)
     pch = (piccachehand)PORT_PIC_SAVE(thePort);
 
     if (pch) {
+        if (Hx(pch, picsize) < 0) {
+            MemErr = CWC(memFullErr);
+            return;
+        }
         oldhowfar = Hx(pch, pichowfar);
         ph = HxP(pch, pichandle);
-        newhowfar = Hx(pch, pichowfar) + bc;
-        HxX(pch, pichowfar) = CL(newhowfar);
-        if (newhowfar > 32766)
-            HxX(ph, picSize) = CWC(32766);
-        else
-            HxX(ph, picSize) = CW(newhowfar);
-
-        if (Hx(pch, pichowfar) > Hx(pch, picsize)) {
-            newsize = (Hx(pch, pichowfar) + 0xFF) & ~(LONGINT)0xFF;
+        newhowfar = oldhowfar + bc;
+        if (newhowfar > Hx(pch, picsize)) {
+            newsize = (newhowfar + 0xFF) & ~(LONGINT)0xFF;
             SetHandleSize((Handle)ph, newsize);
+            if (MemErr != CWC(noErr)) {
+                HxX(pch, picsize) = CLC(-1);
+                return;
+            }
             HxX(pch, picsize) = CL(newsize);
         }
+        HxX(pch, pichowfar) = CL(newhowfar);
+        HxX(ph, picSize) = CW((INTEGER)MIN(newhowfar, 32766));
         memmove((char*)STARH(ph) + oldhowfar, sp, bc);
     }
 }
