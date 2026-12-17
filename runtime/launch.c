@@ -723,7 +723,9 @@ PRIVATE void launchchain(StringPtr fName, INTEGER vRefNum, BOOLEAN resetmemory, 
     ROMlib_clear_gestalt_list();
     ROMlib_config_syszone_size = ROMlib_config_applzone_size = -1;
     ROMlib_sys_environs_processor = 0;
-    ROMlib_prefer_m68k = 0;
+    /* HyperCard's PowerPC fragment requires InterfaceLib low-memory
+       accessors. Its 68K code uses the Macintosh low-memory globals directly. */
+    ROMlib_prefer_m68k = err == noErr && CL(finfo.fdType) == TICK("APPL") && CL(finfo.fdCreator) == TICK("WILD");
     /* Reset once so application settings can override the profile defaults. */
     reset_string(&ROMlib_WindowName);
     reset_string(&ROMlib_Comments);
