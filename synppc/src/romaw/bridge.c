@@ -2080,6 +2080,56 @@ PRIVATE INTEGER ppc_lm_get_mbar_height(void)
     return CW(MBarHeight);
 }
 
+PRIVATE void ppc_lm_set_mbar_height(INTEGER height)
+{
+    MBarHeight = CW(height);
+}
+
+PRIVATE RgnHandle ppc_lm_get_gray_rgn(void)
+{
+    return MR(GrayRgn);
+}
+
+PRIVATE WindowPtr ppc_lm_get_cur_activate(void)
+{
+    return MR(CurActivate);
+}
+
+PRIVATE WindowPtr ppc_lm_get_cur_deactive(void)
+{
+    return MR(CurDeactive);
+}
+
+PRIVATE void ppc_lm_set_cur_deactive(WindowPtr window)
+{
+    HIDDEN_RAW_SET(CurDeactive_H, RM(window));
+}
+
+PRIVATE Handle ppc_lm_get_menu_list(void)
+{
+    return MR(MenuList);
+}
+
+PRIVATE Byte ppc_lm_get_fscale_disable(void)
+{
+    return FScaleDisable;
+}
+
+PRIVATE Byte ppc_lm_get_mmu32_bit(void)
+{
+    return MMU32Bit;
+}
+
+PRIVATE INTEGER ppc_lm_get_sf_save_disk(void)
+{
+    return CW(SFSaveDisk);
+}
+
+PRIVATE void ppc_lm_set_sf_save_disk(INTEGER disk)
+{
+    SFSaveDisk = CW(disk);
+}
+
 PRIVATE uint32 ppc_lm_get_te_scrap_length(void)
 {
     return (uint16)CW(TEScrpLength);
@@ -3998,6 +4048,17 @@ PRIVATE const ppc_native_import native_imports[] = {
     {"LMGetTime", ppc_lm_get_time, M0(4)},
     {"LMGetTimeDBRA", ppc_lm_get_time_dbra, M0(2)},
     {"LMGetMBarHeight", ppc_lm_get_mbar_height, M0(2)},
+    {"PortChanged", C_PortChanged, M1(0, 5)},
+    {"LMSetMBarHeight", ppc_lm_set_mbar_height, M1(0, 2)},
+    {"LMGetGrayRgn", ppc_lm_get_gray_rgn, M0(5)},
+    {"LMGetCurActivate", ppc_lm_get_cur_activate, M0(5)},
+    {"LMGetCurDeactive", ppc_lm_get_cur_deactive, M0(5)},
+    {"LMSetCurDeactive", ppc_lm_set_cur_deactive, M1(0, 5)},
+    {"LMGetMenuList", ppc_lm_get_menu_list, M0(5)},
+    {"LMGetFScaleDisable", ppc_lm_get_fscale_disable, M0(1)},
+    {"LMGetMMU32Bit", ppc_lm_get_mmu32_bit, M0(1)},
+    {"LMGetSFSaveDisk", ppc_lm_get_sf_save_disk, M0(2)},
+    {"LMSetSFSaveDisk", ppc_lm_set_sf_save_disk, M1(0, 2)},
     {"LMGetTEScrpLength", ppc_lm_get_te_scrap_length, M0(4)},
     {"LMSetTEScrpLength", ppc_lm_set_te_scrap_length, M1(0, 4)},
     {"LMSetCurActivate", ppc_lm_set_cur_activate, M1(0, 5)},
@@ -4734,6 +4795,19 @@ PRIVATE int ppc_resolve(void* opaque, const char* library, const char* name, uns
                 "EmptyHandle",
                 "GetMaxResourceSize",
                 "GetOutlinePreferred",
+                "LMGetApFontID",
+                "LMGetApplZone",
+                "LMGetFinderName",
+                "LMGetRndSeed",
+                "LMGetSysFontFam",
+                "LMGetSysFontSize",
+                "LMGetSysMap",
+                "LMGetWidthPtr",
+                "LMGetWidthTabHandle",
+                "LMSetLastFOND",
+                "LMSetLastSPExtra",
+                "LMSetSysFontFam",
+                "LMSetSysFontSize",
                 "LMGetSysResName",
                 "LMGetHiliteMode",
                 "LMGetSysZone",

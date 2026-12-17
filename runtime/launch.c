@@ -725,7 +725,8 @@ PRIVATE void launchchain(StringPtr fName, INTEGER vRefNum, BOOLEAN resetmemory, 
     ROMlib_sys_environs_processor = 0;
     /* HyperCard's PowerPC fragment requires InterfaceLib low-memory
        accessors. Its 68K code uses the Macintosh low-memory globals directly. */
-    ROMlib_prefer_m68k = err == noErr && CL(finfo.fdType) == TICK("APPL") && CL(finfo.fdCreator) == TICK("WILD");
+    const boolean_t hypercard = err == noErr && CL(finfo.fdType) == TICK("APPL") && CL(finfo.fdCreator) == TICK("WILD");
+    ROMlib_prefer_m68k = hypercard;
     /* Reset once so application settings can override the profile defaults. */
     reset_string(&ROMlib_WindowName);
     reset_string(&ROMlib_Comments);
@@ -845,9 +846,15 @@ PRIVATE void launchchain(StringPtr fName, INTEGER vRefNum, BOOLEAN resetmemory, 
                                                                   : 0;
                 int restart =
                     err == noErr ? ROMlib_ecf_require_system(&application, finder_required_system(&finfo)) : 0;
-                if (!restart)
+                if (!restart) {
+                    int32 preferred_size = size_info.preferred_size;
+                    /* HyperCard's PowerPC startup needs more application heap
+                       than its shared 68K/PowerPC SIZE resource requests. */
+                    if (hypercard && fragment_arch == kPowerPCArch)
+                        preferred_size = MAX(preferred_size, 4 * 1024 * 1024);
                     restart = ROMlib_ecf_restart_mode_memory(&application, mode32, framebuffer_end,
-                                                             size_info.preferred_size, size_info.minimum_size);
+                                                             preferred_size, size_info.minimum_size);
+                }
                 if (restart < 0) {
                     system_error(
                         "Unable to restart ROMAW with the application startup settings. Check SystemVersion, SysZone and ApplZone.",
